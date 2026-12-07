@@ -1,0 +1,474 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Runtime RV32IMC ELF32 Relocatable Module (*.pmod) Loader (REQ-MOD-001)
+
+#include "pmod_loader.h"
+#include "panotune_regs.h"
+
+#define ET_REL      1u
+#define EM_RISCV    243u
+#define SHT_PROGBITS 1u
+#define SHT_SYMTAB   2u
+#define SHT_STRTAB   3u
+#define SHT_RELA     4u
+#define SHT_NOBITS   8u
+#define SHF_ALLOC    2u
+
+#define R_RISCV_32           1u
+#define R_RISCV_BRANCH       16u
+#define R_RISCV_JAL          17u
+#define R_RISCV_CALL         18u
+#define R_RISCV_CALL_PLT     19u
+#define R_RISCV_PCREL_HI20   23u
+#define R_RISCV_PCREL_LO12_I 24u
+#define R_RISCV_PCREL_LO12_S 25u
+#define R_RISCV_HI20         26u
+#define R_RISCV_LO12_I       27u
+#define R_RISCV_LO12_S       28u
+#define R_RISCV_ALIGN        43u
+#define R_RISCV_RVC_BRANCH   44u
+#define R_RISCV_RVC_JUMP     45u
+#define R_RISCV_RELAX        51u
+
+typedef struct __attribute__((packed)) {
+    uint8_t  e_ident[16];
+    uint16_t e_type;
+    uint16_t e_machine;
+    uint32_t e_version;
+    uint32_t e_entry;
+    uint32_t e_phoff;
+    uint32_t e_shoff;
+    uint32_t e_flags;
+    uint16_t e_ehsize;
+    uint16_t e_phentsize;
+    uint16_t e_phnum;
+    uint16_t e_shentsize;
+    uint16_t e_shnum;
+    uint16_t e_shstrndx;
+} elf32_ehdr_t;
+
+typedef struct __attribute__((packed)) {
+    uint32_t sh_name;
+    uint32_t sh_type;
+    uint32_t sh_flags;
+    uint32_t sh_addr;
+    uint32_t sh_offset;
+    uint32_t sh_size;
+    uint32_t sh_link;
+    uint32_t sh_info;
+    uint32_t sh_addralign;
+    uint32_t sh_entsize;
+} elf32_shdr_t;
+
+typedef struct __attribute__((packed)) {
+    uint32_t st_name;
+    uint32_t st_value;
+    uint32_t st_size;
+    uint8_t  st_info;
+    uint8_t  st_other;
+    uint16_t st_shndx;
+} elf32_sym_t;
+
+typedef struct __attribute__((packed)) {
+    uint32_t r_offset;
+    uint32_t r_info;
+    int32_t  r_addend;
+} elf32_rela_t;
+
+static pmod_mgr_t *g_active_mgr = 0;
+
+static void copy_name(char *dst, const char *src, uint32_t max_len)
+{
+    uint32_t i = 0u;
+    while (src && src[i] && (i + 1u) < max_len) {
+        dst[i] = src[i];
+        i++;
+    }
+    dst[i] = 0;
+}
+
+static int str_eq(const char *a, const char *b)
+{
+    while (*a && (*a == *b)) {
+        a++;
+        b++;
+    }
+    return (*a == 0 && *b == 0);
+}
+
+static uint32_t k_time_us(void)
+{
+    return REG_TIME_US_LO;
+}
+
+static uint32_t k_crc32(const void *data, uint32_t len)
+{
+    const uint8_t *p = (const uint8_t *)data;
+    uint32_t crc = 0xFFFFFFFFu;
+    for (uint32_t i = 0; i < len; i++) {
+        crc ^= (uint32_t)p[i];
+        for (int b = 0; b < 8; b++) {
+            uint32_t mask = -(crc & 1u);
+            crc = (crc >> 1) ^ (0xEDB88320u & mask);
+        }
+    }
+    return ~crc;
+}
+
+static int k_register_codec(const pmod_codec_ops_t *ops)
+{
+    if (!g_active_mgr || !ops || !ops->name)
+        return -1;
+    copy_name(g_active_mgr->codec_name, ops->name, sizeof(g_active_mgr->codec_name));
+    g_active_mgr->codec_overrides++;
+    return 0;
+}
+
+static int k_register_proto(const pmod_proto_ops_t *ops)
+{
+    if (!g_active_mgr || !ops || !ops->name)
+        return -1;
+    copy_name(g_active_mgr->proto_name, ops->name, sizeof(g_active_mgr->proto_name));
+    g_active_mgr->proto_overrides++;
+    return 0;
+}
+
+static uint32_t rd32_u(const uint8_t *p)
+{
+    return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+           ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static void wr32_u(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)(v & 0xFFu);
+    p[1] = (uint8_t)((v >> 8) & 0xFFu);
+    p[2] = (uint8_t)((v >> 16) & 0xFFu);
+    p[3] = (uint8_t)(v >> 24);
+}
+
+static uint16_t rd16_u(const uint8_t *p)
+{
+    return (uint16_t)p[0] | ((uint16_t)p[1] << 8);
+}
+
+static void wr16_u(uint8_t *p, uint16_t v)
+{
+    p[0] = (uint8_t)(v & 0xFFu);
+    p[1] = (uint8_t)(v >> 8);
+}
+
+void pmod_mgr_init(pmod_mgr_t *mgr, void (*log_puts_fn)(const char *s))
+{
+    uint8_t *p = (uint8_t *)mgr;
+    for (uint32_t i = 0; i < sizeof(*mgr); i++)
+        p[i] = 0u;
+    g_active_mgr            = mgr;
+    mgr->arena_next         = PMOD_ARENA_BASE;
+    mgr->api.abi_ver        = PMOD_ABI_VER;
+    mgr->api.log_puts       = log_puts_fn;
+    mgr->api.time_us        = k_time_us;
+    mgr->api.crc32          = k_crc32;
+    mgr->api.register_codec = k_register_codec;
+    mgr->api.register_proto = k_register_proto;
+}
+
+static void patch_u(uint8_t *loc, uint32_t hi20)
+{
+    uint32_t insn = rd32_u(loc);
+    insn = (insn & 0x00000FFFu) | (hi20 << 12);
+    wr32_u(loc, insn);
+}
+
+static void patch_i(uint8_t *loc, int32_t lo12)
+{
+    uint32_t insn = rd32_u(loc);
+    insn = (insn & 0x000FFFFFu) | (((uint32_t)lo12 & 0xFFFu) << 20);
+    wr32_u(loc, insn);
+}
+
+static void patch_s(uint8_t *loc, int32_t lo12)
+{
+    uint32_t u = (uint32_t)lo12 & 0xFFFu;
+    uint32_t insn = rd32_u(loc);
+    insn = (insn & 0x01FFF07Fu) | ((u & 0xFE0u) << 20) | ((u & 0x1Fu) << 7);
+    wr32_u(loc, insn);
+}
+
+static void patch_b(uint8_t *loc, int32_t off)
+{
+    uint32_t u = (uint32_t)off;
+    uint32_t insn = rd32_u(loc) & 0x01FFF07Fu;
+    insn |= (((u >> 12) & 1u) << 31) |
+            (((u >> 5)  & 0x3Fu) << 25) |
+            (((u >> 1)  & 0x0Fu) << 8) |
+            (((u >> 11) & 1u) << 7);
+    wr32_u(loc, insn);
+}
+
+static void patch_j(uint8_t *loc, int32_t off)
+{
+    uint32_t u = (uint32_t)off;
+    uint32_t insn = rd32_u(loc) & 0x00000FFFu;
+    insn |= (((u >> 20) & 1u) << 31) |
+            (((u >> 1)  & 0x3FFu) << 21) |
+            (((u >> 11) & 1u) << 20) |
+            (((u >> 12) & 0xFFu) << 12);
+    wr32_u(loc, insn);
+}
+
+int pmod_load(pmod_mgr_t *mgr, const char *name, const uint8_t *img, uint32_t img_len)
+{
+    if (!mgr || !img || img_len < sizeof(pmod_header_t))
+        return -1;
+
+    const pmod_header_t *hdr = (const pmod_header_t *)img;
+    if (hdr->magic != PMOD_MAGIC || hdr->abi_ver != PMOD_ABI_VER)
+        return -2;
+    if (hdr->elf_size == 0u || (sizeof(pmod_header_t) + hdr->elf_size) > img_len)
+        return -3;
+
+    const uint8_t *elf = img + sizeof(pmod_header_t);
+    if (k_crc32(elf, hdr->elf_size) != hdr->crc32)
+        return -4;
+
+    if (hdr->elf_size < sizeof(elf32_ehdr_t))
+        return -5;
+    const elf32_ehdr_t *eh = (const elf32_ehdr_t *)elf;
+    if (eh->e_ident[0] != 0x7Fu || eh->e_ident[1] != 'E' ||
+        eh->e_ident[2] != 'L'  || eh->e_ident[3] != 'F' ||
+        eh->e_ident[4] != 1u   || eh->e_type != ET_REL ||
+        eh->e_machine != EM_RISCV)
+        return -6;
+
+    if (eh->e_shnum > 24u || eh->e_shoff + (uint32_t)eh->e_shnum * eh->e_shentsize > hdr->elf_size)
+        return -7;
+
+    int slot_idx = -1;
+    for (int i = 0; i < (int)PMOD_MAX_SLOTS; i++) {
+        if (!mgr->slots[i].active) {
+            slot_idx = i;
+            break;
+        }
+    }
+    if (slot_idx < 0)
+        return -8;
+
+    const elf32_shdr_t *shdrs = (const elf32_shdr_t *)(elf + eh->e_shoff);
+    uint32_t sec_base[24];
+    for (uint32_t i = 0u; i < 24u; i++)
+        sec_base[i] = 0u;
+
+    uint32_t base = (mgr->arena_next + 15u) & ~15u;
+    uint32_t cur  = base;
+
+    for (uint16_t i = 0u; i < eh->e_shnum; i++) {
+        if ((shdrs[i].sh_flags & SHF_ALLOC) == 0u || shdrs[i].sh_size == 0u)
+            continue;
+        uint32_t align = shdrs[i].sh_addralign ? shdrs[i].sh_addralign : 4u;
+        cur = (cur + align - 1u) & ~(align - 1u);
+        if ((cur + shdrs[i].sh_size) > (PMOD_ARENA_BASE + PMOD_ARENA_SIZE))
+            return -9;
+        sec_base[i] = cur;
+        uint8_t *dst = (uint8_t *)cur;
+        if (shdrs[i].sh_type == SHT_NOBITS) {
+            for (uint32_t b = 0u; b < shdrs[i].sh_size; b++)
+                dst[b] = 0u;
+        } else {
+            const uint8_t *src = elf + shdrs[i].sh_offset;
+            for (uint32_t b = 0u; b < shdrs[i].sh_size; b++)
+                dst[b] = src[b];
+        }
+        cur += shdrs[i].sh_size;
+    }
+
+    int sym_sec = -1;
+    for (uint16_t i = 0u; i < eh->e_shnum; i++) {
+        if (shdrs[i].sh_type == SHT_SYMTAB) {
+            sym_sec = (int)i;
+            break;
+        }
+    }
+    if (sym_sec < 0)
+        return -10;
+
+    const elf32_sym_t *syms = (const elf32_sym_t *)(elf + shdrs[sym_sec].sh_offset);
+    uint32_t nsyms = shdrs[sym_sec].sh_size / sizeof(elf32_sym_t);
+    const char *strtab = (const char *)(elf + shdrs[shdrs[sym_sec].sh_link].sh_offset);
+
+    uint32_t init_addr = 0u;
+    uint32_t exit_addr = 0u;
+    for (uint32_t s = 0u; s < nsyms; s++) {
+        if (syms[s].st_shndx != 0u && syms[s].st_shndx < eh->e_shnum && sec_base[syms[s].st_shndx]) {
+            const char *sname = strtab + syms[s].st_name;
+            uint32_t addr = sec_base[syms[s].st_shndx] + syms[s].st_value;
+            if (str_eq(sname, "pmod_init"))
+                init_addr = addr;
+            else if (str_eq(sname, "pmod_exit"))
+                exit_addr = addr;
+        }
+    }
+    if (!init_addr)
+        return -11;
+
+    uint32_t pcrel_p[64];
+    int32_t  pcrel_v[64];
+    uint32_t n_pcrel = 0u;
+
+    for (uint16_t i = 0u; i < eh->e_shnum; i++) {
+        if (shdrs[i].sh_type != SHT_RELA)
+            continue;
+        uint16_t target_sec = (uint16_t)shdrs[i].sh_info;
+        if (target_sec >= eh->e_shnum || sec_base[target_sec] == 0u)
+            continue;
+        const elf32_rela_t *rel = (const elf32_rela_t *)(elf + shdrs[i].sh_offset);
+        uint32_t nrel = shdrs[i].sh_size / sizeof(elf32_rela_t);
+
+        for (uint32_t r = 0u; r < nrel; r++) {
+            uint32_t rtype = rel[r].r_info & 0xFFu;
+            uint32_t symi  = rel[r].r_info >> 8;
+            if (rtype == R_RISCV_RELAX || rtype == R_RISCV_ALIGN)
+                continue;
+            if (symi >= nsyms)
+                return -12;
+
+            uint32_t P = sec_base[target_sec] + rel[r].r_offset;
+            uint8_t *loc = (uint8_t *)P;
+            uint32_t S = 0u;
+            if (syms[symi].st_shndx != 0u && syms[symi].st_shndx < eh->e_shnum)
+                S = sec_base[syms[symi].st_shndx] + syms[symi].st_value;
+            else
+                return -13; // Unresolved external symbol
+
+            int32_t A = rel[r].r_addend;
+            int32_t SA = (int32_t)S + A;
+
+            switch (rtype) {
+                case R_RISCV_32:
+                    wr32_u(loc, (uint32_t)SA);
+                    break;
+                case R_RISCV_BRANCH:
+                    patch_b(loc, SA - (int32_t)P);
+                    break;
+                case R_RISCV_JAL:
+                    patch_j(loc, SA - (int32_t)P);
+                    break;
+                case R_RISCV_CALL:
+                case R_RISCV_CALL_PLT: {
+                    int32_t off = SA - (int32_t)P;
+                    int32_t hi  = (off + 0x800) >> 12;
+                    int32_t lo  = off - (hi << 12);
+                    patch_u(loc, (uint32_t)hi);
+                    patch_i(loc + 4, lo);
+                    break;
+                }
+                case R_RISCV_HI20:
+                    patch_u(loc, (uint32_t)((SA + 0x800) >> 12));
+                    break;
+                case R_RISCV_LO12_I: {
+                    int32_t hi = (SA + 0x800) >> 12;
+                    patch_i(loc, SA - (hi << 12));
+                    break;
+                }
+                case R_RISCV_LO12_S: {
+                    int32_t hi = (SA + 0x800) >> 12;
+                    patch_s(loc, SA - (hi << 12));
+                    break;
+                }
+                case R_RISCV_PCREL_HI20: {
+                    int32_t off = SA - (int32_t)P;
+                    int32_t hi  = (off + 0x800) >> 12;
+                    patch_u(loc, (uint32_t)hi);
+                    if (n_pcrel < 64u) {
+                        pcrel_p[n_pcrel] = P;
+                        pcrel_v[n_pcrel] = off;
+                        n_pcrel++;
+                    }
+                    break;
+                }
+                case R_RISCV_PCREL_LO12_I:
+                case R_RISCV_PCREL_LO12_S: {
+                    int32_t found_off = 0;
+                    int ok = 0;
+                    for (uint32_t k = 0u; k < n_pcrel; k++) {
+                        if (pcrel_p[k] == S) {
+                            found_off = pcrel_v[k];
+                            ok = 1;
+                            break;
+                        }
+                    }
+                    if (!ok)
+                        return -14;
+                    int32_t hi = (found_off + 0x800) >> 12;
+                    int32_t lo = found_off - (hi << 12);
+                    if (rtype == R_RISCV_PCREL_LO12_I)
+                        patch_i(loc, lo);
+                    else
+                        patch_s(loc, lo);
+                    break;
+                }
+                case R_RISCV_RVC_BRANCH: {
+                    uint32_t u = (uint32_t)(SA - (int32_t)P);
+                    uint16_t ins = rd16_u(loc) & 0xE383u;
+                    ins |= (uint16_t)((((u >> 8) & 1u) << 12) |
+                                      (((u >> 3) & 3u) << 10) |
+                                      (((u >> 6) & 3u) << 5)  |
+                                      (((u >> 1) & 3u) << 3)  |
+                                      (((u >> 5) & 1u) << 2));
+                    wr16_u(loc, ins);
+                    break;
+                }
+                case R_RISCV_RVC_JUMP: {
+                    uint32_t u = (uint32_t)(SA - (int32_t)P);
+                    uint16_t ins = rd16_u(loc) & 0xE003u;
+                    ins |= (uint16_t)((((u >> 11) & 1u) << 12) |
+                                      (((u >> 4)  & 1u) << 11) |
+                                      (((u >> 8)  & 3u) << 9)  |
+                                      (((u >> 10) & 1u) << 8)  |
+                                      (((u >> 6)  & 1u) << 7)  |
+                                      (((u >> 7)  & 1u) << 6)  |
+                                      (((u >> 1)  & 7u) << 3)  |
+                                      (((u >> 5)  & 1u) << 2));
+                    wr16_u(loc, ins);
+                    break;
+                }
+                default:
+                    return -15;
+            }
+        }
+    }
+
+    REG_CACHE_CTRL = CACHE_FLUSH_I | CACHE_FLUSH_D;
+    __asm__ volatile ("fence.i");
+
+    mgr->arena_next = cur;
+    pmod_slot_t *sl = &mgr->slots[slot_idx];
+    sl->active    = 1u;
+    copy_name(sl->name, name, sizeof(sl->name));
+    sl->base_addr = base;
+    sl->mem_size  = cur - base;
+    sl->init_fn   = (int (*)(const pmod_kernel_api_t *))init_addr;
+    sl->exit_fn   = (void (*)(void))exit_addr;
+
+    g_active_mgr = mgr;
+    int rc = sl->init_fn(&mgr->api);
+    if (rc != 0) {
+        sl->active = 0u;
+        return -16;
+    }
+    return slot_idx;
+}
+
+int pmod_unload(pmod_mgr_t *mgr, const char *name)
+{
+    if (!mgr || !name)
+        return -1;
+    for (int i = 0; i < (int)PMOD_MAX_SLOTS; i++) {
+        if (mgr->slots[i].active && str_eq(mgr->slots[i].name, name)) {
+            if (mgr->slots[i].exit_fn)
+                mgr->slots[i].exit_fn();
+            mgr->slots[i].active = 0u;
+            return 0;
+        }
+    }
+    return -2;
+}

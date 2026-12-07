@@ -47,11 +47,26 @@ module panotune_top (
     input  wire        eth_int_n,
     input  wire        eth_link,
     output wire        eth_refclk,
-    output wire        eth_rst_n
+    output wire        eth_rst_n,
+
+    // USB Host (NXP ISP1760BE) & Hub (SMSC USB2513)
+    output wire        usb_cs_n,
+    output wire        usb_rd_n,
+    output wire        usb_wr_n,
+    input  wire        usb_irq,
+    output wire        usb_reset_n,
+    output wire        usb_clkin,
+    output wire [17:1] usb_a,
+    inout  wire [15:0] usb_d,
+    output wire        uhub_clkin,
+    inout  wire        uhub_sda,
+    inout  wire        uhub_scl,
+    output wire        uhub_reset_n,
+    input  wire        uhub_hs_ind
 );
 
-    wire clk_100, clk_50, clk_25;
-    wire dcm_locked, rst_n;
+    wire clk_100, clk_50, clk_25, clk_24;
+    wire dcm_locked, usb_dcm_locked, rst_n;
     wire soft_reset_req;
 
     reg soft_rst_n = 1'b1;
@@ -70,13 +85,15 @@ module panotune_top (
 `endif
 
     clock_reset_gen u_clk_rst (
-        .clk_100_in (clk_100_in),
-        .ext_rst_n  (1'b1),
-        .clk_100    (clk_100),
-        .clk_50     (clk_50),
-        .clk_25     (clk_25),
-        .dcm_locked (dcm_locked),
-        .rst_n      (rst_n)
+        .clk_100_in     (clk_100_in),
+        .ext_rst_n      (1'b1),
+        .clk_100        (clk_100),
+        .clk_50         (clk_50),
+        .clk_25         (clk_25),
+        .clk_24         (clk_24),
+        .dcm_locked     (dcm_locked),
+        .usb_dcm_locked (usb_dcm_locked),
+        .rst_n          (rst_n)
     );
 
     wire        mem_init_done;
@@ -120,8 +137,15 @@ module panotune_top (
         .lpddr_dqs     (lpddr_dqs)
     );
 
+    reg clk_12_q = 1'b0;
+    always @(posedge clk_24) begin
+        clk_12_q <= ~clk_12_q;
+    end
+
 `ifdef SIMULATION
     assign eth_refclk = clk_25;
+    assign uhub_clkin = clk_24;
+    assign usb_clkin  = clk_12_q;
 `else
     ODDR2 #(
         .DDR_ALIGNMENT ("NONE"),
@@ -137,6 +161,36 @@ module panotune_top (
         .R  (1'b0),
         .S  (1'b0)
     );
+
+    ODDR2 #(
+        .DDR_ALIGNMENT ("NONE"),
+        .INIT          (1'b0),
+        .SRTYPE        ("SYNC")
+    ) u_oddr_uhub_clkin (
+        .Q  (uhub_clkin),
+        .C0 (clk_24),
+        .C1 (~clk_24),
+        .CE (1'b1),
+        .D0 (1'b1),
+        .D1 (1'b0),
+        .R  (1'b0),
+        .S  (1'b0)
+    );
+
+    ODDR2 #(
+        .DDR_ALIGNMENT ("NONE"),
+        .INIT          (1'b0),
+        .SRTYPE        ("SYNC")
+    ) u_oddr_usb_clkin (
+        .Q  (usb_clkin),
+        .C0 (clk_24),
+        .C1 (~clk_24),
+        .CE (1'b1),
+        .D0 (clk_12_q),
+        .D1 (clk_12_q),
+        .R  (1'b0),
+        .S  (1'b0)
+    );
 `endif
 
     panotune_soc #(
@@ -146,6 +200,7 @@ module panotune_top (
         .clk            (clk_25),
         .rst_n          (soc_rst_n),
         .dcm_locked     (dcm_locked),
+        .usb_dcm_locked (usb_dcm_locked),
         .mem_init_done  (mem_init_done),
         .mem_req        (mem_req),
         .mem_we         (mem_we),
@@ -164,8 +219,8 @@ module panotune_top (
         .led_red        (led_red),
         .led_green      (led_green),
         .led_blue       (led_blue),
-        .usb_rst_n      (),
-        .uhub_rst_n     (),
+        .usb_rst_n      (usb_reset_n),
+        .uhub_rst_n     (uhub_reset_n),
         .eth_rst_n      (eth_rst_n),
         .uart_txd       (uart_txd),
         .uart_rxd       (uart_rxd),
@@ -184,7 +239,16 @@ module panotune_top (
         .eth_col        (eth_col),
         .eth_crs        (eth_crs),
         .eth_int_n      (eth_int_n),
-        .eth_link       (eth_link)
+        .eth_link       (eth_link),
+        .usb_cs_n       (usb_cs_n),
+        .usb_rd_n       (usb_rd_n),
+        .usb_wr_n       (usb_wr_n),
+        .usb_irq        (usb_irq),
+        .usb_a          (usb_a),
+        .usb_d          (usb_d),
+        .uhub_hs_ind    (uhub_hs_ind),
+        .uhub_scl       (uhub_scl),
+        .uhub_sda       (uhub_sda)
     );
 
 endmodule

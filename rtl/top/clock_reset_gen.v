@@ -10,7 +10,9 @@ module clock_reset_gen (
     output wire clk_100,
     output wire clk_50,
     output wire clk_25,
+    output wire clk_24,
     output wire dcm_locked,
+    output wire usb_dcm_locked,
     output reg  rst_n
 );
 
@@ -19,26 +21,32 @@ module clock_reset_gen (
     reg [3:0] sim_lock_cnt = 4'd0;
     reg       sim_c50      = 1'b0;
     reg       sim_clk_25   = 1'b0;
+    reg       sim_clk_24   = 1'b0;
 
     always @(posedge clk_100_in) begin
         sim_phase <= sim_phase + 2'd1;
         sim_c50   <= ~sim_c50;
         if (sim_phase == 2'd3)
             sim_clk_25 <= ~sim_clk_25;
+        if (sim_phase[0])
+            sim_clk_24 <= ~sim_clk_24;
         if (!ext_rst_n)
             sim_lock_cnt <= 4'd0;
         else if (sim_lock_cnt != 4'hF)
             sim_lock_cnt <= sim_lock_cnt + 4'd1;
     end
 
-    assign clk_100    = clk_100_in;
-    assign clk_50     = sim_c50;
-    assign clk_25     = sim_clk_25;
-    assign dcm_locked = (sim_lock_cnt == 4'hF);
+    assign clk_100        = clk_100_in;
+    assign clk_50         = sim_c50;
+    assign clk_25         = sim_clk_25;
+    assign clk_24         = sim_clk_24;
+    assign dcm_locked     = (sim_lock_cnt == 4'hF);
+    assign usb_dcm_locked = dcm_locked;
 `else
     wire clk_100_raw;
     wire clk_50_raw;
     wire clk_25_raw;
+    wire clk_24_raw;
 
     DCM_SP #(
         .CLKIN_DIVIDE_BY_2("TRUE"),
@@ -78,6 +86,42 @@ module clock_reset_gen (
     BUFG u_bufg_100 (.I(clk_100_raw), .O(clk_100));
     BUFG u_bufg_50  (.I(clk_50_raw),  .O(clk_50));
     BUFG u_bufg_25  (.I(clk_25_raw),  .O(clk_25));
+
+    DCM_SP #(
+        .CLKIN_DIVIDE_BY_2("FALSE"),
+        .CLKIN_PERIOD(20.0),
+        .CLK_FEEDBACK("NONE"),
+        .CLKOUT_PHASE_SHIFT("NONE"),
+        .DESKEW_ADJUST("SYSTEM_SYNCHRONOUS"),
+        .DFS_FREQUENCY_MODE("LOW"),
+        .DLL_FREQUENCY_MODE("LOW"),
+        .DUTY_CYCLE_CORRECTION("TRUE"),
+        .CLKFX_MULTIPLY(12),
+        .CLKFX_DIVIDE(25),
+        .STARTUP_WAIT("FALSE")
+    ) u_dcm_usb (
+        .CLKIN(clk_50),
+        .CLKFB(1'b0),
+        .RST(!dcm_locked),
+        .PSCLK(1'b0),
+        .PSEN(1'b0),
+        .PSINCDEC(1'b0),
+        .DSSEN(1'b0),
+        .CLK0(),
+        .CLK90(),
+        .CLK180(),
+        .CLK270(),
+        .CLK2X(),
+        .CLK2X180(),
+        .CLKDV(),
+        .CLKFX(clk_24_raw),
+        .CLKFX180(),
+        .LOCKED(usb_dcm_locked),
+        .STATUS(),
+        .PSDONE()
+    );
+
+    BUFG u_bufg_24 (.I(clk_24_raw), .O(clk_24));
 `endif
 
     reg [5:0] por_cnt = 6'd0;

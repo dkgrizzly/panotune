@@ -23,6 +23,7 @@ module lpddr_model #(
 
     localparam integer SIM_ROWS = (1 << ROW_BITS_SIM);
     localparam integer MEM_WORDS = 4 * SIM_ROWS * 512;
+    localparam integer IDX_BITS = ROW_BITS_SIM + 11;
 
     reg [31:0] mem [0:MEM_WORDS-1];
     integer init_idx;
@@ -31,21 +32,17 @@ module lpddr_model #(
             mem[init_idx] = 32'h0000_0000;
     end
 
-    function [ROW_BITS_SIM-1:0] r_xor;
-        input [11:0] r;
-        begin
-            r_xor = r[ROW_BITS_SIM-1:0] ^ {{(ROW_BITS_SIM-4){1'b0}}, r[11:8]} ^ r[9:5];
-        end
-    endfunction
-
-    function [15:0] mem_index;
+    function [IDX_BITS-1:0] mem_index;
         input [1:0]  bank;
         input [11:0] row;
         input [8:0]  col;
-        reg [ROW_BITS_SIM-1:0] rfold;
+        reg [11:0] rfold12;
         begin
-            rfold = r_xor(row);
-            mem_index = {bank, rfold, col};
+            if (ROW_BITS_SIM == 5)
+                rfold12 = {7'd0, row[4:0] ^ {1'b0, row[11:8]} ^ row[9:5]};
+            else
+                rfold12 = row;
+            mem_index = {bank, rfold12[ROW_BITS_SIM-1:0], col};
         end
     endfunction
 
@@ -316,7 +313,7 @@ module lpddr_model #(
     reg       dqs_ack_tog = 1'b0;
     reg [2:0] dqs_beat    = 3'd4;
     reg [8:0] cap_col;
-    reg [15:0] cap_idx;
+    reg [IDX_BITS-1:0] cap_idx;
 
     always @(posedge lpddr_dqs[0] or negedge lpddr_dqs[0]) begin
         if (lpddr_dqs[0] === 1'b1) begin

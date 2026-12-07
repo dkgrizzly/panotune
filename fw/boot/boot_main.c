@@ -12,7 +12,8 @@ uint32_t g_gpio_rst_mask = 0u;
 
 void set_leds(uint32_t led_bits)
 {
-    REG_GPIO_OUT = g_gpio_rst_mask | (led_bits & 7u);
+    uint32_t cur = REG_GPIO_OUT & (GPIO_USB_RST_N | GPIO_UHUB_RST_N);
+    REG_GPIO_OUT = g_gpio_rst_mask | cur | (led_bits & 7u);
 }
 
 void uart_putc(char c)

@@ -34,7 +34,24 @@ module soc_sim_top #(
     input  wire       eth_crs,
     input  wire       eth_int_n,
     input  wire       eth_link,
-    output wire       eth_rst_n
+    output wire       eth_rst_n,
+
+    // Virtual ISP1761 + USB2513 interface
+    output wire        usb_cs_n,
+    output wire        usb_rd_n,
+    output wire        usb_wr_n,
+    input  wire        usb_irq,
+    output wire [17:1] usb_a,
+    output wire        usb_rst_n,
+    output wire        uhub_rst_n,
+    input  wire        uhub_hs_ind,
+    input  wire        usb_d_drv_en,
+    input  wire [15:0] usb_d_drv_val,
+    output wire [15:0] usb_d_obs,
+    input  wire        uhub_scl_drv_low,
+    input  wire        uhub_sda_drv_low,
+    output wire        uhub_scl_obs,
+    output wire        uhub_sda_obs
 );
 
     wire        mem_init_done;
@@ -60,6 +77,22 @@ module soc_sim_top #(
     wire sim_mdio_i = eth_mdio_drv_en ? eth_mdio_drv_val : 1'b1;
     assign eth_mdio_obs = sim_mdio_oe ? sim_mdio_o : sim_mdio_i;
 
+    wire [15:0] sim_usb_d_w   = 16'd0;
+    wire        sim_uhub_scl_w = 1'b0;
+    wire        sim_uhub_sda_w = 1'b0;
+
+    wire [15:0] sim_usb_d_o;
+    wire        sim_usb_d_oe;
+    wire        sim_uhub_scl_oe_n;
+    wire        sim_uhub_sda_oe_n;
+    wire [15:0] sim_usb_d_i   = usb_d_drv_en ? usb_d_drv_val : 16'hFFFF;
+    wire        sim_uhub_scl_i = (!sim_uhub_scl_oe_n || uhub_scl_drv_low) ? 1'b0 : 1'b1;
+    wire        sim_uhub_sda_i = (!sim_uhub_sda_oe_n || uhub_sda_drv_low) ? 1'b0 : 1'b1;
+
+    assign usb_d_obs    = sim_usb_d_oe ? sim_usb_d_o : sim_usb_d_i;
+    assign uhub_scl_obs = sim_uhub_scl_i;
+    assign uhub_sda_obs = sim_uhub_sda_i;
+
     panotune_soc #(
         .BOOT_INIT_HEX (BOOT_INIT_HEX),
         .CLK_MHZ       (8'd25)
@@ -67,6 +100,7 @@ module soc_sim_top #(
         .clk            (clk_25),
         .rst_n          (rst_n),
         .dcm_locked     (1'b1),
+        .usb_dcm_locked (1'b1),
         .mem_init_done  (mem_init_done),
         .mem_req        (mem_req),
         .mem_we         (mem_we),
@@ -85,8 +119,8 @@ module soc_sim_top #(
         .led_red        (led_red),
         .led_green      (led_green),
         .led_blue       (led_blue),
-        .usb_rst_n      (),
-        .uhub_rst_n     (),
+        .usb_rst_n      (usb_rst_n),
+        .uhub_rst_n     (uhub_rst_n),
         .eth_rst_n      (eth_rst_n),
         .uart_txd       (uart_txd),
         .uart_rxd       (1'b1),
@@ -106,9 +140,25 @@ module soc_sim_top #(
         .eth_crs        (eth_crs),
         .eth_int_n      (eth_int_n),
         .eth_link       (eth_link),
+        .usb_cs_n       (usb_cs_n),
+        .usb_rd_n       (usb_rd_n),
+        .usb_wr_n       (usb_wr_n),
+        .usb_irq        (usb_irq),
+        .usb_a          (usb_a),
+        .usb_d          (sim_usb_d_w),
+        .uhub_hs_ind    (uhub_hs_ind),
+        .uhub_scl       (sim_uhub_scl_w),
+        .uhub_sda       (sim_uhub_sda_w),
         .sim_mdio_i     (sim_mdio_i),
         .sim_mdio_o     (sim_mdio_o),
-        .sim_mdio_oe    (sim_mdio_oe)
+        .sim_mdio_oe    (sim_mdio_oe),
+        .sim_usb_d_i       (sim_usb_d_i),
+        .sim_usb_d_o       (sim_usb_d_o),
+        .sim_usb_d_oe      (sim_usb_d_oe),
+        .sim_uhub_scl_i    (sim_uhub_scl_i),
+        .sim_uhub_scl_oe_n (sim_uhub_scl_oe_n),
+        .sim_uhub_sda_i    (sim_uhub_sda_i),
+        .sim_uhub_sda_oe_n (sim_uhub_sda_oe_n)
     );
 
     lpddr_ctrl #(
@@ -142,7 +192,9 @@ module soc_sim_top #(
         .lpddr_dqs     (lpddr_dqs)
     );
 
-    lpddr_model u_dram (
+    lpddr_model #(
+        .ROW_BITS_SIM (12)
+    ) u_dram (
         .lpddr_ck_p  (lpddr_ck_p),
         .lpddr_ck_n  (lpddr_ck_n),
         .lpddr_cke   (lpddr_cke),

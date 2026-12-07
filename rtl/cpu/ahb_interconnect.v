@@ -72,6 +72,12 @@ module ahb_interconnect (
     input  wire        eth_hreadyout,
     input  wire        eth_hresp,
 
+    // USB Host Bridge Slave (0x2000_0000, 512 KB)
+    output wire        usb_hsel,
+    input  wire [31:0] usb_hrdata,
+    input  wire        usb_hreadyout,
+    input  wire        usb_hresp,
+
     // Cache -> Memory Bus Arbitration
     input  wire        ic_mem_req,
     input  wire        ic_mem_we,
@@ -168,21 +174,23 @@ module ahb_interconnect (
     // -------------------------------------------------------------------------
     // Data Bus Decode
     // -------------------------------------------------------------------------
-    localparam [2:0]
-        DSEL_NONE = 3'd0,
-        DSEL_BOOT = 3'd1,
-        DSEL_TIM  = 3'd2,
-        DSEL_GPIO = 3'd3,
-        DSEL_SPI  = 3'd4,
-        DSEL_DC   = 3'd5,
-        DSEL_ETH  = 3'd6,
-        DSEL_ERR  = 3'd7;
+    localparam [3:0]
+        DSEL_NONE = 4'd0,
+        DSEL_BOOT = 4'd1,
+        DSEL_TIM  = 4'd2,
+        DSEL_GPIO = 4'd3,
+        DSEL_SPI  = 4'd4,
+        DSEL_DC   = 4'd5,
+        DSEL_ETH  = 4'd6,
+        DSEL_USB  = 4'd7,
+        DSEL_ERR  = 4'd8;
 
     wire d_addr_boot = (d_haddr[31:13] == 19'd0);               // 0x0000_0000 (8 KB)
     wire d_addr_tim  = (d_haddr[31:12] == 20'h1000_0);          // 0x1000_0000 (4 KB)
     wire d_addr_gpio = (d_haddr[31:12] == 20'h1000_1);          // 0x1000_1000 (4 KB)
     wire d_addr_spi  = (d_haddr[31:12] == 20'h1000_2);          // 0x1000_2000 (4 KB)
     wire d_addr_eth  = (d_haddr[31:12] == 20'h1000_5);          // 0x1000_5000 (4 KB)
+    wire d_addr_usb  = (d_haddr[31:19] == 13'h0400);            // 0x2000_0000 (512 KB)
     // 0x4000_0000 (cached) and 0x6000_0000 (uncached)
     wire d_addr_dc   = (d_haddr[31:30] == 2'b01) && (d_haddr[28:25] == 4'd0);
 
@@ -191,9 +199,10 @@ module ahb_interconnect (
     assign gpio_hsel    = d_htrans[1] && d_addr_gpio;
     assign spi_hsel     = d_htrans[1] && d_addr_spi;
     assign eth_hsel     = d_htrans[1] && d_addr_eth;
+    assign usb_hsel     = d_htrans[1] && d_addr_usb;
     assign dc_hsel      = d_htrans[1] && d_addr_dc;
 
-    reg [2:0] d_dph_sel = DSEL_NONE;
+    reg [3:0] d_dph_sel = DSEL_NONE;
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             d_dph_sel <= DSEL_NONE;
@@ -210,6 +219,8 @@ module ahb_interconnect (
                 d_dph_sel <= DSEL_SPI;
             else if (d_addr_eth)
                 d_dph_sel <= DSEL_ETH;
+            else if (d_addr_usb)
+                d_dph_sel <= DSEL_USB;
             else if (d_addr_dc)
                 d_dph_sel <= DSEL_DC;
             else
@@ -245,6 +256,11 @@ module ahb_interconnect (
                 d_hrdata     = eth_hrdata;
                 d_hready_mux = eth_hreadyout;
                 d_hresp_mux  = eth_hresp;
+            end
+            DSEL_USB: begin
+                d_hrdata     = usb_hrdata;
+                d_hready_mux = usb_hreadyout;
+                d_hresp_mux  = usb_hresp;
             end
             DSEL_DC: begin
                 d_hrdata     = dc_hrdata;

@@ -10,6 +10,7 @@ module panotune_soc #(
     input  wire        clk,
     input  wire        rst_n,
     input  wire        dcm_locked,
+    input  wire        usb_dcm_locked,
     input  wire        mem_init_done,
 
     // PanoTune External Memory Bus (LPDDR in M2+, sim_ram in M1)
@@ -60,12 +61,30 @@ module panotune_soc #(
     input  wire        eth_col,
     input  wire        eth_crs,
     input  wire        eth_int_n,
-    input  wire        eth_link
+    input  wire        eth_link,
+
+    // USB Host (NXP ISP1760BE) & Hub (SMSC USB2513)
+    output wire        usb_cs_n,
+    output wire        usb_rd_n,
+    output wire        usb_wr_n,
+    input  wire        usb_irq,
+    output wire [17:1] usb_a,
+    inout  wire [15:0] usb_d,
+    input  wire        uhub_hs_ind,
+    inout  wire        uhub_scl,
+    inout  wire        uhub_sda
 `ifdef VERILATOR
     ,
     input  wire        sim_mdio_i,
     output wire        sim_mdio_o,
-    output wire        sim_mdio_oe
+    output wire        sim_mdio_oe,
+    input  wire [15:0] sim_usb_d_i,
+    output wire [15:0] sim_usb_d_o,
+    output wire        sim_usb_d_oe,
+    input  wire        sim_uhub_scl_i,
+    output wire        sim_uhub_scl_oe_n,
+    input  wire        sim_uhub_sda_i,
+    output wire        sim_uhub_sda_oe_n
 `endif
 );
 
@@ -99,6 +118,8 @@ module panotune_soc #(
     wire [31:0] spi_hrdata;
     wire        eth_hsel, eth_hreadyout, eth_hresp, eth_irq;
     wire [31:0] eth_hrdata;
+    wire        usb_hsel, usb_hreadyout, usb_hresp, usb_irq_out;
+    wire [31:0] usb_hrdata;
 
     // Cache <-> Arbiter Memory Bus
     wire        ic_mem_req, ic_mem_we, ic_mem_burst, ic_mem_rvalid, ic_mem_ready;
@@ -280,6 +301,11 @@ module panotune_soc #(
         .eth_hreadyout     (eth_hreadyout),
         .eth_hresp         (eth_hresp),
 
+        .usb_hsel          (usb_hsel),
+        .usb_hrdata        (usb_hrdata),
+        .usb_hreadyout     (usb_hreadyout),
+        .usb_hresp         (usb_hresp),
+
         .ic_mem_req        (ic_mem_req),
         .ic_mem_we         (ic_mem_we),
         .ic_mem_burst      (ic_mem_burst),
@@ -403,7 +429,7 @@ module panotune_soc #(
         .flush_d        (flush_d_reg),
         .soft_reset_req (soft_reset_req),
         .lpddr_rd_tap   (lpddr_rd_tap),
-        .irq_in         ({14'd0, eth_irq, gpio_btn_irq}),
+        .irq_in         ({13'd0, usb_irq_out, eth_irq, gpio_btn_irq}),
         .irq_out        (irq_to_cpu),
         .timer_irq_out  (timer_irq_to_cpu)
     );
@@ -482,6 +508,42 @@ module panotune_soc #(
         .sim_mdio_i  (sim_mdio_i),
         .sim_mdio_o  (sim_mdio_o),
         .sim_mdio_oe (sim_mdio_oe)
+`endif
+    );
+
+    isp1760_bridge u_usb (
+        .clk            (clk),
+        .rst_n          (rst_n),
+        .usb_dcm_locked (usb_dcm_locked),
+        .hsel           (usb_hsel),
+        .htrans         (d_htrans),
+        .hwrite         (d_hwrite),
+        .hsize          (d_hsize),
+        .haddr          (d_haddr),
+        .hwdata         (d_hwdata),
+        .hready_in      (d_hready),
+        .hrdata         (usb_hrdata),
+        .hreadyout      (usb_hreadyout),
+        .hresp          (usb_hresp),
+        .usb_irq_out    (usb_irq_out),
+        .usb_cs_n       (usb_cs_n),
+        .usb_rd_n       (usb_rd_n),
+        .usb_wr_n       (usb_wr_n),
+        .usb_irq        (usb_irq),
+        .usb_a          (usb_a),
+        .usb_d          (usb_d),
+        .uhub_hs_ind    (uhub_hs_ind),
+        .uhub_scl       (uhub_scl),
+        .uhub_sda       (uhub_sda)
+`ifdef VERILATOR
+        ,
+        .sim_usb_d_i       (sim_usb_d_i),
+        .sim_usb_d_o       (sim_usb_d_o),
+        .sim_usb_d_oe      (sim_usb_d_oe),
+        .sim_uhub_scl_i    (sim_uhub_scl_i),
+        .sim_uhub_scl_oe_n (sim_uhub_scl_oe_n),
+        .sim_uhub_sda_i    (sim_uhub_sda_i),
+        .sim_uhub_sda_oe_n (sim_uhub_sda_oe_n)
 `endif
     );
 

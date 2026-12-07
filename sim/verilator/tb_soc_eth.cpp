@@ -274,6 +274,12 @@ int main(int argc, char **argv)
     top->button = 1; // Hold button at boot to force Ethernet netboot mode
     top->eth_int_n = 1;
     top->eth_link = 1;
+    top->usb_irq = 1;
+    top->uhub_hs_ind = 0;
+    top->usb_d_drv_en = 0;
+    top->usb_d_drv_val = 0xFFFF;
+    top->uhub_scl_drv_low = 0;
+    top->uhub_sda_drv_low = 0;
 
     // UART receiver @ 115200 baud
     const int BIT_CLKS = 217;

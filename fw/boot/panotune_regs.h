@@ -85,6 +85,21 @@
 
 #define ETH_MDIO_READ     (1u << 10)
 
+// USB Host Bridge (0x2000_0000 ISP1761 Window + 0x2004_0000 Bridge/I2C)
+#define USB_BASE              0x20000000u
+#define USB_BRIDGE_BASE       0x20040000u
+#define REG_USB_BRIDGE_CTRL   REG32(USB_BRIDGE_BASE + 0x00u)
+#define REG_USB_BRIDGE_STATUS REG32(USB_BRIDGE_BASE + 0x04u)
+#define REG_UHUB_I2C_OUT      REG32(USB_BRIDGE_BASE + 0x08u)
+
+#define USB_BRIDGE_DCM_LOCKED (1u << 0)
+#define USB_BRIDGE_IRQ_RAW    (1u << 1)
+#define USB_BRIDGE_UHUB_HS    (1u << 2)
+#define USB_BRIDGE_SCL_IN     (1u << 3)
+#define USB_BRIDGE_SDA_IN     (1u << 4)
+#define UHUB_I2C_SCL_OE_N     (1u << 0)
+#define UHUB_I2C_SDA_OE_N     (1u << 1)
+
 // LPDDR Regions (Uncached top 16 KB reserved for netboot scratch & handoff)
 #define LPDDR_CACHED_BASE   0x40000000u
 #define LPDDR_UNCACHED_BASE 0x60000000u

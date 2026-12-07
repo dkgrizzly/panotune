@@ -23,6 +23,7 @@
 | GPIO & Debug UART | `0x1000_1000` | 4 KB | `gpio_ctrl` + `uart_dbg` | RGB LEDs, button, reset lines, 115200-8N1 UART |
 | SPI Flash Master | `0x1000_2000` | 4 KB | `spi_master` | `M25P80` SPI Mode 0 controller (8-bit & 32-bit transfers) |
 | Ethernet 10/100 MII | `0x1000_5000` | 4 KB | `eth_mac` | `KSZ8721BL` MII MAC, MDIO (`irq_in[1]`), 4x RX + 2x TX BRAM rings (SPEC-005) |
+| USB Host (`ISP1760`+`USB2513`) | `0x2000_0000` | 512 KB | `isp1760_bridge` | 16-bit async `ISP1760BE` window (`0x2000_0000`) + bridge/I2C regs (`0x2004_0000`), `irq_in[2]` (SPEC-006) |
 | LPDDR (Cached) | `0x4000_0000` | 32 MB | `icache` / `dcache` | I-bus -> `icache`, D-bus -> `dcache` |
 | LPDDR (Uncached) | `0x6000_0000` | 32 MB | `dcache` (bypass) | Direct uncached access on `mem_*`; coherent with `dcache` lines on writes |
 

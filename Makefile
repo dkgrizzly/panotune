@@ -51,6 +51,9 @@ NET_RTL_SRCS   := \
 	rtl/net/eth_mdio.v \
 	rtl/net/eth_mac.v
 
+USB_RTL_SRCS   := \
+	rtl/usb/isp1760_bridge.v
+
 SOC_RTL_SRCS   := \
 	$(HAZARD3_SRCS) \
 	rtl/cpu/icache.v \
@@ -62,6 +65,7 @@ SOC_RTL_SRCS   := \
 	rtl/periph/uart_dbg.v \
 	rtl/periph/gpio_ctrl.v \
 	$(NET_RTL_SRCS) \
+	$(USB_RTL_SRCS) \
 	rtl/top/panotune_soc.v
 
 LPDDR_SRCS     := \
@@ -69,8 +73,8 @@ LPDDR_SRCS     := \
 	rtl/mem/lpddr_ctrl.v
 
 .PHONY: help check-tools check-licenses smoke-sim smoke-synth smoke-bit smoke-prog \
-        rv32-check fw-boot test-m1-unit test-m1-boot test-m2-lpddr test-m2-boot \
-        test-m5a-mac test-m5a-netboot soc-synth soc-bit soc-prog clean
+        rv32-check fw-boot fw-usb test-m1-unit test-m1-boot test-m2-lpddr test-m2-boot \
+        test-m4-bridge test-m4-usb test-m5a-mac test-m5a-netboot soc-synth soc-bit soc-prog clean
 
 help:
 	@echo "PanoTune Build Targets:"
@@ -210,6 +214,50 @@ test-m2-boot: fw-boot
 
 test-m1-boot: test-m2-boot
 
+test-m4-bridge: $(BUILD_DIR)
+	$(IVERILOG) -g2012 -DSIMULATION -Wall -o $(BUILD_DIR)/tb_isp1760_bridge.vvp \
+		$(USB_RTL_SRCS) sim/tb/tb_isp1760_bridge.v
+	$(VVP) $(BUILD_DIR)/tb_isp1760_bridge.vvp
+
+USB_FW_SRCS := \
+	fw/usb_app/usb_app_start.S \
+	fw/usb_app/usb_app.c \
+	fw/drivers/usb_isp1760.c \
+	fw/drivers/usb_msc.c \
+	fw/drivers/fat32.c \
+	fw/drivers/usb_hid.c \
+	fw/kernel/standalone_ui.c \
+	fw/kernel/pmod_loader.c
+
+fw-usb: $(BUILD_DIR)
+	$(RV_GCC) $(RV_ARCH) -Os -Wall -Werror -ffreestanding -nostdlib -fno-pic -mno-relax \
+		-fno-asynchronous-unwind-tables -Ifw/kernel -c fw/modules/sample_codec.c \
+		-o $(BUILD_DIR)/sample_codec.o
+	$(PYTHON) tools/pack_pmod.py $(BUILD_DIR)/sample_codec.o -o $(BUILD_DIR)/sample_codec.pmod
+	$(PYTHON) tools/mk_test_fat32.py --pmod $(BUILD_DIR)/sample_codec.pmod -o $(BUILD_DIR)/test_usb.img
+	$(RV_GCC) $(RV_ARCH) -Os -Wall -Werror -ffreestanding -nostdlib \
+		-Ifw/boot -Ifw/drivers -Ifw/kernel -Wl,-T,fw/usb_app/usb_app.ld \
+		$(USB_FW_SRCS) -o $(BUILD_DIR)/usb_app.elf
+	$(RV_OBJCOPY) -O binary $(BUILD_DIR)/usb_app.elf $(BUILD_DIR)/usb_app.bin
+	$(RV_SIZE) $(BUILD_DIR)/usb_app.elf
+	$(RV_GCC) $(RV_ARCH) -Os -Wall -Werror -ffreestanding -nostdlib -DSIM_M4_SELFTEST \
+		-Ifw/boot -Ifw/drivers -Ifw/kernel -Wl,-T,fw/usb_app/usb_app.ld \
+		$(USB_FW_SRCS) -o $(BUILD_DIR)/usb_app_sim.elf
+	$(RV_OBJCOPY) -O binary $(BUILD_DIR)/usb_app_sim.elf $(BUILD_DIR)/usb_app_sim.bin
+	$(PYTHON) tools/pack_fw.py $(BUILD_DIR)/usb_app_sim.bin -o $(BUILD_DIR)/usb_app_sim.ptfw \
+		--flash-hex $(BUILD_DIR)/flash_sim_m4.hex
+
+test-m4-usb: fw-boot fw-usb
+	$(VERILATOR) --cc --exe --build -j 4 -Wall -Wno-fatal \
+		-DSIMULATION $(HAZARD3_INC) \
+		--top-module soc_sim_top \
+		-GFLASH_INIT_HEX=\"build/flash_sim_m4.hex\" \
+		sim/verilator/soc_sim_top.v $(SOC_RTL_SRCS) $(LPDDR_SRCS) \
+		sim/models/lpddr_model.v sim/models/m25p80_model.v \
+		sim/verilator/tb_soc_usb.cpp \
+		--Mdir $(BUILD_DIR)/obj_m4_usb -o tb_soc_usb
+	$(BUILD_DIR)/obj_m4_usb/tb_soc_usb
+
 test-m5a-mac: $(BUILD_DIR)
 	$(IVERILOG) -g2012 -DSIMULATION -Wall -o $(BUILD_DIR)/tb_eth_mac.vvp \
 		$(NET_RTL_SRCS) sim/tb/tb_eth_mac.v
@@ -241,7 +289,7 @@ soc-synth: fw-boot
 soc-bit: soc-synth
 	set -e; source "$(ISE_SETTINGS)" >/dev/null 2>&1; \
 	cd $(BUILD_DIR) && \
-	ngdbuild -p $(PART) -uc ../constraints/m5a_eth_g1.ucf panotune_top.edif panotune_top.ngd && \
+	ngdbuild -p $(PART) -uc ../constraints/m4_usb_g1.ucf panotune_top.edif panotune_top.ngd && \
 	map -p $(PART) -pr b -w -o panotune_top_map.ncd panotune_top.ngd panotune_top.pcf && \
 	par -ol high -w panotune_top_map.ncd panotune_top.ncd panotune_top.pcf && \
 	trce -v 3 -s 5 -n 3 -fastpaths panotune_top.ncd panotune_top.pcf -o panotune_top.twr && \

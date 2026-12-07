@@ -122,7 +122,8 @@ def main() -> int:
 
     sub.add_parser("memtest", help="Run full 32 MB Mobile LPDDR self-test")
 
-    sub.add_parser("console", help="Interactive two-way UDP console")
+    p_con = sub.add_parser("console", help="Interactive or one-shot two-way UDP console")
+    p_con.add_argument("--cmd", default=None, help="Send one command and print reply")
 
     p_boot = sub.add_parser("boot", help="Upload raw firmware binary into LPDDR and jump")
     p_boot.add_argument("file", help="Path to raw RV32 binary (.bin)")
@@ -195,6 +196,12 @@ def main() -> int:
         return 1
 
     if args.subcmd == "console":
+        if args.cmd is not None:
+            b = args.cmd.encode("utf-8")
+            st, _, _, pay = rpc_call(sock, args.host, args.port, CMD_CONSOLE, len(b), 0, b, seq=seq)
+            sys.stdout.write(pay.decode("utf-8", errors="replace"))
+            sys.stdout.flush()
+            return 0 if st == 0 else 1
         print(f"Connected to PanoTune UDP console at {args.host}:{args.port} (type 'quit' to exit)")
         while True:
             try:
