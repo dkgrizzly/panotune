@@ -32,6 +32,17 @@ int main(int argc, char **argv)
     set_phase_clocks(top, 0u);
     top->rst_n  = 0;
     top->button = 0;
+    top->eth_int_n = 1;
+    top->eth_rxc = 0;
+    top->eth_txc = 0;
+    top->eth_rxd = 0;
+    top->eth_rxdv = 0;
+    top->eth_rxer = 0;
+    top->eth_col = 0;
+    top->eth_crs = 0;
+    top->eth_link = 0;
+    top->eth_mdio_drv_en = 0;
+    top->eth_mdio_drv_val = 1;
 
     // UART 115200 @ 25 MHz -> 217 clk_25 cycles per bit
     const int BIT_CLKS = 217;

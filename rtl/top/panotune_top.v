@@ -29,7 +29,25 @@ module panotune_top (
     output wire [11:0] lpddr_a,
     output wire [3:0]  lpddr_dm,
     inout  wire [31:0] lpddr_dq,
-    inout  wire [3:0]  lpddr_dqs
+    inout  wire [3:0]  lpddr_dqs,
+
+    // Ethernet PHY (Micrel KSZ8721BL 10/100 MII + MDIO)
+    inout  wire        eth_mdio,
+    output wire        eth_mdc,
+    input  wire [3:0]  eth_rxd,
+    input  wire        eth_rxdv,
+    input  wire        eth_rxc,
+    input  wire        eth_rxer,
+    output wire        eth_txer,
+    input  wire        eth_txc,
+    output wire        eth_txen,
+    output wire [3:0]  eth_txd,
+    input  wire        eth_col,
+    input  wire        eth_crs,
+    input  wire        eth_int_n,
+    input  wire        eth_link,
+    output wire        eth_refclk,
+    output wire        eth_rst_n
 );
 
     wire clk_100, clk_50, clk_25;
@@ -102,6 +120,25 @@ module panotune_top (
         .lpddr_dqs     (lpddr_dqs)
     );
 
+`ifdef SIMULATION
+    assign eth_refclk = clk_25;
+`else
+    ODDR2 #(
+        .DDR_ALIGNMENT ("NONE"),
+        .INIT          (1'b0),
+        .SRTYPE        ("SYNC")
+    ) u_oddr_eth_refclk (
+        .Q  (eth_refclk),
+        .C0 (clk_25),
+        .C1 (~clk_25),
+        .CE (1'b1),
+        .D0 (1'b1),
+        .D1 (1'b0),
+        .R  (1'b0),
+        .S  (1'b0)
+    );
+`endif
+
     panotune_soc #(
         .BOOT_INIT_HEX ("build/boot.hex"),
         .CLK_MHZ       (8'd25)
@@ -129,11 +166,25 @@ module panotune_top (
         .led_blue       (led_blue),
         .usb_rst_n      (),
         .uhub_rst_n     (),
-        .eth_rst_n      (),
+        .eth_rst_n      (eth_rst_n),
         .uart_txd       (uart_txd),
         .uart_rxd       (uart_rxd),
         .soft_reset_req (soft_reset_req),
-        .lpddr_rd_tap   (lpddr_rd_tap)
+        .lpddr_rd_tap   (lpddr_rd_tap),
+        .eth_mdio       (eth_mdio),
+        .eth_mdc        (eth_mdc),
+        .eth_rxd        (eth_rxd),
+        .eth_rxdv       (eth_rxdv),
+        .eth_rxc        (eth_rxc),
+        .eth_rxer       (eth_rxer),
+        .eth_txer       (eth_txer),
+        .eth_txc        (eth_txc),
+        .eth_txen       (eth_txen),
+        .eth_txd        (eth_txd),
+        .eth_col        (eth_col),
+        .eth_crs        (eth_crs),
+        .eth_int_n      (eth_int_n),
+        .eth_link       (eth_link)
     );
 
 endmodule

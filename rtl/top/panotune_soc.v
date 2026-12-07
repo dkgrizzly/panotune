@@ -44,7 +44,29 @@ module panotune_soc #(
 
     // Soft reset output pulse & LPDDR read capture tap calibration
     output wire        soft_reset_req,
-    output wire [2:0]  lpddr_rd_tap
+    output wire [2:0]  lpddr_rd_tap,
+
+    // Ethernet PHY (Micrel KSZ8721BL 10/100 MII + MDIO)
+    inout  wire        eth_mdio,
+    output wire        eth_mdc,
+    input  wire [3:0]  eth_rxd,
+    input  wire        eth_rxdv,
+    input  wire        eth_rxc,
+    input  wire        eth_rxer,
+    output wire        eth_txer,
+    input  wire        eth_txc,
+    output wire        eth_txen,
+    output wire [3:0]  eth_txd,
+    input  wire        eth_col,
+    input  wire        eth_crs,
+    input  wire        eth_int_n,
+    input  wire        eth_link
+`ifdef VERILATOR
+    ,
+    input  wire        sim_mdio_i,
+    output wire        sim_mdio_o,
+    output wire        sim_mdio_oe
+`endif
 );
 
     // Hazard3 AHB-Lite Master Signals
@@ -75,6 +97,8 @@ module panotune_soc #(
     wire [31:0] gpio_hrdata;
     wire        spi_hsel, spi_hreadyout, spi_hresp;
     wire [31:0] spi_hrdata;
+    wire        eth_hsel, eth_hreadyout, eth_hresp, eth_irq;
+    wire [31:0] eth_hrdata;
 
     // Cache <-> Arbiter Memory Bus
     wire        ic_mem_req, ic_mem_we, ic_mem_burst, ic_mem_rvalid, ic_mem_ready;
@@ -251,6 +275,11 @@ module panotune_soc #(
         .spi_hreadyout     (spi_hreadyout),
         .spi_hresp         (spi_hresp),
 
+        .eth_hsel          (eth_hsel),
+        .eth_hrdata        (eth_hrdata),
+        .eth_hreadyout     (eth_hreadyout),
+        .eth_hresp         (eth_hresp),
+
         .ic_mem_req        (ic_mem_req),
         .ic_mem_we         (ic_mem_we),
         .ic_mem_burst      (ic_mem_burst),
@@ -374,7 +403,7 @@ module panotune_soc #(
         .flush_d        (flush_d_reg),
         .soft_reset_req (soft_reset_req),
         .lpddr_rd_tap   (lpddr_rd_tap),
-        .irq_in         ({15'd0, gpio_btn_irq}),
+        .irq_in         ({14'd0, eth_irq, gpio_btn_irq}),
         .irq_out        (irq_to_cpu),
         .timer_irq_out  (timer_irq_to_cpu)
     );
@@ -419,6 +448,41 @@ module panotune_soc #(
         .spi_clk   (spi_clk),
         .spi_mosi  (spi_mosi),
         .spi_miso  (spi_miso)
+    );
+
+    eth_mac u_eth_mac (
+        .clk       (clk),
+        .rst_n     (rst_n),
+        .hsel      (eth_hsel),
+        .htrans    (d_htrans),
+        .hwrite    (d_hwrite),
+        .haddr     (d_haddr),
+        .hwdata    (d_hwdata),
+        .hready_in (d_hready),
+        .hrdata    (eth_hrdata),
+        .hreadyout (eth_hreadyout),
+        .hresp     (eth_hresp),
+        .eth_irq   (eth_irq),
+        .eth_mdio  (eth_mdio),
+        .eth_mdc   (eth_mdc),
+        .eth_rxd   (eth_rxd),
+        .eth_rxdv  (eth_rxdv),
+        .eth_rxc   (eth_rxc),
+        .eth_rxer  (eth_rxer),
+        .eth_txer  (eth_txer),
+        .eth_txc   (eth_txc),
+        .eth_txen  (eth_txen),
+        .eth_txd   (eth_txd),
+        .eth_col   (eth_col),
+        .eth_crs   (eth_crs),
+        .eth_int_n (eth_int_n),
+        .eth_link  (eth_link)
+`ifdef VERILATOR
+        ,
+        .sim_mdio_i  (sim_mdio_i),
+        .sim_mdio_o  (sim_mdio_o),
+        .sim_mdio_oe (sim_mdio_oe)
+`endif
     );
 
 endmodule

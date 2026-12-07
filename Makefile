@@ -45,6 +45,12 @@ HAZARD3_SRCS   := \
 	rtl/third_party/hazard3/arith/hazard3_priority_encode.v \
 	rtl/third_party/hazard3/arith/hazard3_shift_barrel.v
 
+NET_RTL_SRCS   := \
+	rtl/net/eth_crc32.v \
+	rtl/net/dp_bram_8x32.v \
+	rtl/net/eth_mdio.v \
+	rtl/net/eth_mac.v
+
 SOC_RTL_SRCS   := \
 	$(HAZARD3_SRCS) \
 	rtl/cpu/icache.v \
@@ -55,6 +61,7 @@ SOC_RTL_SRCS   := \
 	rtl/periph/timer_irq.v \
 	rtl/periph/uart_dbg.v \
 	rtl/periph/gpio_ctrl.v \
+	$(NET_RTL_SRCS) \
 	rtl/top/panotune_soc.v
 
 LPDDR_SRCS     := \
@@ -63,7 +70,7 @@ LPDDR_SRCS     := \
 
 .PHONY: help check-tools check-licenses smoke-sim smoke-synth smoke-bit smoke-prog \
         rv32-check fw-boot test-m1-unit test-m1-boot test-m2-lpddr test-m2-boot \
-        soc-synth soc-bit soc-prog clean
+        test-m5a-mac test-m5a-netboot soc-synth soc-bit soc-prog clean
 
 help:
 	@echo "PanoTune Build Targets:"
@@ -149,7 +156,7 @@ rv32-check: $(BUILD_DIR)
 fw-boot: $(BUILD_DIR)
 	$(RV_GCC) $(RV_ARCH) -Os -Wall -Werror -ffreestanding -nostdlib \
 		-Ifw/boot -Wl,-T,fw/boot/boot.ld \
-		fw/boot/start.S fw/boot/boot_main.c fw/boot/lz4_dec.c \
+		fw/boot/start.S fw/boot/boot_main.c fw/boot/eth_netboot.c fw/boot/lz4_dec.c \
 		-o $(BUILD_DIR)/boot.elf
 	$(RV_OBJCOPY) -O binary $(BUILD_DIR)/boot.elf $(BUILD_DIR)/boot.bin
 	$(RV_SIZE) $(BUILD_DIR)/boot.elf
@@ -203,6 +210,22 @@ test-m2-boot: fw-boot
 
 test-m1-boot: test-m2-boot
 
+test-m5a-mac: $(BUILD_DIR)
+	$(IVERILOG) -g2012 -DSIMULATION -Wall -o $(BUILD_DIR)/tb_eth_mac.vvp \
+		$(NET_RTL_SRCS) sim/tb/tb_eth_mac.v
+	$(VVP) $(BUILD_DIR)/tb_eth_mac.vvp
+
+test-m5a-netboot: fw-boot
+	$(VERILATOR) --cc --exe --build -j 4 -Wall -Wno-fatal \
+		-DSIMULATION $(HAZARD3_INC) \
+		--top-module soc_sim_top \
+		-GFLASH_INIT_HEX=\"build/flash_sim_bad.hex\" \
+		sim/verilator/soc_sim_top.v $(SOC_RTL_SRCS) $(LPDDR_SRCS) \
+		sim/models/lpddr_model.v sim/models/m25p80_model.v \
+		sim/verilator/tb_soc_eth.cpp \
+		--Mdir $(BUILD_DIR)/obj_m5a_eth -o tb_soc_eth
+	$(BUILD_DIR)/obj_m5a_eth/tb_soc_eth
+
 soc-synth: fw-boot
 	$(YOSYS) -q -l $(BUILD_DIR)/soc_synth.log -p "\
 		verilog_defines -DHAZARD3_NO_ASSERTIONS -DHAZARD3_REGFILE_RAM_STYLE_DISTRIBUTED; \
@@ -218,7 +241,7 @@ soc-synth: fw-boot
 soc-bit: soc-synth
 	set -e; source "$(ISE_SETTINGS)" >/dev/null 2>&1; \
 	cd $(BUILD_DIR) && \
-	ngdbuild -p $(PART) -uc ../constraints/m2_lpddr_g1.ucf panotune_top.edif panotune_top.ngd && \
+	ngdbuild -p $(PART) -uc ../constraints/m5a_eth_g1.ucf panotune_top.edif panotune_top.ngd && \
 	map -p $(PART) -pr b -w -o panotune_top_map.ncd panotune_top.ngd panotune_top.pcf && \
 	par -ol high -w panotune_top_map.ncd panotune_top.ncd panotune_top.pcf && \
 	trce -v 3 -s 5 -n 3 -fastpaths panotune_top.ncd panotune_top.pcf -o panotune_top.twr && \

@@ -15,7 +15,26 @@ module soc_sim_top #(
     output wire led_red,
     output wire led_green,
     output wire led_blue,
-    output wire uart_txd
+    output wire uart_txd,
+
+    // Virtual MII + MDIO interface
+    input  wire       eth_mdio_drv_en,
+    input  wire       eth_mdio_drv_val,
+    output wire       eth_mdio_obs,
+    output wire       eth_mdc,
+    input  wire [3:0] eth_rxd,
+    input  wire       eth_rxdv,
+    input  wire       eth_rxc,
+    input  wire       eth_rxer,
+    output wire       eth_txer,
+    input  wire       eth_txc,
+    output wire       eth_txen,
+    output wire [3:0] eth_txd,
+    input  wire       eth_col,
+    input  wire       eth_crs,
+    input  wire       eth_int_n,
+    input  wire       eth_link,
+    output wire       eth_rst_n
 );
 
     wire        mem_init_done;
@@ -35,6 +54,11 @@ module soc_sim_top #(
     wire [3:0]  lpddr_dm;
     wire [31:0] lpddr_dq;
     wire [3:0]  lpddr_dqs;
+
+    wire eth_mdio_w = 1'b0;
+    wire sim_mdio_o, sim_mdio_oe;
+    wire sim_mdio_i = eth_mdio_drv_en ? eth_mdio_drv_val : 1'b1;
+    assign eth_mdio_obs = sim_mdio_oe ? sim_mdio_o : sim_mdio_i;
 
     panotune_soc #(
         .BOOT_INIT_HEX (BOOT_INIT_HEX),
@@ -63,11 +87,28 @@ module soc_sim_top #(
         .led_blue       (led_blue),
         .usb_rst_n      (),
         .uhub_rst_n     (),
-        .eth_rst_n      (),
+        .eth_rst_n      (eth_rst_n),
         .uart_txd       (uart_txd),
         .uart_rxd       (1'b1),
         .soft_reset_req (soft_reset_req),
-        .lpddr_rd_tap   (lpddr_rd_tap)
+        .lpddr_rd_tap   (lpddr_rd_tap),
+        .eth_mdio       (eth_mdio_w),
+        .eth_mdc        (eth_mdc),
+        .eth_rxd        (eth_rxd),
+        .eth_rxdv       (eth_rxdv),
+        .eth_rxc        (eth_rxc),
+        .eth_rxer       (eth_rxer),
+        .eth_txer       (eth_txer),
+        .eth_txc        (eth_txc),
+        .eth_txen       (eth_txen),
+        .eth_txd        (eth_txd),
+        .eth_col        (eth_col),
+        .eth_crs        (eth_crs),
+        .eth_int_n      (eth_int_n),
+        .eth_link       (eth_link),
+        .sim_mdio_i     (sim_mdio_i),
+        .sim_mdio_o     (sim_mdio_o),
+        .sim_mdio_oe    (sim_mdio_oe)
     );
 
     lpddr_ctrl #(

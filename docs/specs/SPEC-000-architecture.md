@@ -42,8 +42,8 @@
 ### Network Streaming & Web UI (`REQ-NET`)
 | ID | Requirement | Target Milestone |
 | :--- | :--- | :--- |
-| `REQ-NET-001` | Clean-room GPLv3 10/100 MII Ethernet MAC + MDIO + DMA (`KSZ8721BL`) integrated with lwIP (DHCP, AutoIP, DNS, mDNS `panotune.local`). | M5 |
-| `REQ-NET-002` | Built-in gzip-compressed Web UI + JSON REST/SSE API MUST expose transport, volume/EQ, output routing, USB browser, URL/radio presets, protocol switching, `.pmod` upload, and flash config save. | M5 |
+| `REQ-NET-001` | Clean-room GPLv3 10/100 MII Ethernet MAC + MDIO + dual-port BRAM rings (`KSZ8721BL`) with BRAM DHCP/APIPA/ARP/ICMP netboot + two-way UDP console (`M5a`), extended with lwIP (DHCP, AutoIP, DNS, mDNS `panotune.local`) (`M5b`). | M5a–M5b |
+| `REQ-NET-002` | Built-in gzip-compressed Web UI + JSON REST/SSE API MUST expose transport, volume/EQ, output routing, USB browser, URL/radio presets, protocol switching, `.pmod` upload, and Factory Config `PTCF` SPI flash save (MAC address `0x0F0000`, with built-in fallback MAC). | M5a–M5b |
 | `REQ-NET-003` | Built-in streaming protocols MUST support **HTTP/Icecast/Shoutcast** (ICY metadata, M3U/PLS) and **SlimProto/Squeezelite** (Lyrion Music Server). | M5 |
 | `REQ-NET-004` | Loadable protocol modules MUST provide **Snapcast client** (`snapcast.pmod`, PCM/FLAC time-synced), **MPD control server** (`mpd.pmod`, port 6600), and **UDP/RTP PCM sink** (`rtp_udp.pmod`). | M6 |
 
@@ -121,7 +121,8 @@
 - **M2**: Clean-room Verilog Mobile LPDDR controller (`MT46H8M32LFB5-6`)
 - **M3**: Audio subsystem (`WM8750BL` + `IDT ICS307M` + I2S DMA/VU) & WAV/MP3/FLAC decoders
 - **M4**: USB host (`ISP1760` + `USB2513`), FAT32, local controls & runtime `*.pmod` ELF loader
-- **M5**: 10/100 MII Ethernet MAC (`KSZ8721BL`), lwIP, Web UI + REST/SSE API, HTTP/Icecast & SlimProto
+- **M5a**: 10/100 MII Ethernet MAC (`KSZ8721BL`), MDIO, `PTCF` SPI config reader, DHCP/APIPA/ARP/ICMP, and two-way UDP console & LPDDR netboot
+- **M5b**: lwIP TCP/IP stack, Web UI + Factory Config writer (`PTCF` MAC), REST/SSE API, HTTP/Icecast & SlimProto
 - **M6**: Loadable protocol modules (`snapcast.pmod`, `mpd.pmod`, `rtp_udp.pmod`)
 - **M7**: Optional VGA tile/text display & VU visualizer (`TI THS8135`)
 - **M8**: Flash packer, full automated regression (`make test-all`), timing closure & hardware bringup kit

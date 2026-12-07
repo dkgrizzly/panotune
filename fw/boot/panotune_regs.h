@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// PanoTune SoC Hardware Register Definitions (SPEC-002)
+// PanoTune SoC Hardware Register Definitions (SPEC-002 / SPEC-005)
 
 #ifndef PANOTUNE_REGS_H
 #define PANOTUNE_REGS_H
@@ -38,6 +38,9 @@
 #define LED_RED_BIT       (1u << 0)
 #define LED_GREEN_BIT     (1u << 1)
 #define LED_BLUE_BIT      (1u << 2)
+#define GPIO_USB_RST_N    (1u << 4)
+#define GPIO_UHUB_RST_N   (1u << 5)
+#define GPIO_ETH_RST_N    (1u << 6)
 #define UART_TX_FULL      (1u << 0)
 #define UART_TX_EMPTY     (1u << 1)
 #define UART_RX_EMPTY     (1u << 2)
@@ -52,16 +55,57 @@
 #define SPI_CS_ASSERT     (1u << 0)
 #define SPI_BUSY          (1u << 0)
 
-// LPDDR Regions
+// Ethernet 10/100 MII MAC + MDIO (0x1000_5000)
+#define ETH_BASE          0x10005000u
+#define REG_ETH_CTRL      REG32(ETH_BASE + 0x000u)
+#define REG_ETH_STATUS    REG32(ETH_BASE + 0x004u)
+#define REG_ETH_RX_LEN    REG32(ETH_BASE + 0x008u)
+#define REG_ETH_RX_POP    REG32(ETH_BASE + 0x00Cu)
+#define REG_ETH_TX_PUSH   REG32(ETH_BASE + 0x010u)
+#define REG_ETH_MDIO_CMD  REG32(ETH_BASE + 0x014u)
+#define REG_ETH_MDIO_DATA REG32(ETH_BASE + 0x018u)
+#define REG_ETH_RX_DROPS  REG32(ETH_BASE + 0x01Cu)
+#define REG_ETH_TX_COUNT  REG32(ETH_BASE + 0x020u)
+#define REG_ETH_RX_COUNT  REG32(ETH_BASE + 0x024u)
+#define ETH_BUF_PTR       ((volatile uint32_t *)(ETH_BASE + 0x800u))
+
+#define ETH_CTRL_RX_EN    (1u << 0)
+#define ETH_CTRL_TX_EN    (1u << 1)
+#define ETH_CTRL_IRQ_RX   (1u << 2)
+#define ETH_CTRL_IRQ_TX   (1u << 3)
+#define ETH_CTRL_SOFT_RST (1u << 31)
+
+#define ETH_STAT_RX_AVAIL (1u << 0)
+#define ETH_STAT_TX_READY (1u << 1)
+#define ETH_STAT_MDIO_BSY (1u << 2)
+#define ETH_STAT_PHY_LINK (1u << 3)
+#define ETH_STAT_PHY_INT  (1u << 4)
+#define ETH_STAT_RX_FULL  (1u << 5)
+#define ETH_STAT_TX_BUSY  (1u << 6)
+
+#define ETH_MDIO_READ     (1u << 10)
+
+// LPDDR Regions (Uncached top 16 KB reserved for netboot scratch & handoff)
 #define LPDDR_CACHED_BASE   0x40000000u
 #define LPDDR_UNCACHED_BASE 0x60000000u
+#define NETBOOT_SCRATCH_RX  0x61FFC000u
+#define NETBOOT_SCRATCH_TX  0x61FFC800u
+#define BOOT_INFO_ADDR      0x41FFF000u
+#define BOOT_INFO_UNCACHED  0x61FFF000u
 
-// PTFW Boot Header (SPEC-003)
+// PTFW Boot Header (SPEC-003) & PTCF SPI Flash Config Sector (SPEC-005)
 #define PTFW_MAGIC        0x57465450u
 #define PTFW_VERSION      1u
 #define PTFW_FLAG_LZ4     (1u << 0)
 #define PTFW_FLASH_OFFSET 0x000C0000u
 #define PTFW_MAX_SLOT     (192u * 1024u)
+
+#define PTCF_MAGIC        0x46435450u
+#define PTCF_VERSION      1u
+#define PTCF_FLASH_OFFSET 0x000F0000u
+
+#define BOOT_INFO_MAGIC   0x49425450u
+#define BOOT_INFO_VERSION 1u
 
 typedef struct __attribute__((packed)) {
     uint32_t magic;
@@ -74,5 +118,30 @@ typedef struct __attribute__((packed)) {
     uint32_t payload_crc32;
     uint32_t header_crc32;
 } ptfw_header_t;
+
+typedef struct __attribute__((packed)) {
+    uint32_t magic;
+    uint16_t version;
+    uint16_t flags;
+    uint8_t  mac[6];
+    uint16_t reserved0;
+    uint32_t static_ip;
+    uint32_t static_mask;
+    uint32_t static_gw;
+    uint32_t crc32;
+} panotune_cfg_t;
+
+typedef struct __attribute__((packed)) {
+    uint32_t magic;
+    uint16_t version;
+    uint8_t  lpddr_rd_tap;
+    uint8_t  reserved0;
+    uint8_t  mac[6];
+    uint16_t console_port;
+    uint32_t ip_addr;
+    uint32_t netmask;
+    uint32_t gateway;
+    uint32_t console_ip;
+} boot_info_t;
 
 #endif

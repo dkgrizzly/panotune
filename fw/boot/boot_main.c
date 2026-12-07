@@ -1,27 +1,43 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// PanoTune 8 KB BRAM Bootloader: SPI M25P80 -> LZ4 Decompress -> CRC32 -> Jump
+// PanoTune 8 KB BRAM Bootloader: SPI M25P80 / PTCF Config -> LPDDR Calibrate -> Netboot or PTFW
 
 #include <stdint.h>
 #include "panotune_regs.h"
+#include "boot_internal.h"
 
 extern int lz4_decompress_stream(uint8_t (*read_byte)(void *), void *ctx,
                                  uint32_t comp_size, uint8_t *dst, uint32_t max_uncomp);
 
-static void uart_putc(char c)
+uint32_t g_gpio_rst_mask = 0u;
+
+void set_leds(uint32_t led_bits)
+{
+    REG_GPIO_OUT = g_gpio_rst_mask | (led_bits & 7u);
+}
+
+void uart_putc(char c)
 {
     while (REG_UART_STATUS & UART_TX_FULL) {
     }
     REG_UART_DATA = (uint32_t)(uint8_t)c;
 }
 
-static void uart_puts(const char *s)
+void uart_puts(const char *s)
 {
     while (*s) {
         uart_putc(*s++);
     }
 }
 
-static void uart_flush(void)
+void uart_puthex(uint32_t v)
+{
+    for (int i = 28; i >= 0; i -= 4) {
+        uint32_t n = (v >> i) & 0xFu;
+        uart_putc((char)(n < 10u ? ('0' + n) : ('A' + n - 10u)));
+    }
+}
+
+void uart_flush(void)
 {
     while (!(REG_UART_STATUS & UART_TX_EMPTY)) {
     }
@@ -49,13 +65,22 @@ static void spi_end(void)
     REG_SPI_CTRL = (1u << 8);
 }
 
+static void spi_read_buf(uint32_t flash_addr, uint8_t *dst, uint32_t len)
+{
+    spi_begin_read(flash_addr);
+    for (uint32_t i = 0; i < len; i++) {
+        dst[i] = spi_xfer8(0xFFu);
+    }
+    spi_end();
+}
+
 static uint8_t spi_stream_byte(void *ctx)
 {
     (void)ctx;
     return spi_xfer8(0xFFu);
 }
 
-static uint32_t crc32_ieee(const uint8_t *data, uint32_t len)
+uint32_t crc32_ieee(const uint8_t *data, uint32_t len)
 {
     uint32_t crc = 0xFFFFFFFFu;
     for (uint32_t i = 0; i < len; i++) {
@@ -70,18 +95,10 @@ static uint32_t crc32_ieee(const uint8_t *data, uint32_t len)
 
 static void halt_error(const char *msg)
 {
-    REG_GPIO_OUT = LED_RED_BIT;
+    set_leds(LED_RED_BIT);
     uart_puts(msg);
     uart_flush();
     for (;;) {
-    }
-}
-
-static void uart_puthex(uint32_t v)
-{
-    for (int i = 28; i >= 0; i -= 4) {
-        uint32_t n = (v >> i) & 0xFu;
-        uart_putc((char)(n < 10u ? ('0' + n) : ('A' + n - 10u)));
     }
 }
 
@@ -97,27 +114,26 @@ static void lpddr_fail(uint32_t stage, uint32_t addr, uint32_t exp, uint32_t got
     uart_flush();
     for (;;) {
         if ((REG_GPIO_IN & 1u) == 0u) {
-            REG_GPIO_OUT = LED_RED_BIT;
+            set_leds(LED_RED_BIT);
         } else {
-            // Diagnostic on button press: Green blinks `stage` times per ~2 s cycle,
-            // Blue indicates all-zero or all-one stuck read bus.
-            uint32_t slot = (REG_TIME_US_LO >> 18) & 0x7u; // ~262 ms per slot, ~2.1 s cycle
+            uint32_t slot = (REG_TIME_US_LO >> 18) & 0x7u;
             uint32_t leds = (got == 0u || got == 0xFFFFFFFFu) ? LED_BLUE_BIT : 0u;
             if (slot < (stage * 2u) && (slot & 1u) == 0u)
                 leds |= LED_GREEN_BIT;
-            REG_GPIO_OUT = leds;
+            set_leds(leds);
         }
     }
 }
 
-static void lpddr_hw_selftest(void)
+int lpddr_hw_selftest_ex(int halt_on_fail, uint32_t *fail_info)
 {
-    // 1. Verify address uniqueness across all 4 banks x 64 sampled rows (32 MB span)
+    uint32_t stage = 1u;
+    uint32_t f_addr = 0u, f_exp = 0u, f_got = 0u;
+
     for (uint32_t b = 0; b < 4u; b++) {
         for (uint32_t rs = 0; rs < 64u; rs++) {
             uint32_t off = (b << 23) | (rs << 17) | ((rs & 0x7u) << 4);
-            uint32_t val = 0xA55A0001u ^ (b << 24) ^ (rs << 12) ^ off;
-            REG32(LPDDR_UNCACHED_BASE + off) = val;
+            REG32(LPDDR_UNCACHED_BASE + off) = 0xA55A0001u ^ (b << 24) ^ (rs << 12) ^ off;
         }
     }
     for (uint32_t b = 0; b < 4u; b++) {
@@ -126,12 +142,13 @@ static void lpddr_hw_selftest(void)
             uint32_t exp = 0xA55A0001u ^ (b << 24) ^ (rs << 12) ^ off;
             uint32_t got = REG32(LPDDR_UNCACHED_BASE + off);
             if (got != exp) {
-                lpddr_fail(1u, LPDDR_UNCACHED_BASE + off, exp, got);
+                f_addr = LPDDR_UNCACHED_BASE + off; f_exp = exp; f_got = got;
+                goto fail;
             }
         }
     }
 
-    // 2. Verify DM[3:0] byte & halfword masking + cached alias readback
+    stage = 2u;
     volatile uint32_t *u32 = (volatile uint32_t *)(LPDDR_UNCACHED_BASE + 0x2000u);
     volatile uint8_t  *u8  = (volatile uint8_t  *)(LPDDR_UNCACHED_BASE + 0x2000u);
     volatile uint16_t *u16 = (volatile uint16_t *)(LPDDR_UNCACHED_BASE + 0x2000u);
@@ -141,17 +158,19 @@ static void lpddr_hw_selftest(void)
     u8[2] = 0xCCu;
     u8[3] = 0xDDu;
     if (*u32 != 0xDDCCBBAAu) {
-        lpddr_fail(2u, LPDDR_UNCACHED_BASE + 0x2000u, 0xDDCCBBAAu, *u32);
+        f_addr = LPDDR_UNCACHED_BASE + 0x2000u; f_exp = 0xDDCCBBAAu; f_got = *u32;
+        goto fail;
     }
     u16[0] = 0xBEEFu;
     u16[1] = 0xCAFEu;
     REG_CACHE_CTRL = CACHE_FLUSH_D;
     uint32_t cval = REG32(LPDDR_CACHED_BASE + 0x2000u);
     if (cval != 0xCAFEBEEFu) {
-        lpddr_fail(2u, LPDDR_CACHED_BASE + 0x2000u, 0xCAFEBEEFu, cval);
+        f_addr = LPDDR_CACHED_BASE + 0x2000u; f_exp = 0xCAFEBEEFu; f_got = cval;
+        goto fail;
     }
 
-    // 3. Verify 20 ms auto-refresh retention (> 2,500 tREFI intervals)
+    stage = 3u;
     uint32_t t0 = REG_TIME_US_LO;
     while ((REG_TIME_US_LO - t0) < 20000u) {
     }
@@ -160,12 +179,26 @@ static void lpddr_hw_selftest(void)
         uint32_t exp = 0xA55A0001u ^ (b << 24) ^ off;
         uint32_t got = REG32(LPDDR_UNCACHED_BASE + off);
         if (got != exp) {
-            lpddr_fail(3u, LPDDR_UNCACHED_BASE + off, exp, got);
+            f_addr = LPDDR_UNCACHED_BASE + off; f_exp = exp; f_got = got;
+            goto fail;
         }
     }
 
-    uart_puts("LPDDR OK 32MB\n");
+    uart_puts("LPDDR OK\n");
     uart_flush();
+    return 0;
+
+fail:
+    if (fail_info) {
+        fail_info[0] = stage;
+        fail_info[1] = f_addr;
+        fail_info[2] = f_exp;
+        fail_info[3] = f_got;
+    }
+    if (halt_on_fail) {
+        lpddr_fail(stage, f_addr, f_exp, f_got);
+    }
+    return -1;
 }
 
 static void lpddr_calibrate(void)
@@ -180,32 +213,16 @@ static void lpddr_calibrate(void)
         REG32(LPDDR_UNCACHED_BASE + 16u + (i * 4u)) = ~pat[i];
     }
 
-    int seen_zero = 0;
-    int seen_ones = 0;
-    int seen_other = 0;
-
     for (uint32_t t = 0; t < 7u; t++) {
         uint32_t tap = taps[t];
         REG_LPDDR_CAL = tap;
 
         int ok = 1;
         for (uint32_t i = 0; i < 4u; i++) {
-            uint32_t w = REG32(LPDDR_UNCACHED_BASE + (i * 4u));
-            if (w == 0u)
-                seen_zero = 1;
-            else if (w == 0xFFFFFFFFu)
-                seen_ones = 1;
-            else
-                seen_other = 1;
-            if (w != pat[i])
+            if (REG32(LPDDR_UNCACHED_BASE + (i * 4u)) != pat[i] ||
+                REG32(LPDDR_UNCACHED_BASE + 16u + (i * 4u)) != ~pat[i]) {
                 ok = 0;
-        }
-        if (ok) {
-            for (uint32_t i = 0; i < 4u; i++) {
-                if (REG32(LPDDR_UNCACHED_BASE + 16u + (i * 4u)) != ~pat[i]) {
-                    ok = 0;
-                    break;
-                }
+                break;
             }
         }
         if (ok) {
@@ -217,60 +234,48 @@ static void lpddr_calibrate(void)
         }
     }
 
-    uart_puts("CAL FAIL\n");
-    uart_flush();
-    for (;;) {
-        if ((REG_GPIO_IN & 1u) == 0u) {
-            REG_GPIO_OUT = LED_RED_BIT;
-        } else if (seen_other) {
-            REG_GPIO_OUT = LED_GREEN_BIT | LED_BLUE_BIT;
-        } else if (seen_zero && !seen_ones) {
-            REG_GPIO_OUT = LED_BLUE_BIT;
-        } else if (seen_ones && !seen_zero) {
-            REG_GPIO_OUT = LED_RED_BIT | LED_BLUE_BIT;
-        } else {
-            REG_GPIO_OUT = LED_RED_BIT | LED_GREEN_BIT;
-        }
-    }
+    halt_error("CAL FAIL\n");
 }
 
-static void fallback_heartbeat(uint32_t magic)
+static void load_mac_from_flash(uint8_t mac[6])
 {
-    uart_puts("NO PTFW ");
-    uart_puthex(magic);
-    uart_putc('\n');
-    uart_flush();
-    lpddr_calibrate();
-    lpddr_hw_selftest();
-    for (;;) {
-        uint32_t t = REG_TIME_US_LO;
-        uint32_t leds = ((t >> 19) & 1u) ? LED_GREEN_BIT : 0u;
-        if (REG_GPIO_IN & 1u)
-            leds |= LED_BLUE_BIT;
-        REG_GPIO_OUT = leds;
+    panotune_cfg_t cfg;
+    uint8_t *bytes = (uint8_t *)&cfg;
+    spi_read_buf(PTCF_FLASH_OFFSET, bytes, sizeof(cfg));
+
+    if (cfg.magic == PTCF_MAGIC &&
+        cfg.version == PTCF_VERSION &&
+        crc32_ieee(bytes, sizeof(cfg) - 4u) == cfg.crc32) {
+        for (uint32_t i = 0; i < 6u; i++)
+            mac[i] = cfg.mac[i];
+        return;
     }
+
+    mac[0] = 0x00u; mac[1] = 0x1Cu; mac[2] = 0x02u;
+    mac[3] = 0xBEu; mac[4] = 0xEFu; mac[5] = 0x99u;
 }
 
 void boot_main(void)
 {
-    REG_GPIO_OUT = LED_BLUE_BIT;
+    set_leds(LED_BLUE_BIT);
 
     // Wait for Mobile LPDDR JEDEC initialization before accessing SDRAM
     while ((REG_SYS_STATUS & (1u << 1)) == 0u) {
     }
 
+    lpddr_calibrate();
+
+    uint8_t mac[6];
+    load_mac_from_flash(mac);
+
     // Read 32-byte PTFW header at 0x0C0000
     ptfw_header_t hdr;
     uint8_t *hdr_bytes = (uint8_t *)&hdr;
+    spi_read_buf(PTFW_FLASH_OFFSET, hdr_bytes, sizeof(hdr));
 
-    spi_begin_read(PTFW_FLASH_OFFSET);
-    for (uint32_t i = 0; i < sizeof(hdr); i++) {
-        hdr_bytes[i] = spi_xfer8(0xFFu);
-    }
-    spi_end();
-
-    if (hdr.magic != PTFW_MAGIC || hdr.version != PTFW_VERSION) {
-        fallback_heartbeat(hdr.magic);
+    // Enter Ethernet netboot monitor if button is held or no valid PTFW image in flash
+    if ((REG_GPIO_IN & 1u) != 0u || hdr.magic != PTFW_MAGIC || hdr.version != PTFW_VERSION) {
+        eth_netboot_main(mac);
     }
 
     if (crc32_ieee(hdr_bytes, sizeof(hdr) - 4u) != hdr.header_crc32) {
@@ -289,7 +294,7 @@ void boot_main(void)
         halt_error("HDR ERR\n");
     }
 
-    // Stream payload directly into destination memory (via D-cache or uncached alias)
+    // Stream payload directly into destination memory (via D-cache)
     uint8_t *dst = (uint8_t *)hdr.load_addr;
     spi_begin_read(PTFW_FLASH_OFFSET + sizeof(hdr));
     if (hdr.flags & PTFW_FLAG_LZ4) {
@@ -314,7 +319,7 @@ void boot_main(void)
     REG_CACHE_CTRL = CACHE_FLUSH_I | CACHE_FLUSH_D;
     __asm__ volatile ("fence.i");
 
-    REG_GPIO_OUT = LED_GREEN_BIT;
+    set_leds(LED_GREEN_BIT);
     uart_puts("BOOT OK\n");
     uart_flush();
 
