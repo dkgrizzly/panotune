@@ -40,6 +40,7 @@ module tb_lpddr;
         .rst_n         (rst_n),
         .clk_100       (clk_100),
         .clk_50        (clk_50),
+        .rd_tap        (3'd4),
         .mem_init_done (mem_init_done),
         .mem_req       (mem_req),
         .mem_we        (mem_we),

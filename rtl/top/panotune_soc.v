@@ -42,8 +42,9 @@ module panotune_soc #(
     output wire        uart_txd,
     input  wire        uart_rxd,
 
-    // Soft reset output pulse
-    output wire        soft_reset_req
+    // Soft reset output pulse & LPDDR read capture tap calibration
+    output wire        soft_reset_req,
+    output wire [2:0]  lpddr_rd_tap
 );
 
     // Hazard3 AHB-Lite Master Signals
@@ -372,6 +373,7 @@ module panotune_soc #(
         .flush_i        (flush_i_reg),
         .flush_d        (flush_d_reg),
         .soft_reset_req (soft_reset_req),
+        .lpddr_rd_tap   (lpddr_rd_tap),
         .irq_in         ({15'd0, gpio_btn_irq}),
         .irq_out        (irq_to_cpu),
         .timer_irq_out  (timer_irq_to_cpu)

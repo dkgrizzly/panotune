@@ -13,6 +13,7 @@ module lpddr_ctrl #(
     // 50 MHz LPDDR Controller + 100 MHz Single-Clock SDR IOB PHY Domain
     input  wire        clk_100,
     input  wire        clk_50,
+    input  wire [2:0]  rd_tap,
 
     // Status & PanoTune Memory Bus Slave (clk_25 domain)
     output wire        mem_init_done,
@@ -213,6 +214,14 @@ module lpddr_ctrl #(
     wire [11:0] req_row  = req_addr_r[22:11];
     wire [8:0]  req_col  = req_addr_r[10:2];
 
+    reg [2:0] rd_tap_50 = 3'd4;
+    always @(posedge clk_50 or negedge rst_50_n) begin
+        if (!rst_50_n)
+            rd_tap_50 <= 3'd4;
+        else
+            rd_tap_50 <= rd_tap;
+    end
+
     lpddr_phy_s3e u_phy (
         .clk_100     (clk_100),
         .clk_50      (clk_50),
@@ -230,6 +239,7 @@ module lpddr_ctrl #(
         .wr_dm1      (wr_dm1),
         .wr_dqs_oe   (wr_dqs_oe),
         .wr_dqs_hi   (wr_dqs_hi),
+        .rd_tap      (rd_tap_50),
         .rd_dq0      (rd_dq0),
         .rd_dq1      (rd_dq1),
         .lpddr_ck_p  (lpddr_ck_p),
@@ -467,7 +477,7 @@ module lpddr_ctrl #(
                     cmd_we_n  <= 1'b1;
                     cmd_ba    <= req_bank;
                     cmd_a     <= {3'b000, req_col}; // A10=0
-                    wait_cnt  <= 16'd4;             // 5 wait cycles -> C6 capture
+                    wait_cnt  <= 16'd6;             // 7 wait cycles -> C8 capture
                     state     <= ST_RD_WAIT;
                 end
 

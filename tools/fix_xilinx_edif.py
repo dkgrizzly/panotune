@@ -19,7 +19,9 @@ INST_HDR_RE = re.compile(
     r"\(instance\s+(?:\(rename\s+([^\s()]+)\s+\"[^\"]*\"\)|([^\s()]+))\s+"
     r"\(viewRef\s+\S+\s+\(cellRef\s+(RAMB16_[A-Za-z0-9_]+)\s+\(libraryRef\s+LIB\)\)"
 )
-ARRAY_PORT_RE = re.compile(r"\(port\s+\(array\s+([^\s()]+)\s+(\d+)\)\s+\(direction\s+(?:INPUT|OUTPUT|INOUT)\)\)")
+ARRAY_PORT_RE = re.compile(
+    r"\(port\s+\(array\s+(?:\(rename\s+([^\s()]+)\s+\"[^\"]*\"\)|([^\s()]+))\s+(\d+)\)\s+\(direction\s+(?:INPUT|OUTPUT|INOUT)\)\)"
+)
 SCALAR_PORT_RE = re.compile(r"\(port\s+([^\s()]+)\s+\(direction\s+(?:INPUT|OUTPUT|INOUT)\)\)")
 NET_RENAME_RE = re.compile(r"\(net\s+\(rename\s+([^\s()]+)\s+\"([^\"]*)\"\)\s+\(joined\b")
 TOP_MEMBER_REF_RE = re.compile(r"\(portRef\s+\(member\s+([^\s()]+)\s+(\d+)\)\)(?!\s*\(instanceRef)")
@@ -123,7 +125,8 @@ def fix_top_port_nets(text: str) -> tuple[str, int]:
 
     top_ports: dict[str, int | None] = {}
     for m in ARRAY_PORT_RE.finditer(iface_block):
-        top_ports[m.group(1)] = int(m.group(2))
+        pname = m.group(1) or m.group(2)
+        top_ports[pname] = int(m.group(3))
     for m in SCALAR_PORT_RE.finditer(iface_block):
         if m.group(1) not in top_ports:
             top_ports[m.group(1)] = None

@@ -114,7 +114,8 @@ smoke-synth: $(BUILD_DIR)
 		synth_xilinx -family xc3se -ise -flatten -top smoke_top; \
 		delete t:\$$scopeinfo; \
 		stat; \
-		write_edif $(BUILD_DIR)/smoke_top.edif"
+		write_edif -pvector ang $(BUILD_DIR)/smoke_top.edif"
+	$(PYTHON) tools/fix_xilinx_edif.py $(BUILD_DIR)/smoke_top.edif
 	@grep -E "Number of cells:|DCM_SP|RAMB16|MULT18X18" $(BUILD_DIR)/smoke_synth.log || true
 
 smoke-bit: smoke-synth
@@ -210,7 +211,7 @@ soc-synth: fw-boot
 		delete t:\$$scopeinfo; \
 		stat; \
 		setundef -zero t:RAMB16*; \
-		write_edif $(BUILD_DIR)/panotune_top.edif"
+		write_edif -pvector ang $(BUILD_DIR)/panotune_top.edif"
 	$(PYTHON) tools/fix_xilinx_edif.py $(BUILD_DIR)/panotune_top.edif
 	@grep -E "Number of cells:|DCM_SP|RAMB16|MULT18X18" $(BUILD_DIR)/soc_synth.log || true
 

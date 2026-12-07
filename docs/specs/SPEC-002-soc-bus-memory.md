@@ -42,6 +42,7 @@
 | `0x1C` | `MTIMECMP_HI` | RW | Upper 32 bits of timer compare (default `0xFFFF_FFFF`) |
 | `0x20` | `IRQ_PENDING` | R | Raw 16-bit external IRQ inputs (Bit 0: `gpio_btn_irq`, Bits 15:1 reserved for M3–M7) |
 | `0x24` | `IRQ_ENABLE` | RW | 16-bit external IRQ enable mask (maps to Hazard3 `irq[15:0]`) |
+| `0x28` | `LPDDR_CAL` | RW | Bits 2:0: LPDDR PHY read capture tap select (`0..6`, default `4`; `10 ns`/tap) |
 
 *Note*: `timer_irq` also drives Hazard3 `timer_irq` directly when `{time_us_hi, time_us_lo} >= {mtimecmp_hi, mtimecmp_lo}`.
 

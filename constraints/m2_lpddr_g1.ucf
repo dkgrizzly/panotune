@@ -86,3 +86,4 @@ NET "lpddr_dqs[1]" LOC = L18 | IOSTANDARD = LVCMOS18 | PULLDOWN;
 NET "lpddr_dqs[0]" LOC = R15 | IOSTANDARD = LVCMOS18 | PULLDOWN;
 
 NET "lpddr_*" SLEW = FAST;
+NET "lpddr_dq[*]" IFD_DELAY_VALUE = 6;

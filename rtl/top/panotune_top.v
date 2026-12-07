@@ -67,6 +67,7 @@ module panotune_top (
     wire [31:0] mem_wdata, mem_rdata;
     wire [3:0]  mem_wstrb;
     wire        mem_rvalid, mem_ready;
+    wire [2:0]  lpddr_rd_tap;
 
     wire soc_rst_n = rst_n && soft_rst_n;
 
@@ -77,6 +78,7 @@ module panotune_top (
         .rst_n         (soc_rst_n),
         .clk_100       (clk_100),
         .clk_50        (clk_50),
+        .rd_tap        (lpddr_rd_tap),
         .mem_init_done (mem_init_done),
         .mem_req       (mem_req),
         .mem_we        (mem_we),
@@ -130,7 +132,8 @@ module panotune_top (
         .eth_rst_n      (),
         .uart_txd       (uart_txd),
         .uart_rxd       (uart_rxd),
-        .soft_reset_req (soft_reset_req)
+        .soft_reset_req (soft_reset_req),
+        .lpddr_rd_tap   (lpddr_rd_tap)
     );
 
 endmodule

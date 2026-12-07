@@ -26,6 +26,7 @@ module timer_irq #(
     output reg         flush_i,
     output reg         flush_d,
     output reg         soft_reset_req,
+    output reg  [2:0]  lpddr_rd_tap,
 
     // Interrupt interface
     input  wire [15:0] irq_in,
@@ -55,6 +56,7 @@ module timer_irq #(
             flush_i        <= 1'b0;
             flush_d        <= 1'b0;
             soft_reset_req <= 1'b0;
+            lpddr_rd_tap   <= 3'd4;
             dph_active     <= 1'b0;
             dph_write      <= 1'b0;
             dph_addr       <= 8'd0;
@@ -86,6 +88,7 @@ module timer_irq #(
                     4'h6: mtimecmp[31:0]  <= hwdata;
                     4'h7: mtimecmp[63:32] <= hwdata;
                     4'h9: irq_enable      <= hwdata[15:0];
+                    4'hA: lpddr_rd_tap    <= hwdata[2:0];
                     default: ;
                 endcase
             end
@@ -109,6 +112,7 @@ module timer_irq #(
                         4'h7: hrdata <= mtimecmp[63:32];
                         4'h8: hrdata <= {16'd0, irq_in};
                         4'h9: hrdata <= {16'd0, irq_enable};
+                        4'hA: hrdata <= {29'd0, lpddr_rd_tap};
                         default: hrdata <= 32'd0;
                     endcase
                 end

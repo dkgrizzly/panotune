@@ -85,7 +85,7 @@ static void uart_puthex(uint32_t v)
     }
 }
 
-static void lpddr_fail(uint32_t addr, uint32_t exp, uint32_t got)
+static void lpddr_fail(uint32_t stage, uint32_t addr, uint32_t exp, uint32_t got)
 {
     uart_puts("LPDDR FAIL ");
     uart_puthex(addr);
@@ -95,8 +95,18 @@ static void lpddr_fail(uint32_t addr, uint32_t exp, uint32_t got)
     uart_puthex(got);
     uart_putc('\n');
     uart_flush();
-    REG_GPIO_OUT = LED_RED_BIT;
     for (;;) {
+        if ((REG_GPIO_IN & 1u) == 0u) {
+            REG_GPIO_OUT = LED_RED_BIT;
+        } else {
+            // Diagnostic on button press: Green blinks `stage` times per ~2 s cycle,
+            // Blue indicates all-zero or all-one stuck read bus.
+            uint32_t slot = (REG_TIME_US_LO >> 18) & 0x7u; // ~262 ms per slot, ~2.1 s cycle
+            uint32_t leds = (got == 0u || got == 0xFFFFFFFFu) ? LED_BLUE_BIT : 0u;
+            if (slot < (stage * 2u) && (slot & 1u) == 0u)
+                leds |= LED_GREEN_BIT;
+            REG_GPIO_OUT = leds;
+        }
     }
 }
 
@@ -116,7 +126,7 @@ static void lpddr_hw_selftest(void)
             uint32_t exp = 0xA55A0001u ^ (b << 24) ^ (rs << 12) ^ off;
             uint32_t got = REG32(LPDDR_UNCACHED_BASE + off);
             if (got != exp) {
-                lpddr_fail(LPDDR_UNCACHED_BASE + off, exp, got);
+                lpddr_fail(1u, LPDDR_UNCACHED_BASE + off, exp, got);
             }
         }
     }
@@ -131,14 +141,14 @@ static void lpddr_hw_selftest(void)
     u8[2] = 0xCCu;
     u8[3] = 0xDDu;
     if (*u32 != 0xDDCCBBAAu) {
-        lpddr_fail(LPDDR_UNCACHED_BASE + 0x2000u, 0xDDCCBBAAu, *u32);
+        lpddr_fail(2u, LPDDR_UNCACHED_BASE + 0x2000u, 0xDDCCBBAAu, *u32);
     }
     u16[0] = 0xBEEFu;
     u16[1] = 0xCAFEu;
     REG_CACHE_CTRL = CACHE_FLUSH_D;
     uint32_t cval = REG32(LPDDR_CACHED_BASE + 0x2000u);
     if (cval != 0xCAFEBEEFu) {
-        lpddr_fail(LPDDR_CACHED_BASE + 0x2000u, 0xCAFEBEEFu, cval);
+        lpddr_fail(2u, LPDDR_CACHED_BASE + 0x2000u, 0xCAFEBEEFu, cval);
     }
 
     // 3. Verify 20 ms auto-refresh retention (> 2,500 tREFI intervals)
@@ -150,12 +160,78 @@ static void lpddr_hw_selftest(void)
         uint32_t exp = 0xA55A0001u ^ (b << 24) ^ off;
         uint32_t got = REG32(LPDDR_UNCACHED_BASE + off);
         if (got != exp) {
-            lpddr_fail(LPDDR_UNCACHED_BASE + off, exp, got);
+            lpddr_fail(3u, LPDDR_UNCACHED_BASE + off, exp, got);
         }
     }
 
     uart_puts("LPDDR OK 32MB\n");
     uart_flush();
+}
+
+static void lpddr_calibrate(void)
+{
+    static const uint32_t pat[4] = {
+        0xA55A1234u, 0x5AA55678u, 0x13579BDFu, 0x2468ACE0u
+    };
+    static const uint32_t taps[7] = { 4u, 3u, 5u, 2u, 6u, 1u, 0u };
+
+    for (uint32_t i = 0; i < 4u; i++) {
+        REG32(LPDDR_UNCACHED_BASE + (i * 4u)) = pat[i];
+        REG32(LPDDR_UNCACHED_BASE + 16u + (i * 4u)) = ~pat[i];
+    }
+
+    int seen_zero = 0;
+    int seen_ones = 0;
+    int seen_other = 0;
+
+    for (uint32_t t = 0; t < 7u; t++) {
+        uint32_t tap = taps[t];
+        REG_LPDDR_CAL = tap;
+
+        int ok = 1;
+        for (uint32_t i = 0; i < 4u; i++) {
+            uint32_t w = REG32(LPDDR_UNCACHED_BASE + (i * 4u));
+            if (w == 0u)
+                seen_zero = 1;
+            else if (w == 0xFFFFFFFFu)
+                seen_ones = 1;
+            else
+                seen_other = 1;
+            if (w != pat[i])
+                ok = 0;
+        }
+        if (ok) {
+            for (uint32_t i = 0; i < 4u; i++) {
+                if (REG32(LPDDR_UNCACHED_BASE + 16u + (i * 4u)) != ~pat[i]) {
+                    ok = 0;
+                    break;
+                }
+            }
+        }
+        if (ok) {
+            uart_puts("CAL TAP ");
+            uart_putc((char)('0' + tap));
+            uart_putc('\n');
+            uart_flush();
+            return;
+        }
+    }
+
+    uart_puts("CAL FAIL\n");
+    uart_flush();
+    for (;;) {
+        if ((REG_GPIO_IN & 1u) == 0u) {
+            REG_GPIO_OUT = LED_RED_BIT;
+        } else if (seen_other) {
+            REG_GPIO_OUT = LED_GREEN_BIT | LED_BLUE_BIT;
+        } else if (seen_zero && !seen_ones) {
+            REG_GPIO_OUT = LED_BLUE_BIT;
+        } else if (seen_ones && !seen_zero) {
+            REG_GPIO_OUT = LED_RED_BIT | LED_BLUE_BIT;
+        } else {
+            REG_GPIO_OUT = LED_RED_BIT | LED_GREEN_BIT;
+        }
+    }
 }
 
 static void fallback_heartbeat(uint32_t magic)
@@ -164,6 +240,7 @@ static void fallback_heartbeat(uint32_t magic)
     uart_puthex(magic);
     uart_putc('\n');
     uart_flush();
+    lpddr_calibrate();
     lpddr_hw_selftest();
     for (;;) {
         uint32_t t = REG_TIME_US_LO;

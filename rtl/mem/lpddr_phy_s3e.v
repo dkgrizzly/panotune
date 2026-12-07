@@ -26,6 +26,7 @@ module lpddr_phy_s3e (
 
     input  wire        wr_dqs_oe,
     input  wire        wr_dqs_hi,
+    input  wire [2:0]  rd_tap,
 
     output wire [31:0] rd_dq0,
     output wire [31:0] rd_dq1,
@@ -110,36 +111,25 @@ module lpddr_phy_s3e (
     assign lpddr_a     = a_r;
 
     // -------------------------------------------------------------------------
-    // Write DQS[3:0] (staged at phase_t10 -> launched into IOB at posedge clk_100)
+    // Write DQS[3:0] Pre-Stage (clk_50 -> posedge clk_100, eliminates half-cycle)
     // -------------------------------------------------------------------------
-    reg wr_dqs_oe_hold = 1'b0;
-    reg wr_dqs_hi_hold = 1'b0;
+    reg dqs_o_pre = 1'b0;
+    reg dqs_t_pre = 1'b1;
 
     always @(posedge clk_100) begin
         if (!rst_50_n) begin
-            wr_dqs_oe_hold <= 1'b0;
-            wr_dqs_hi_hold <= 1'b0;
+            dqs_o_pre <= 1'b0;
+            dqs_t_pre <= 1'b1;
         end else if (phase_t10) begin
-            wr_dqs_oe_hold <= wr_dqs_oe;
-            wr_dqs_hi_hold <= wr_dqs_hi;
-        end
-    end
-
-    (* IOB = "TRUE" *) reg [3:0] dqs_o_r = 4'b0000;
-    (* IOB = "TRUE" *) reg [3:0] dqs_t_r = 4'b1111;
-
-    always @(posedge clk_100) begin
-        if (!rst_50_n) begin
-            dqs_o_r <= 4'b0000;
-            dqs_t_r <= 4'b1111;
+            dqs_o_pre <= wr_dqs_hi;
+            dqs_t_pre <= ~wr_dqs_oe;
         end else begin
-            dqs_o_r <= {4{phase_t0 ? wr_dqs_hi_hold : 1'b0}};
-            dqs_t_r <= {4{~wr_dqs_oe_hold}};
+            dqs_o_pre <= 1'b0;
         end
     end
 
     // -------------------------------------------------------------------------
-    // Write DQ[31:0] & DM[3:0] Pre-Stage (posedge clk_100) -> IOB (negedge clk_100)
+    // Write DQ[31:0] & DM[3:0] Pre-Stage (posedge clk_100)
     // -------------------------------------------------------------------------
     reg [31:0] wr_dq1_hold = 32'd0;
     reg [3:0]  wr_dm1_hold = 4'b1111;
@@ -171,10 +161,29 @@ module lpddr_phy_s3e (
         end
     end
 
-    // Pure FF -> IOB transfer on negedge clk_100 (zero LUT/reset logic on 5 ns path)
-    (* IOB = "TRUE" *) reg [3:0]  dm_o_r = 4'b1111;
-    (* IOB = "TRUE" *) reg [31:0] dq_o_r = 32'd0;
-    (* IOB = "TRUE" *) reg [31:0] dq_t_r = 32'hFFFF_FFFF;
+    // -------------------------------------------------------------------------
+    // IOB Output, Tristate, Input Registers & Bidirectional Buffers
+    // -------------------------------------------------------------------------
+    wire [31:0] dq_i;
+    wire [31:0] dq_in_r;
+
+`ifdef SIMULATION
+    reg [3:0] dqs_o_r = 4'b0000;
+    reg [3:0] dqs_t_r = 4'b1111;
+
+    always @(posedge clk_100) begin
+        if (!rst_50_n) begin
+            dqs_o_r <= 4'b0000;
+            dqs_t_r <= 4'b1111;
+        end else begin
+            dqs_o_r <= {4{dqs_o_pre}};
+            dqs_t_r <= {4{dqs_t_pre}};
+        end
+    end
+
+    reg [3:0]  dm_o_r = 4'b1111;
+    reg [31:0] dq_o_r = 32'd0;
+    reg [31:0] dq_t_r = 32'hFFFF_FFFF;
 
     always @(negedge clk_100) begin
         dm_o_r <= dm_mux_r;
@@ -184,31 +193,6 @@ module lpddr_phy_s3e (
 
     assign lpddr_dm = dm_o_r;
 
-    // -------------------------------------------------------------------------
-    // Read DQ[31:0] Capture (IOB reg on posedge clk_100 -> aligned pair on clk_100)
-    // -------------------------------------------------------------------------
-    wire [31:0] dq_i;
-    (* IOB = "TRUE" *) reg [31:0] dq_in_r = 32'd0;
-    reg [31:0] dq_in_d = 32'd0;
-    reg [31:0] rd_q0_r = 32'd0;
-    reg [31:0] rd_q1_r = 32'd0;
-
-    always @(posedge clk_100) begin
-        dq_in_r <= dq_i;
-        dq_in_d <= dq_in_r;
-        if (phase_t10) begin
-            rd_q0_r <= dq_in_d;
-            rd_q1_r <= dq_in_r;
-        end
-    end
-
-    assign rd_dq0 = rd_q0_r;
-    assign rd_dq1 = rd_q1_r;
-
-    // -------------------------------------------------------------------------
-    // Bidirectional Pin Buffers
-    // -------------------------------------------------------------------------
-`ifdef SIMULATION
     genvar gdqs;
     generate
         for (gdqs = 0; gdqs < 4; gdqs = gdqs + 1) begin : gen_sim_dqs
@@ -224,16 +208,53 @@ module lpddr_phy_s3e (
     endgenerate
 
     assign dq_i = lpddr_dq;
+
+    // Model ~1 clk_100 (10 ns) real-board + IFD round-trip delay before negedge capture
+    reg [31:0] dq_in_sim_d = 32'd0;
+    reg [31:0] dq_in_sim_r = 32'd0;
+
+    always @(negedge clk_100) begin
+        dq_in_sim_d <= dq_i;
+        dq_in_sim_r <= dq_in_sim_d;
+    end
+
+    assign dq_in_r = dq_in_sim_r;
 `else
+    // Explicit per-pin IOB FFs prevent Yosys opt_merge from coalescing DQS/DQ/DM FFs
     genvar b;
     generate
         for (b = 0; b < 4; b = b + 1) begin : gen_byte_iobuf
+            wire dqs_o_q;
+            wire dqs_t_q;
             wire dqs_i_unused;
+
+            (* IOB = "TRUE", keep = "true" *) FDRE #(.INIT(1'b0)) u_dqs_o_ff (
+                .C  (clk_100),
+                .CE (1'b1),
+                .R  (1'b0),
+                .D  (dqs_o_pre),
+                .Q  (dqs_o_q)
+            );
+            (* IOB = "TRUE", keep = "true" *) FDSE #(.INIT(1'b1)) u_dqs_t_ff (
+                .C  (clk_100),
+                .CE (1'b1),
+                .S  (1'b0),
+                .D  (dqs_t_pre),
+                .Q  (dqs_t_q)
+            );
             IOBUF u_dqs_iob (
-                .I  (dqs_o_r[b]),
+                .I  (dqs_o_q),
                 .O  (dqs_i_unused),
-                .T  (dqs_t_r[b]),
+                .T  (dqs_t_q),
                 .IO (lpddr_dqs[b])
+            );
+
+            (* IOB = "TRUE", keep = "true" *) FDSE_1 #(.INIT(1'b1)) u_dm_o_ff (
+                .C  (clk_100),
+                .CE (1'b1),
+                .S  (1'b0),
+                .D  (dm_mux_r[b]),
+                .Q  (lpddr_dm[b])
             );
         end
     endgenerate
@@ -241,14 +262,71 @@ module lpddr_phy_s3e (
     genvar i;
     generate
         for (i = 0; i < 32; i = i + 1) begin : gen_dq_iobuf
+            wire dq_o_q;
+            wire dq_t_q;
+
+            (* IOB = "TRUE", keep = "true" *) FDRE_1 #(.INIT(1'b0)) u_dq_o_ff (
+                .C  (clk_100),
+                .CE (1'b1),
+                .R  (1'b0),
+                .D  (dq_mux_r[i]),
+                .Q  (dq_o_q)
+            );
+            (* IOB = "TRUE", keep = "true" *) FDSE_1 #(.INIT(1'b1)) u_dq_t_ff (
+                .C  (clk_100),
+                .CE (1'b1),
+                .S  (1'b0),
+                .D  (oe_mux_b[i >> 3]),
+                .Q  (dq_t_q)
+            );
+            (* IOB = "TRUE", keep = "true" *) FDRE_1 #(.INIT(1'b0)) u_dq_i_ff (
+                .C  (clk_100),
+                .CE (1'b1),
+                .R  (1'b0),
+                .D  (dq_i[i]),
+                .Q  (dq_in_r[i])
+            );
             IOBUF u_dq_iob (
-                .I  (dq_o_r[i]),
+                .I  (dq_o_q),
                 .O  (dq_i[i]),
-                .T  (dq_t_r[i]),
+                .T  (dq_t_q),
                 .IO (lpddr_dq[i])
             );
         end
     endgenerate
 `endif
+
+    // -------------------------------------------------------------------------
+    // Read DQ[31:0] 8-Tap Pipeline (negedge clk_100 IOB -> 8x clk_100 -> phase_t0)
+    // -------------------------------------------------------------------------
+    reg [31:0] s0 = 32'd0, s1 = 32'd0, s2 = 32'd0, s3 = 32'd0;
+    reg [31:0] s4 = 32'd0, s5 = 32'd0, s6 = 32'd0, s7 = 32'd0;
+    reg [31:0] rd_q0_r = 32'd0;
+    reg [31:0] rd_q1_r = 32'd0;
+
+    always @(posedge clk_100) begin
+        s0 <= dq_in_r;
+        s1 <= s0;
+        s2 <= s1;
+        s3 <= s2;
+        s4 <= s3;
+        s5 <= s4;
+        s6 <= s5;
+        s7 <= s6;
+        if (phase_t0) begin
+            case (rd_tap)
+                3'd0:    begin rd_q0_r <= s7; rd_q1_r <= s6; end
+                3'd1:    begin rd_q0_r <= s6; rd_q1_r <= s5; end
+                3'd2:    begin rd_q0_r <= s5; rd_q1_r <= s4; end
+                3'd3:    begin rd_q0_r <= s4; rd_q1_r <= s3; end
+                3'd4:    begin rd_q0_r <= s3; rd_q1_r <= s2; end
+                3'd5:    begin rd_q0_r <= s2; rd_q1_r <= s1; end
+                default: begin rd_q0_r <= s1; rd_q1_r <= s0; end
+            endcase
+        end
+    end
+
+    assign rd_dq0 = rd_q0_r;
+    assign rd_dq1 = rd_q1_r;
 
 endmodule

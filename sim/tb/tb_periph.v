@@ -37,7 +37,7 @@ module tb_periph;
         .hwdata(hwdata), .hready_in(1'b1), .hrdata(tim_hrdata),
         .hreadyout(tim_hready), .hresp(tim_hresp),
         .dcm_locked(1'b1), .mem_init_done(1'b1),
-        .flush_i(flush_i), .flush_d(flush_d), .soft_reset_req(soft_reset_req),
+        .flush_i(flush_i), .flush_d(flush_d), .soft_reset_req(soft_reset_req), .lpddr_rd_tap(),
         .irq_in({15'd0, gpio_btn_irq}), .irq_out(irq_out), .timer_irq_out(timer_irq_out)
     );
 

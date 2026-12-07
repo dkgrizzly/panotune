@@ -26,6 +26,7 @@ module soc_sim_top #(
 
     wire spi_cs_n, spi_clk, spi_mosi, spi_miso;
     wire soft_reset_req;
+    wire [2:0] lpddr_rd_tap;
 
     wire        lpddr_ck_p, lpddr_ck_n, lpddr_cke;
     wire        lpddr_ras_n, lpddr_cas_n, lpddr_we_n;
@@ -65,7 +66,8 @@ module soc_sim_top #(
         .eth_rst_n      (),
         .uart_txd       (uart_txd),
         .uart_rxd       (1'b1),
-        .soft_reset_req (soft_reset_req)
+        .soft_reset_req (soft_reset_req),
+        .lpddr_rd_tap   (lpddr_rd_tap)
     );
 
     lpddr_ctrl #(
@@ -75,6 +77,7 @@ module soc_sim_top #(
         .rst_n         (rst_n),
         .clk_100       (clk_100),
         .clk_50        (clk_50),
+        .rd_tap        (lpddr_rd_tap),
         .mem_init_done (mem_init_done),
         .mem_req       (mem_req),
         .mem_we        (mem_we),

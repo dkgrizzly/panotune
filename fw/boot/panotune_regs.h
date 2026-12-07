@@ -20,6 +20,7 @@
 #define REG_MTIMECMP_HI   REG32(SYS_BASE + 0x1Cu)
 #define REG_IRQ_PENDING   REG32(SYS_BASE + 0x20u)
 #define REG_IRQ_ENABLE    REG32(SYS_BASE + 0x24u)
+#define REG_LPDDR_CAL     REG32(SYS_BASE + 0x28u)
 
 #define CACHE_FLUSH_I     (1u << 0)
 #define CACHE_FLUSH_D     (1u << 1)
