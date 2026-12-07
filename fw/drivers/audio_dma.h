@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Clean-Room Audio I2S TX + LPDDR DMA + Slip + Peak VU Driver
+
+#ifndef AUDIO_DMA_H
+#define AUDIO_DMA_H
+
+#include <stdint.h>
+
+int      audio_dma_start(uint32_t lpddr_addr, uint32_t len_bytes, uint32_t rate_hz, int is_24bit);
+void     audio_dma_stop(void);
+uint32_t audio_dma_get_rd_off(void);
+int      audio_dma_slip(int8_t dir);
+void     audio_dma_get_peaks(uint16_t *l_peak, uint16_t *r_peak, int clear);
+uint32_t audio_dma_frames_played(void);
+
+#endif

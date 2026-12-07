@@ -12,15 +12,15 @@
 100 MHz osc_clk (U10, LVCMOS33)
  ├──> DCM_SP #0 (CLKIN_DIVIDE_BY_2 = TRUE -> 50 MHz internal)
  │     ├── CLK0 / CLK90 / CLK180 / CLK270 (50 MHz) ──> LPDDR Controller & PHY
- │     └── CLKDV (25 MHz, sync 1:2) ─────────────────> CPU, AHB-Lite, eth_refclk (J1), idt_iclk (J2), VGA 640x480
- ├──> DCM_SP #1 (CLKFX 6/25 -> 24 MHz)
- │     ├── 24 MHz ───────────────────────────────────> uhub_clkin (L2, SMSC USB2513)
- │     └── DCM_SP #2 (/2) or CLKFX (12 MHz) ─────────> usb_clkin (K6, NXP ISP1760)
+ │     └── CLKDV (25 MHz, sync 1:2) ─────────────────> CPU, AHB-Lite, eth_refclk (J1), VGA 640x480
+ ├──> DCM_SP #1 (CLKFX 12/25 from 50 MHz -> 24 MHz)
+ │     ├── 24 MHz ───────────────────────────────────> uhub_clkin (L2, SMSC USB2513) & idt_iclk (J2)
+ │     └── /2 (12 MHz via ODDR2) ────────────────────> usb_clkin (K6, NXP ISP1760)
  └──> Optional VGA 800x600 pixel clock (40 MHz via CLKFX 2/5)
 
-IDT ICS307M-02LF (fed by idt_iclk = 25 MHz)
- └── idt_clk1 (J4, LVCMOS33) ──> audio_mclk (U9) & I2S TX Engine
-      ├── 11.2896 MHz (for 44.1 / 88.2 kHz)
+IDT ICS307M-02LF (fed by idt_iclk = 24 MHz)
+ └── idt_clk1 (J4, LVCMOS33) ──> BUFG ──> audio_mclk (U9) & I2S TX Engine
+      ├── 11.2895 MHz (for 44.1 / 88.2 kHz)
       └── 12.2880 MHz (for 48.0 / 96.0 kHz)
 ```
 

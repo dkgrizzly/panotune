@@ -49,6 +49,9 @@ int main(int argc, char **argv)
     top->usb_d_drv_val = 0xFFFF;
     top->uhub_scl_drv_low = 0;
     top->uhub_sda_drv_low = 0;
+    top->audio_mclk_in = 0;
+    top->audio_scl_drv_low = 0;
+    top->audio_sda_drv_low = 0;
 
     // UART 115200 @ 25 MHz -> 217 clk_25 cycles per bit
     const int BIT_CLKS = 217;

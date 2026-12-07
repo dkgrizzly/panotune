@@ -51,7 +51,20 @@ module soc_sim_top #(
     input  wire        uhub_scl_drv_low,
     input  wire        uhub_sda_drv_low,
     output wire        uhub_scl_obs,
-    output wire        uhub_sda_obs
+    output wire        uhub_sda_obs,
+
+    // Virtual Audio Subsystem Interface
+    input  wire        audio_mclk_in,
+    output wire        idt_sclk,
+    output wire        idt_data,
+    output wire        idt_strobe,
+    input  wire        audio_scl_drv_low,
+    input  wire        audio_sda_drv_low,
+    output wire        audio_scl_obs,
+    output wire        audio_sda_obs,
+    output wire        audio_bclk,
+    output wire        audio_daclrc,
+    output wire        audio_dacdat
 );
 
     wire        mem_init_done;
@@ -80,18 +93,26 @@ module soc_sim_top #(
     wire [15:0] sim_usb_d_w   = 16'd0;
     wire        sim_uhub_scl_w = 1'b0;
     wire        sim_uhub_sda_w = 1'b0;
+    wire        sim_audio_scl_w = 1'b0;
+    wire        sim_audio_sda_w = 1'b0;
 
     wire [15:0] sim_usb_d_o;
     wire        sim_usb_d_oe;
     wire        sim_uhub_scl_oe_n;
     wire        sim_uhub_sda_oe_n;
+    wire        sim_audio_scl_oe_n;
+    wire        sim_audio_sda_oe_n;
     wire [15:0] sim_usb_d_i   = usb_d_drv_en ? usb_d_drv_val : 16'hFFFF;
     wire        sim_uhub_scl_i = (!sim_uhub_scl_oe_n || uhub_scl_drv_low) ? 1'b0 : 1'b1;
     wire        sim_uhub_sda_i = (!sim_uhub_sda_oe_n || uhub_sda_drv_low) ? 1'b0 : 1'b1;
+    wire        sim_audio_scl_i = (!sim_audio_scl_oe_n || audio_scl_drv_low) ? 1'b0 : 1'b1;
+    wire        sim_audio_sda_i = (!sim_audio_sda_oe_n || audio_sda_drv_low) ? 1'b0 : 1'b1;
 
     assign usb_d_obs    = sim_usb_d_oe ? sim_usb_d_o : sim_usb_d_i;
     assign uhub_scl_obs = sim_uhub_scl_i;
     assign uhub_sda_obs = sim_uhub_sda_i;
+    assign audio_scl_obs = sim_audio_scl_i;
+    assign audio_sda_obs = sim_audio_sda_i;
 
     panotune_soc #(
         .BOOT_INIT_HEX (BOOT_INIT_HEX),
@@ -149,6 +170,15 @@ module soc_sim_top #(
         .uhub_hs_ind    (uhub_hs_ind),
         .uhub_scl       (sim_uhub_scl_w),
         .uhub_sda       (sim_uhub_sda_w),
+        .audio_mclk_in  (audio_mclk_in),
+        .idt_sclk       (idt_sclk),
+        .idt_data       (idt_data),
+        .idt_strobe     (idt_strobe),
+        .audio_scl      (sim_audio_scl_w),
+        .audio_sda      (sim_audio_sda_w),
+        .audio_bclk     (audio_bclk),
+        .audio_daclrc   (audio_daclrc),
+        .audio_dacdat   (audio_dacdat),
         .sim_mdio_i     (sim_mdio_i),
         .sim_mdio_o     (sim_mdio_o),
         .sim_mdio_oe    (sim_mdio_oe),
@@ -158,7 +188,11 @@ module soc_sim_top #(
         .sim_uhub_scl_i    (sim_uhub_scl_i),
         .sim_uhub_scl_oe_n (sim_uhub_scl_oe_n),
         .sim_uhub_sda_i    (sim_uhub_sda_i),
-        .sim_uhub_sda_oe_n (sim_uhub_sda_oe_n)
+        .sim_uhub_sda_oe_n (sim_uhub_sda_oe_n),
+        .sim_audio_scl_i    (sim_audio_scl_i),
+        .sim_audio_scl_oe_n (sim_audio_scl_oe_n),
+        .sim_audio_sda_i    (sim_audio_sda_i),
+        .sim_audio_sda_oe_n (sim_audio_sda_oe_n)
     );
 
     lpddr_ctrl #(

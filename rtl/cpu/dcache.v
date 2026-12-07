@@ -42,14 +42,14 @@ module dcache (
         ST_FILL_WAIT = 3'd2,
         ST_UNC_REQ   = 3'd3,
         ST_UNC_WAIT  = 3'd4,
-        ST_WR_REQ    = 3'd5,
-        ST_DONE      = 3'd6;
+        ST_DONE      = 3'd5;
 
     (* ram_style = "block" *) reg [31:0] data_mem [0:1023];
     (* ram_style = "block" *) reg [12:0] tag_mem  [0:255];
     reg [255:0] valid_vec = 256'd0;
 
     reg [2:0]  state = ST_IDLE;
+    reg        wb_active    = 1'b0;
     reg        dph_active   = 1'b0;
     reg        dph_write    = 1'b0;
     reg        dph_uncached = 1'b0;
@@ -84,7 +84,7 @@ module dcache (
     wire rd_hit_now = (state == ST_IDLE) && dph_active && !dph_write && !dph_uncached
                       && !flush && !flush_pend && tag_match;
 
-    wire wr_capture_now = (state == ST_IDLE) && dph_active && dph_write;
+    wire wr_capture_now = (state == ST_IDLE) && dph_active && dph_write && !wb_active;
 
     always @(posedge clk) begin
         if ((state == ST_FILL_REQ || state == ST_FILL_WAIT) && mem_rvalid) begin
@@ -123,6 +123,7 @@ module dcache (
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             state        <= ST_IDLE;
+            wb_active    <= 1'b0;
             dph_active   <= 1'b0;
             dph_write    <= 1'b0;
             dph_uncached <= 1'b0;
@@ -139,6 +140,11 @@ module dcache (
             mem_wstrb    <= 4'b0000;
             flush_pend   <= 1'b0;
         end else begin
+            if (wb_active && mem_ready) begin
+                wb_active <= 1'b0;
+                mem_req   <= 1'b0;
+                mem_we    <= 1'b0;
+            end
             if (flush) begin
                 valid_vec <= 256'd0;
                 if (state != ST_IDLE)
@@ -149,36 +155,44 @@ module dcache (
                 ST_IDLE: begin
                     if (dph_active) begin
                         if (dph_write) begin
-                            // Write-through (cached) or uncached write-invalidate
-                            if (dph_uncached && tag_match)
-                                valid_vec[req_idx] <= 1'b0;
-                            mem_req   <= 1'b1;
-                            mem_we    <= 1'b1;
-                            mem_burst <= 1'b0;
-                            mem_addr  <= req_addr;
-                            mem_wdata <= hwdata;
-                            mem_wstrb <= req_wstrb;
-                            state     <= ST_WR_REQ;
-                            flush_pend <= 1'b0;
+                            if (!wb_active) begin
+                                // Posted write-through (cached) or uncached write-invalidate
+                                if (dph_uncached && tag_match)
+                                    valid_vec[req_idx] <= 1'b0;
+                                wb_active  <= 1'b1;
+                                mem_req    <= 1'b1;
+                                mem_we     <= 1'b1;
+                                mem_burst  <= 1'b0;
+                                mem_addr   <= req_addr;
+                                mem_wdata  <= hwdata;
+                                mem_wstrb  <= req_wstrb;
+                                resp_word  <= 32'd0;
+                                state      <= ST_DONE;
+                                flush_pend <= 1'b0;
+                            end
                         end else if (dph_uncached) begin
-                            // Uncached single-word read
-                            mem_req   <= 1'b1;
-                            mem_we    <= 1'b0;
-                            mem_burst <= 1'b0;
-                            mem_addr  <= req_addr;
-                            mem_wstrb <= 4'b0000;
-                            state     <= ST_UNC_REQ;
-                            flush_pend <= 1'b0;
+                            if (!wb_active) begin
+                                // Uncached single-word read
+                                mem_req   <= 1'b1;
+                                mem_we    <= 1'b0;
+                                mem_burst <= 1'b0;
+                                mem_addr  <= req_addr;
+                                mem_wstrb <= 4'b0000;
+                                state     <= ST_UNC_REQ;
+                                flush_pend <= 1'b0;
+                            end
                         end else if (!rd_hit_now) begin
-                            // Cached read miss -> 4-word burst fill
-                            mem_req   <= 1'b1;
-                            mem_we    <= 1'b0;
-                            mem_burst <= 1'b1;
-                            mem_addr  <= {req_addr[24:4], 2'b00};
-                            mem_wstrb <= 4'b0000;
-                            beat_cnt  <= 2'd0;
-                            state     <= ST_FILL_REQ;
-                            flush_pend <= 1'b0;
+                            if (!wb_active) begin
+                                // Cached read miss -> 4-word burst fill
+                                mem_req   <= 1'b1;
+                                mem_we    <= 1'b0;
+                                mem_burst <= 1'b1;
+                                mem_addr  <= {req_addr[24:4], 2'b00};
+                                mem_wstrb <= 4'b0000;
+                                beat_cnt  <= 2'd0;
+                                state     <= ST_FILL_REQ;
+                                flush_pend <= 1'b0;
+                            end
                         end else if (hready_in) begin
                             dph_active   <= hsel && htrans[1];
                             dph_write    <= hwrite;
@@ -245,15 +259,6 @@ module dcache (
                 ST_UNC_WAIT: begin
                     if (mem_rvalid) begin
                         resp_word <= mem_rdata;
-                        state     <= ST_DONE;
-                    end
-                end
-
-                ST_WR_REQ: begin
-                    if (mem_ready) begin
-                        mem_req   <= 1'b0;
-                        mem_we    <= 1'b0;
-                        resp_word <= 32'd0;
                         state     <= ST_DONE;
                     end
                 end

@@ -48,18 +48,22 @@ module lpddr_phy_s3e (
     // -------------------------------------------------------------------------
     // Synchronous 1:2 Phase Marker (5.0 ns setup/hold between clk_50 & clk_100)
     // -------------------------------------------------------------------------
-    reg tog50      = 1'b0;
-    reg tog50_n100 = 1'b0;
-    reg tog50_p100 = 1'b0;
+    reg tog50       = 1'b0;
+    reg tog50_n100  = 1'b0;
+    reg tog50_p100  = 1'b0;
+    reg phase_t10_r = 1'b0;
 
-    always @(posedge clk_50)  tog50      <= ~tog50;
-    always @(negedge clk_100) tog50_n100 <= tog50;
-    always @(posedge clk_100) tog50_p100 <= tog50_n100;
+    always @(posedge clk_50)  tog50       <= ~tog50;
+    always @(negedge clk_100) tog50_n100  <= tog50;
+    always @(posedge clk_100) begin
+        tog50_p100  <= tog50_n100;
+        phase_t10_r <= (tog50_n100 == tog50_p100);
+    end
 
     // phase_t10 is HIGH at posedge clk_100 in the middle of each clk_50 cycle (t=10,30,...).
     // phase_t0  is HIGH at posedge clk_100 coincident with posedge clk_50 (t=0,20,...).
-    wire phase_t10 = (tog50_n100 != tog50_p100);
-    wire phase_t0  = ~phase_t10;
+    wire phase_t10 = phase_t10_r;
+    wire phase_t0  = ~phase_t10_r;
 
     // -------------------------------------------------------------------------
     // Differential Clock Output IOB Registers (50 MHz from 100 MHz SDR)

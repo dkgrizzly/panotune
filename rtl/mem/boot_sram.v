@@ -6,7 +6,8 @@
 `timescale 1ns / 1ps
 
 module boot_sram #(
-    parameter INIT_HEX = "build/boot.hex"
+    parameter INIT_HEX = "build/boot.hex",
+    parameter integer ADDR_BITS = 11
 ) (
     input  wire        clk,
     input  wire        rst_n,
@@ -33,7 +34,7 @@ module boot_sram #(
     output wire        db_hresp
 );
 
-    localparam integer DEPTH = 2048; // 2048 x 32-bit = 8192 bytes
+    localparam integer DEPTH = (1 << ADDR_BITS);
 
     (* ram_style = "block" *) reg [31:0] mem [0:DEPTH-1];
 
@@ -50,7 +51,7 @@ module boot_sram #(
 
     always @(posedge clk) begin
         if (ia_req)
-            ia_rdata_reg <= mem[ia_haddr[12:2]];
+            ia_rdata_reg <= mem[ia_haddr[ADDR_BITS+1:2]];
     end
 
     assign ia_hrdata    = ia_rdata_reg;
@@ -62,11 +63,11 @@ module boot_sram #(
     // -------------------------------------------------------------------------
     wire db_req = db_hsel && db_htrans[1] && db_hready_in;
 
-    reg        db_dph_valid = 1'b0;
-    reg        db_dph_write = 1'b0;
-    reg [10:0] db_dph_waddr = 11'd0;
-    reg [3:0]  db_dph_wstrb = 4'b0000;
-    reg [10:0] db_last_raddr = 11'd0;
+    reg                 db_dph_valid = 1'b0;
+    reg                 db_dph_write = 1'b0;
+    reg [ADDR_BITS-1:0] db_dph_waddr = {ADDR_BITS{1'b0}};
+    reg [3:0]           db_dph_wstrb = 4'b0000;
+    reg [ADDR_BITS-1:0] db_last_raddr = {ADDR_BITS{1'b0}};
 
     reg        fwd_valid = 1'b0;
     reg [3:0]  fwd_wstrb = 4'b0000;
@@ -84,17 +85,17 @@ module boot_sram #(
         end
     endfunction
 
-    wire [3:0] next_wstrb = calc_wstrb(db_hsize, db_haddr[1:0]);
-    wire [10:0] raddr_next = db_haddr[12:2];
+    wire [3:0]           next_wstrb = calc_wstrb(db_hsize, db_haddr[1:0]);
+    wire [ADDR_BITS-1:0] raddr_next = db_haddr[ADDR_BITS+1:2];
     wire do_write = db_dph_valid && db_dph_write;
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             db_dph_valid  <= 1'b0;
             db_dph_write  <= 1'b0;
-            db_dph_waddr  <= 11'd0;
+            db_dph_waddr  <= {ADDR_BITS{1'b0}};
             db_dph_wstrb  <= 4'b0000;
-            db_last_raddr <= 11'd0;
+            db_last_raddr <= {ADDR_BITS{1'b0}};
             fwd_valid     <= 1'b0;
             fwd_wstrb     <= 4'b0000;
             fwd_wdata     <= 32'd0;
@@ -102,7 +103,7 @@ module boot_sram #(
             if (db_hready_in) begin
                 db_dph_valid <= db_hsel && db_htrans[1];
                 db_dph_write <= db_hwrite;
-                db_dph_waddr <= db_haddr[12:2];
+                db_dph_waddr <= db_haddr[ADDR_BITS+1:2];
                 db_dph_wstrb <= next_wstrb;
             end
             if (db_req && !db_hwrite) begin

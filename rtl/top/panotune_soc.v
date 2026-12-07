@@ -72,7 +72,18 @@ module panotune_soc #(
     inout  wire [15:0] usb_d,
     input  wire        uhub_hs_ind,
     inout  wire        uhub_scl,
-    inout  wire        uhub_sda
+    inout  wire        uhub_sda,
+
+    // Audio Subsystem (IDT ICS307M + Wolfson WM8750BL + I2S TX)
+    input  wire        audio_mclk_in,
+    output wire        idt_sclk,
+    output wire        idt_data,
+    output wire        idt_strobe,
+    inout  wire        audio_scl,
+    inout  wire        audio_sda,
+    output wire        audio_bclk,
+    output wire        audio_daclrc,
+    output wire        audio_dacdat
 `ifdef VERILATOR
     ,
     input  wire        sim_mdio_i,
@@ -84,7 +95,11 @@ module panotune_soc #(
     input  wire        sim_uhub_scl_i,
     output wire        sim_uhub_scl_oe_n,
     input  wire        sim_uhub_sda_i,
-    output wire        sim_uhub_sda_oe_n
+    output wire        sim_uhub_sda_oe_n,
+    input  wire        sim_audio_scl_i,
+    output wire        sim_audio_scl_oe_n,
+    input  wire        sim_audio_sda_i,
+    output wire        sim_audio_sda_oe_n
 `endif
 );
 
@@ -116,12 +131,23 @@ module panotune_soc #(
     wire [31:0] gpio_hrdata;
     wire        spi_hsel, spi_hreadyout, spi_hresp;
     wire [31:0] spi_hrdata;
+    wire        aud_ctrl_hsel, aud_ctrl_hreadyout, aud_ctrl_hresp;
+    wire [31:0] aud_ctrl_hrdata;
+    wire        aud_i2s_hsel, aud_i2s_hreadyout, aud_i2s_hresp, aud_irq;
+    wire [31:0] aud_i2s_hrdata;
     wire        eth_hsel, eth_hreadyout, eth_hresp, eth_irq;
     wire [31:0] eth_hrdata;
     wire        usb_hsel, usb_hreadyout, usb_hresp, usb_irq_out;
     wire [31:0] usb_hrdata;
+    wire        scratch_hsel, scratch_hreadyout, scratch_hresp;
+    wire [31:0] scratch_hrdata;
 
-    // Cache <-> Arbiter Memory Bus
+    // DMA / Cache <-> Arbiter Memory Bus
+    wire        aud_mem_req, aud_mem_we, aud_mem_burst, aud_mem_rvalid, aud_mem_ready;
+    wire [24:2] aud_mem_addr;
+    wire [31:0] aud_mem_wdata, aud_mem_rdata;
+    wire [3:0]  aud_mem_wstrb;
+
     wire        ic_mem_req, ic_mem_we, ic_mem_burst, ic_mem_rvalid, ic_mem_ready;
     wire [24:2] ic_mem_addr;
     wire [31:0] ic_mem_wdata, ic_mem_rdata;
@@ -166,10 +192,10 @@ module panotune_soc #(
         .NUM_IRQS          (16),
         .REDUCED_BYPASS    (0),
         .MUL_FAST          (1),
-        .MUL_FASTER        (0),
+        .MUL_FASTER        (1),
         .MULH_FAST         (1),
         .FAST_BRANCHCMP    (1),
-        .BRANCH_PREDICTOR  (0),
+        .BRANCH_PREDICTOR  (1),
         .RESET_REGFILE     (0)
     ) u_cpu (
         .clk                        (clk),
@@ -296,6 +322,16 @@ module panotune_soc #(
         .spi_hreadyout     (spi_hreadyout),
         .spi_hresp         (spi_hresp),
 
+        .aud_ctrl_hsel      (aud_ctrl_hsel),
+        .aud_ctrl_hrdata    (aud_ctrl_hrdata),
+        .aud_ctrl_hreadyout (aud_ctrl_hreadyout),
+        .aud_ctrl_hresp     (aud_ctrl_hresp),
+
+        .aud_i2s_hsel      (aud_i2s_hsel),
+        .aud_i2s_hrdata    (aud_i2s_hrdata),
+        .aud_i2s_hreadyout (aud_i2s_hreadyout),
+        .aud_i2s_hresp     (aud_i2s_hresp),
+
         .eth_hsel          (eth_hsel),
         .eth_hrdata        (eth_hrdata),
         .eth_hreadyout     (eth_hreadyout),
@@ -305,6 +341,21 @@ module panotune_soc #(
         .usb_hrdata        (usb_hrdata),
         .usb_hreadyout     (usb_hreadyout),
         .usb_hresp         (usb_hresp),
+
+        .scratch_hsel      (scratch_hsel),
+        .scratch_hrdata    (scratch_hrdata),
+        .scratch_hreadyout (scratch_hreadyout),
+        .scratch_hresp     (scratch_hresp),
+
+        .aud_mem_req       (aud_mem_req),
+        .aud_mem_we        (aud_mem_we),
+        .aud_mem_burst     (aud_mem_burst),
+        .aud_mem_addr      (aud_mem_addr),
+        .aud_mem_wdata     (aud_mem_wdata),
+        .aud_mem_wstrb     (aud_mem_wstrb),
+        .aud_mem_rdata     (aud_mem_rdata),
+        .aud_mem_rvalid    (aud_mem_rvalid),
+        .aud_mem_ready     (aud_mem_ready),
 
         .ic_mem_req        (ic_mem_req),
         .ic_mem_we         (ic_mem_we),
@@ -360,6 +411,32 @@ module panotune_soc #(
         .db_hrdata    (db_boot_hrdata),
         .db_hreadyout (db_boot_hreadyout),
         .db_hresp     (db_boot_hresp)
+    );
+
+    boot_sram #(
+        .INIT_HEX  (""),
+        .ADDR_BITS (12)
+    ) u_scratch_sram (
+        .clk          (clk),
+        .rst_n        (rst_n),
+        .ia_hsel      (1'b0),
+        .ia_htrans    (2'b00),
+        .ia_haddr     (32'd0),
+        .ia_hready_in (1'b1),
+        .ia_hrdata    (),
+        .ia_hreadyout (),
+        .ia_hresp     (),
+
+        .db_hsel      (scratch_hsel),
+        .db_htrans    (d_htrans),
+        .db_hwrite    (d_hwrite),
+        .db_hsize     (d_hsize),
+        .db_haddr     (d_haddr),
+        .db_hwdata    (d_hwdata),
+        .db_hready_in (d_hready),
+        .db_hrdata    (scratch_hrdata),
+        .db_hreadyout (scratch_hreadyout),
+        .db_hresp     (scratch_hresp)
     );
 
     icache u_icache (
@@ -429,7 +506,7 @@ module panotune_soc #(
         .flush_d        (flush_d_reg),
         .soft_reset_req (soft_reset_req),
         .lpddr_rd_tap   (lpddr_rd_tap),
-        .irq_in         ({13'd0, usb_irq_out, eth_irq, gpio_btn_irq}),
+        .irq_in         ({12'd0, aud_irq, usb_irq_out, eth_irq, gpio_btn_irq}),
         .irq_out        (irq_to_cpu),
         .timer_irq_out  (timer_irq_to_cpu)
     );
@@ -545,6 +622,61 @@ module panotune_soc #(
         .sim_uhub_sda_i    (sim_uhub_sda_i),
         .sim_uhub_sda_oe_n (sim_uhub_sda_oe_n)
 `endif
+    );
+
+    idt_i2c_ctrl u_idt_i2c (
+        .clk           (clk),
+        .rst_n         (rst_n),
+        .hsel          (aud_ctrl_hsel),
+        .htrans        (d_htrans),
+        .hwrite        (d_hwrite),
+        .haddr         (d_haddr),
+        .hwdata        (d_hwdata),
+        .hready_in     (d_hready),
+        .hrdata        (aud_ctrl_hrdata),
+        .hreadyout     (aud_ctrl_hreadyout),
+        .hresp         (aud_ctrl_hresp),
+        .audio_mclk_in (audio_mclk_in),
+        .idt_sclk      (idt_sclk),
+        .idt_data      (idt_data),
+        .idt_strobe    (idt_strobe),
+        .audio_scl     (audio_scl),
+        .audio_sda     (audio_sda)
+`ifdef VERILATOR
+        ,
+        .sim_audio_scl_i    (sim_audio_scl_i),
+        .sim_audio_scl_oe_n (sim_audio_scl_oe_n),
+        .sim_audio_sda_i    (sim_audio_sda_i),
+        .sim_audio_sda_oe_n (sim_audio_sda_oe_n)
+`endif
+    );
+
+    audio_i2s_dma u_audio_i2s (
+        .clk            (clk),
+        .rst_n          (rst_n),
+        .hsel           (aud_i2s_hsel),
+        .htrans         (d_htrans),
+        .hwrite         (d_hwrite),
+        .haddr          (d_haddr),
+        .hwdata         (d_hwdata),
+        .hready_in      (d_hready),
+        .hrdata         (aud_i2s_hrdata),
+        .hreadyout      (aud_i2s_hreadyout),
+        .hresp          (aud_i2s_hresp),
+        .aud_mem_req    (aud_mem_req),
+        .aud_mem_we     (aud_mem_we),
+        .aud_mem_burst  (aud_mem_burst),
+        .aud_mem_addr   (aud_mem_addr),
+        .aud_mem_wdata  (aud_mem_wdata),
+        .aud_mem_wstrb  (aud_mem_wstrb),
+        .aud_mem_rdata  (aud_mem_rdata),
+        .aud_mem_rvalid (aud_mem_rvalid),
+        .aud_mem_ready  (aud_mem_ready),
+        .aud_irq        (aud_irq),
+        .audio_mclk     (audio_mclk_in),
+        .audio_bclk     (audio_bclk),
+        .audio_daclrc   (audio_daclrc),
+        .audio_dacdat   (audio_dacdat)
     );
 
 endmodule

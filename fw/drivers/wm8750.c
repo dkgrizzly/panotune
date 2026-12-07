@@ -1,0 +1,180 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Clean-Room Wolfson WM8750BL Stereo Codec I2C Driver (0x1A / 0x34)
+
+#include "wm8750.h"
+#include "panotune_regs.h"
+
+#define WM8750_I2C_ADDR_WR 0x34u
+
+#define WM_R2_LOUT1_VOL    0x02u
+#define WM_R3_ROUT1_VOL    0x03u
+#define WM_R5_ADC_DAC_CTRL 0x05u
+#define WM_R7_IFACE        0x07u
+#define WM_R8_SAMPLE_RATE  0x08u
+#define WM_R10_LDAC_VOL    0x0Au
+#define WM_R11_RDAC_VOL    0x0Bu
+#define WM_R12_BASS        0x0Cu
+#define WM_R13_TREBLE      0x0Du
+#define WM_R15_RESET       0x0Fu
+#define WM_R23_ADD1        0x17u
+#define WM_R24_ADD2        0x18u
+#define WM_R25_PWR1        0x19u
+#define WM_R26_PWR2        0x1Au
+#define WM_R34_LMIX1       0x22u
+#define WM_R37_RMIX2       0x25u
+#define WM_R40_LOUT2_VOL   0x28u
+#define WM_R41_ROUT2_VOL   0x29u
+
+static wm8750_route_t g_route = WM8750_ROUTE_BOTH;
+
+static int i2c_wait(void)
+{
+    uint32_t t0 = REG_TIME_US_LO;
+    while (REG_I2C_STATUS & I2C_STAT_BUSY) {
+        if ((REG_TIME_US_LO - t0) > 20000u)
+            return -1;
+    }
+    return 0;
+}
+
+static int i2c_op(uint32_t cmd)
+{
+    if (i2c_wait() < 0)
+        return -1;
+    REG_I2C_CMD = cmd;
+    return i2c_wait();
+}
+
+int wm8750_write_reg(uint8_t reg, uint16_t val9)
+{
+    uint8_t b0 = (uint8_t)(((reg & 0x7Fu) << 1) | ((val9 >> 8) & 1u));
+    uint8_t b1 = (uint8_t)(val9 & 0xFFu);
+
+    if (i2c_op(I2C_OP_START) < 0)
+        return -1;
+    if (i2c_op(I2C_OP_WRITE | WM8750_I2C_ADDR_WR) < 0 || (REG_I2C_STATUS & I2C_STAT_ACK_ERR)) {
+        (void)i2c_op(I2C_OP_STOP);
+        return -2;
+    }
+    if (i2c_op(I2C_OP_WRITE | b0) < 0 || (REG_I2C_STATUS & I2C_STAT_ACK_ERR)) {
+        (void)i2c_op(I2C_OP_STOP);
+        return -3;
+    }
+    if (i2c_op(I2C_OP_WRITE | b1) < 0 || (REG_I2C_STATUS & I2C_STAT_ACK_ERR)) {
+        (void)i2c_op(I2C_OP_STOP);
+        return -4;
+    }
+    if (i2c_op(I2C_OP_STOP) < 0)
+        return -5;
+    return 0;
+}
+
+static uint16_t sr_for_hz(uint32_t sample_rate_hz)
+{
+    switch (sample_rate_hz) {
+        case 44100u: return (0x10u << 1); // 256fs from 11.2896 MHz
+        case 88200u: return (0x1Eu << 1); // 128fs from 11.2896 MHz
+        case 96000u: return (0x0Eu << 1); // 128fs from 12.288 MHz
+        case 48000u:
+        default:     return (0x00u << 1); // 256fs from 12.288 MHz
+    }
+}
+
+static uint8_t eq_db_to_code(int8_t db)
+{
+    if (db == 0)
+        return 0x0Fu; // Bypass / flat
+    // Map +9..-6 dB in 1.5 dB steps to datasheet codes 1..14
+    int code = 7 - ((int)(db * 2) / 3);
+    if (code < 1) code = 1;
+    if (code > 14) code = 14;
+    return (uint8_t)code;
+}
+
+int wm8750_init(uint32_t sample_rate_hz, int is_24bit)
+{
+    REG_I2C_CTRL = 62u; // ~100 kHz I2C @ 25 MHz
+    int rc = wm8750_write_reg(WM_R15_RESET, 0x000u);
+    if (rc < 0)
+        return rc;
+
+    // Power VMID (50k) + VREF, then enable DACs & output route
+    rc |= wm8750_write_reg(WM_R25_PWR1, 0x0C0u);
+    rc |= wm8750_write_reg(WM_R23_ADD1, 0x1C0u); // VSEL=3 (3.3V), TOEN=1
+    rc |= wm8750_set_route(WM8750_ROUTE_BOTH);
+    rc |= wm8750_set_rate(sample_rate_hz, is_24bit);
+
+    // Route Left/Right DACs to Left/Right Output Mixers
+    rc |= wm8750_write_reg(WM_R34_LMIX1, 0x100u);
+    rc |= wm8750_write_reg(WM_R37_RMIX2, 0x100u);
+
+    // 0 dB DAC digital volume, flat EQ, 75% analog volume, unmuted
+    rc |= wm8750_write_reg(WM_R10_LDAC_VOL, 0x1FFu);
+    rc |= wm8750_write_reg(WM_R11_RDAC_VOL, 0x1FFu);
+    rc |= wm8750_set_eq(0, 0);
+    rc |= wm8750_set_volume(75u);
+    rc |= wm8750_set_mute(0);
+    return (rc == 0) ? 0 : -1;
+}
+
+int wm8750_set_rate(uint32_t sample_rate_hz, int is_24bit)
+{
+    uint16_t wl = is_24bit ? (2u << 2) : (0u << 2);
+    int rc = wm8750_write_reg(WM_R7_IFACE, 0x002u | wl); // Slave Philips I2S
+    rc |= wm8750_write_reg(WM_R8_SAMPLE_RATE, sr_for_hz(sample_rate_hz));
+    return (rc == 0) ? 0 : -1;
+}
+
+int wm8750_set_volume(uint8_t vol_pct)
+{
+    if (vol_pct > 100u)
+        vol_pct = 100u;
+    // Map 0..100% -> 0 (mute) or 0x30..0x79 (-73 dB .. 0 dB)
+    uint16_t code = (vol_pct == 0u) ? 0u : (uint16_t)(0x30u + (((uint32_t)vol_pct * (0x79u - 0x30u)) / 100u));
+    uint16_t regv = 0x180u | code; // Zero-cross + Volume Update
+    int rc = wm8750_write_reg(WM_R2_LOUT1_VOL, regv);
+    rc |= wm8750_write_reg(WM_R3_ROUT1_VOL, regv);
+    rc |= wm8750_write_reg(WM_R40_LOUT2_VOL, regv);
+    rc |= wm8750_write_reg(WM_R41_ROUT2_VOL, regv);
+    return (rc == 0) ? 0 : -1;
+}
+
+int wm8750_set_mute(int mute)
+{
+    return wm8750_write_reg(WM_R5_ADC_DAC_CTRL, mute ? 0x008u : 0x000u);
+}
+
+int wm8750_set_eq(int8_t bass_db, int8_t treble_db)
+{
+    uint16_t r12 = eq_db_to_code(bass_db);
+    uint16_t r13 = eq_db_to_code(treble_db);
+    int rc = wm8750_write_reg(WM_R12_BASS, r12);
+    rc |= wm8750_write_reg(WM_R13_TREBLE, r13);
+    return (rc == 0) ? 0 : -1;
+}
+
+int wm8750_set_route(wm8750_route_t route)
+{
+    g_route = route;
+    uint16_t pwr2 = 0x180u; // DACL + DACR
+    uint16_t add2 = 0x000u;
+    switch (g_route) {
+        case WM8750_ROUTE_AUTO_HP:
+            pwr2 |= 0x078u; // LOUT1 + ROUT1 + LOUT2 + ROUT2
+            add2  = 0x040u; // HPSWEN=1
+            break;
+        case WM8750_ROUTE_HEADPHONE:
+            pwr2 |= 0x060u; // LOUT1 + ROUT1
+            break;
+        case WM8750_ROUTE_SPEAKER:
+            pwr2 |= 0x018u; // LOUT2 + ROUT2
+            break;
+        case WM8750_ROUTE_BOTH:
+        default:
+            pwr2 |= 0x078u; // Both outputs active
+            break;
+    }
+    int rc = wm8750_write_reg(WM_R24_ADD2, add2);
+    rc |= wm8750_write_reg(WM_R26_PWR2, pwr2);
+    return (rc == 0) ? 0 : -1;
+}

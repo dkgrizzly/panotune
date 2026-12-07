@@ -66,6 +66,18 @@ module ahb_interconnect (
     input  wire        spi_hreadyout,
     input  wire        spi_hresp,
 
+    // Audio IDT + I2C Slave (0x1000_3000)
+    output wire        aud_ctrl_hsel,
+    input  wire [31:0] aud_ctrl_hrdata,
+    input  wire        aud_ctrl_hreadyout,
+    input  wire        aud_ctrl_hresp,
+
+    // Audio I2S + DMA Slave (0x1000_4000)
+    output wire        aud_i2s_hsel,
+    input  wire [31:0] aud_i2s_hrdata,
+    input  wire        aud_i2s_hreadyout,
+    input  wire        aud_i2s_hresp,
+
     // Ethernet 10/100 MII MAC Slave (0x1000_5000)
     output wire        eth_hsel,
     input  wire [31:0] eth_hrdata,
@@ -78,7 +90,23 @@ module ahb_interconnect (
     input  wire        usb_hreadyout,
     input  wire        usb_hresp,
 
-    // Cache -> Memory Bus Arbitration
+    // Zero-Wait-State Scratchpad SRAM Slave (0x3000_0000, 8 KB)
+    output wire        scratch_hsel,
+    input  wire [31:0] scratch_hrdata,
+    input  wire        scratch_hreadyout,
+    input  wire        scratch_hresp,
+
+    // Audio DMA + Cache -> Memory Bus Arbitration
+    input  wire        aud_mem_req,
+    input  wire        aud_mem_we,
+    input  wire        aud_mem_burst,
+    input  wire [24:2] aud_mem_addr,
+    input  wire [31:0] aud_mem_wdata,
+    input  wire [3:0]  aud_mem_wstrb,
+    output wire [31:0] aud_mem_rdata,
+    output wire        aud_mem_rvalid,
+    output wire        aud_mem_ready,
+
     input  wire        ic_mem_req,
     input  wire        ic_mem_we,
     input  wire        ic_mem_burst,
@@ -175,32 +203,41 @@ module ahb_interconnect (
     // Data Bus Decode
     // -------------------------------------------------------------------------
     localparam [3:0]
-        DSEL_NONE = 4'd0,
-        DSEL_BOOT = 4'd1,
-        DSEL_TIM  = 4'd2,
-        DSEL_GPIO = 4'd3,
-        DSEL_SPI  = 4'd4,
-        DSEL_DC   = 4'd5,
-        DSEL_ETH  = 4'd6,
-        DSEL_USB  = 4'd7,
-        DSEL_ERR  = 4'd8;
+        DSEL_NONE     = 4'd0,
+        DSEL_BOOT     = 4'd1,
+        DSEL_TIM      = 4'd2,
+        DSEL_GPIO     = 4'd3,
+        DSEL_SPI      = 4'd4,
+        DSEL_DC       = 4'd5,
+        DSEL_ETH      = 4'd6,
+        DSEL_USB      = 4'd7,
+        DSEL_ERR      = 4'd8,
+        DSEL_AUD_CTRL = 4'd9,
+        DSEL_AUD_I2S  = 4'd10,
+        DSEL_SCRATCH  = 4'd11;
 
-    wire d_addr_boot = (d_haddr[31:13] == 19'd0);               // 0x0000_0000 (8 KB)
-    wire d_addr_tim  = (d_haddr[31:12] == 20'h1000_0);          // 0x1000_0000 (4 KB)
-    wire d_addr_gpio = (d_haddr[31:12] == 20'h1000_1);          // 0x1000_1000 (4 KB)
-    wire d_addr_spi  = (d_haddr[31:12] == 20'h1000_2);          // 0x1000_2000 (4 KB)
-    wire d_addr_eth  = (d_haddr[31:12] == 20'h1000_5);          // 0x1000_5000 (4 KB)
-    wire d_addr_usb  = (d_haddr[31:19] == 13'h0400);            // 0x2000_0000 (512 KB)
+    wire d_addr_boot     = (d_haddr[31:13] == 19'd0);               // 0x0000_0000 (8 KB)
+    wire d_addr_tim      = (d_haddr[31:12] == 20'h1000_0);          // 0x1000_0000 (4 KB)
+    wire d_addr_gpio     = (d_haddr[31:12] == 20'h1000_1);          // 0x1000_1000 (4 KB)
+    wire d_addr_spi      = (d_haddr[31:12] == 20'h1000_2);          // 0x1000_2000 (4 KB)
+    wire d_addr_aud_ctrl = (d_haddr[31:12] == 20'h1000_3);          // 0x1000_3000 (4 KB)
+    wire d_addr_aud_i2s  = (d_haddr[31:12] == 20'h1000_4);          // 0x1000_4000 (4 KB)
+    wire d_addr_eth      = (d_haddr[31:12] == 20'h1000_5);          // 0x1000_5000 (4 KB)
+    wire d_addr_usb      = (d_haddr[31:19] == 13'h0400);            // 0x2000_0000 (512 KB)
+    wire d_addr_scratch  = (d_haddr[31:14] == 18'h0C000);           // 0x3000_0000 (16 KB)
     // 0x4000_0000 (cached) and 0x6000_0000 (uncached)
     wire d_addr_dc   = (d_haddr[31:30] == 2'b01) && (d_haddr[28:25] == 4'd0);
 
-    assign db_boot_hsel = d_htrans[1] && d_addr_boot;
-    assign tim_hsel     = d_htrans[1] && d_addr_tim;
-    assign gpio_hsel    = d_htrans[1] && d_addr_gpio;
-    assign spi_hsel     = d_htrans[1] && d_addr_spi;
-    assign eth_hsel     = d_htrans[1] && d_addr_eth;
-    assign usb_hsel     = d_htrans[1] && d_addr_usb;
-    assign dc_hsel      = d_htrans[1] && d_addr_dc;
+    assign db_boot_hsel  = d_htrans[1] && d_addr_boot;
+    assign tim_hsel      = d_htrans[1] && d_addr_tim;
+    assign gpio_hsel     = d_htrans[1] && d_addr_gpio;
+    assign spi_hsel      = d_htrans[1] && d_addr_spi;
+    assign aud_ctrl_hsel = d_htrans[1] && d_addr_aud_ctrl;
+    assign aud_i2s_hsel  = d_htrans[1] && d_addr_aud_i2s;
+    assign eth_hsel      = d_htrans[1] && d_addr_eth;
+    assign usb_hsel      = d_htrans[1] && d_addr_usb;
+    assign scratch_hsel  = d_htrans[1] && d_addr_scratch;
+    assign dc_hsel       = d_htrans[1] && d_addr_dc;
 
     reg [3:0] d_dph_sel = DSEL_NONE;
     always @(posedge clk or negedge rst_n) begin
@@ -217,10 +254,16 @@ module ahb_interconnect (
                 d_dph_sel <= DSEL_GPIO;
             else if (d_addr_spi)
                 d_dph_sel <= DSEL_SPI;
+            else if (d_addr_aud_ctrl)
+                d_dph_sel <= DSEL_AUD_CTRL;
+            else if (d_addr_aud_i2s)
+                d_dph_sel <= DSEL_AUD_I2S;
             else if (d_addr_eth)
                 d_dph_sel <= DSEL_ETH;
             else if (d_addr_usb)
                 d_dph_sel <= DSEL_USB;
+            else if (d_addr_scratch)
+                d_dph_sel <= DSEL_SCRATCH;
             else if (d_addr_dc)
                 d_dph_sel <= DSEL_DC;
             else
@@ -252,6 +295,16 @@ module ahb_interconnect (
                 d_hready_mux = spi_hreadyout;
                 d_hresp_mux  = spi_hresp;
             end
+            DSEL_AUD_CTRL: begin
+                d_hrdata     = aud_ctrl_hrdata;
+                d_hready_mux = aud_ctrl_hreadyout;
+                d_hresp_mux  = aud_ctrl_hresp;
+            end
+            DSEL_AUD_I2S: begin
+                d_hrdata     = aud_i2s_hrdata;
+                d_hready_mux = aud_i2s_hreadyout;
+                d_hresp_mux  = aud_i2s_hresp;
+            end
             DSEL_ETH: begin
                 d_hrdata     = eth_hrdata;
                 d_hready_mux = eth_hreadyout;
@@ -261,6 +314,11 @@ module ahb_interconnect (
                 d_hrdata     = usb_hrdata;
                 d_hready_mux = usb_hreadyout;
                 d_hresp_mux  = usb_hresp;
+            end
+            DSEL_SCRATCH: begin
+                d_hrdata     = scratch_hrdata;
+                d_hready_mux = scratch_hreadyout;
+                d_hresp_mux  = scratch_hresp;
             end
             DSEL_DC: begin
                 d_hrdata     = dc_hrdata;
@@ -283,20 +341,22 @@ module ahb_interconnect (
     assign d_hresp  = d_hresp_mux;
 
     // -------------------------------------------------------------------------
-    // Memory Bus Arbiter (D-Cache priority over I-Cache; locks for full txn)
+    // Memory Bus Arbiter (Audio DMA > D-Cache > I-Cache; locks for full txn)
     // -------------------------------------------------------------------------
     localparam [1:0]
         ARB_IDLE = 2'd0,
         ARB_DC   = 2'd1,
-        ARB_IC   = 2'd2;
+        ARB_IC   = 2'd2,
+        ARB_AUD  = 2'd3;
 
     reg [1:0] arb_state = ARB_IDLE;
     reg       arb_wait_ack = 1'b0;
     reg [1:0] arb_beats_rem = 2'd0;
     reg       arb_is_write = 1'b0;
 
-    wire dc_grant = (arb_state == ARB_DC) || (arb_state == ARB_IDLE && dc_mem_req);
-    wire ic_grant = (arb_state == ARB_IC) || (arb_state == ARB_IDLE && !dc_mem_req && ic_mem_req);
+    wire aud_grant = (arb_state == ARB_AUD) || (arb_state == ARB_IDLE && aud_mem_req);
+    wire dc_grant  = (arb_state == ARB_DC)  || (arb_state == ARB_IDLE && !aud_mem_req && dc_mem_req);
+    wire ic_grant  = (arb_state == ARB_IC)  || (arb_state == ARB_IDLE && !aud_mem_req && !dc_mem_req && ic_mem_req);
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -307,7 +367,18 @@ module ahb_interconnect (
         end else begin
             case (arb_state)
                 ARB_IDLE: begin
-                    if (dc_mem_req) begin
+                    if (aud_mem_req) begin
+                        arb_state     <= ARB_AUD;
+                        arb_is_write  <= aud_mem_we;
+                        arb_wait_ack  <= !mem_ready;
+                        arb_beats_rem <= aud_mem_burst ? 2'd3 : 2'd0;
+                        if (aud_mem_we && mem_ready)
+                            arb_state <= ARB_IDLE;
+                        else if (!aud_mem_we && mem_rvalid && !aud_mem_burst)
+                            arb_state <= ARB_IDLE;
+                        else if (!aud_mem_we && mem_rvalid && aud_mem_burst)
+                            arb_beats_rem <= 2'd2;
+                    end else if (dc_mem_req) begin
                         if (dc_mem_we && mem_ready) begin
                             arb_state <= ARB_IDLE;
                         end else if (dc_mem_we) begin
@@ -335,7 +406,7 @@ module ahb_interconnect (
                     end
                 end
 
-                ARB_DC, ARB_IC: begin
+                ARB_AUD, ARB_DC, ARB_IC: begin
                     if (arb_wait_ack && mem_ready)
                         arb_wait_ack <= 1'b0;
                     if (arb_is_write) begin
@@ -354,12 +425,16 @@ module ahb_interconnect (
         end
     end
 
-    assign mem_req   = dc_grant ? dc_mem_req   : (ic_grant ? ic_mem_req   : 1'b0);
-    assign mem_we    = dc_grant ? dc_mem_we    : 1'b0;
-    assign mem_burst = dc_grant ? dc_mem_burst : (ic_grant ? ic_mem_burst : 1'b0);
-    assign mem_addr  = dc_grant ? dc_mem_addr  : ic_mem_addr;
-    assign mem_wdata = dc_grant ? dc_mem_wdata : 32'd0;
-    assign mem_wstrb = dc_grant ? dc_mem_wstrb : 4'b0000;
+    assign mem_req   = aud_grant ? aud_mem_req   : (dc_grant ? dc_mem_req   : (ic_grant ? ic_mem_req   : 1'b0));
+    assign mem_we    = aud_grant ? aud_mem_we    : (dc_grant ? dc_mem_we    : 1'b0);
+    assign mem_burst = aud_grant ? aud_mem_burst : (dc_grant ? dc_mem_burst : (ic_grant ? ic_mem_burst : 1'b0));
+    assign mem_addr  = aud_grant ? aud_mem_addr  : (dc_grant ? dc_mem_addr  : ic_mem_addr);
+    assign mem_wdata = aud_grant ? aud_mem_wdata : (dc_grant ? dc_mem_wdata : 32'd0);
+    assign mem_wstrb = aud_grant ? aud_mem_wstrb : (dc_grant ? dc_mem_wstrb : 4'b0000);
+
+    assign aud_mem_rdata  = mem_rdata;
+    assign aud_mem_rvalid = (arb_state == ARB_AUD || (arb_state == ARB_IDLE && aud_grant)) && mem_rvalid;
+    assign aud_mem_ready  = aud_grant && mem_ready;
 
     assign dc_mem_rdata  = mem_rdata;
     assign dc_mem_rvalid = (arb_state == ARB_DC || (arb_state == ARB_IDLE && dc_grant)) && mem_rvalid;

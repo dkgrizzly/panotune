@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// PanoTune 4 KB Direct-Mapped Instruction Cache (256 lines x 16 B, 3x RAMB16)
+// PanoTune 8 KB Direct-Mapped Instruction Cache (512 lines x 16 B, 5x RAMB16)
 // AHB-Lite read-only slave on CPU side; 4-word burst master on Memory Bus side.
 
 `timescale 1ns / 1ps
@@ -38,9 +38,9 @@ module icache (
         ST_FILL_WAIT = 3'd2,
         ST_MISS_DONE = 3'd3;
 
-    (* ram_style = "block" *) reg [31:0] data_mem [0:1023];
-    (* ram_style = "block" *) reg [12:0] tag_mem  [0:255];
-    reg [255:0] valid_vec = 256'd0;
+    (* ram_style = "block" *) reg [31:0] data_mem [0:2047];
+    (* ram_style = "block" *) reg [11:0] tag_mem  [0:511];
+    reg [511:0] valid_vec = 512'd0;
 
     reg [2:0]  state = ST_IDLE;
     reg        dph_active = 1'b0;
@@ -49,14 +49,14 @@ module icache (
     reg [31:0] miss_word  = 32'd0;
     reg        flush_pend = 1'b0;
 
-    wire [7:0]  ahb_idx = haddr[11:4];
-    wire [9:0]  ahb_didx = haddr[11:2];
-    wire [7:0]  req_idx = req_addr[11:4];
-    wire [12:0] req_tag = req_addr[24:12];
-    wire [1:0]  req_off = req_addr[3:2];
+    wire [8:0]  ahb_idx  = haddr[12:4];
+    wire [10:0] ahb_didx = haddr[12:2];
+    wire [8:0]  req_idx  = req_addr[12:4];
+    wire [11:0] req_tag  = req_addr[24:13];
+    wire [1:0]  req_off  = req_addr[3:2];
 
     reg [31:0] data_ram_q = 32'd0;
-    reg [12:0] tag_ram_q  = 13'd0;
+    reg [11:0] tag_ram_q  = 12'd0;
 
     wire hit_now = (state == ST_IDLE) && dph_active && !flush && !flush_pend
                    && valid_vec[req_idx] && (tag_ram_q == req_tag);
@@ -99,12 +99,12 @@ module icache (
             req_addr   <= 23'd0;
             beat_cnt   <= 2'd0;
             miss_word  <= 32'd0;
-            valid_vec  <= 256'd0;
+            valid_vec  <= 512'd0;
             mem_req    <= 1'b0;
             flush_pend <= 1'b0;
         end else begin
             if (flush) begin
-                valid_vec <= 256'd0;
+                valid_vec <= 512'd0;
                 if (state != ST_IDLE)
                     flush_pend <= 1'b1;
             end

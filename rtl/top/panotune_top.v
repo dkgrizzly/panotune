@@ -62,7 +62,22 @@ module panotune_top (
     inout  wire        uhub_sda,
     inout  wire        uhub_scl,
     output wire        uhub_reset_n,
-    input  wire        uhub_hs_ind
+    input  wire        uhub_hs_ind,
+
+    // Audio Subsystem (IDT ICS307M + Wolfson WM8750BL + I2S)
+    output wire        idt_sclk,
+    output wire        idt_strobe,
+    output wire        idt_data,
+    output wire        idt_iclk,
+    input  wire        idt_clk1,
+    output wire        audio_mclk,
+    output wire        audio_bclk,
+    output wire        audio_dacdat,
+    output wire        audio_daclrc,
+    input  wire        audio_adcdat,
+    input  wire        audio_adclrc,
+    inout  wire        audio_sda,
+    inout  wire        audio_scl
 );
 
     wire clk_100, clk_50, clk_25, clk_24;
@@ -142,11 +157,25 @@ module panotune_top (
         clk_12_q <= ~clk_12_q;
     end
 
+    wire audio_mclk_bufg;
 `ifdef SIMULATION
-    assign eth_refclk = clk_25;
-    assign uhub_clkin = clk_24;
-    assign usb_clkin  = clk_12_q;
+    assign eth_refclk      = clk_25;
+    assign uhub_clkin      = clk_24;
+    assign usb_clkin       = clk_12_q;
+    assign idt_iclk        = clk_24;
+    assign audio_mclk_bufg = idt_clk1;
+    assign audio_mclk      = idt_clk1;
 `else
+    wire idt_clk1_ibuf;
+    IBUF u_ibuf_idt_clk1 (
+        .I (idt_clk1),
+        .O (idt_clk1_ibuf)
+    );
+    BUFG u_bufg_audio_mclk (
+        .I (idt_clk1_ibuf),
+        .O (audio_mclk_bufg)
+    );
+
     ODDR2 #(
         .DDR_ALIGNMENT ("NONE"),
         .INIT          (1'b0),
@@ -188,6 +217,25 @@ module panotune_top (
         .CE (1'b1),
         .D0 (clk_12_q),
         .D1 (clk_12_q),
+        .R  (1'b0),
+        .S  (1'b0)
+    );
+
+    // J2 (idt_iclk) shares an IOB pair with J1 (eth_refclk, ODDR2 on clk_25);
+    // drive the 24 MHz ICS307M reference clock directly from clk_24 BUFG to avoid Place:17.
+    assign idt_iclk = clk_24;
+
+    ODDR2 #(
+        .DDR_ALIGNMENT ("NONE"),
+        .INIT          (1'b0),
+        .SRTYPE        ("SYNC")
+    ) u_oddr_audio_mclk (
+        .Q  (audio_mclk),
+        .C0 (audio_mclk_bufg),
+        .C1 (~audio_mclk_bufg),
+        .CE (1'b1),
+        .D0 (1'b1),
+        .D1 (1'b0),
         .R  (1'b0),
         .S  (1'b0)
     );
@@ -248,7 +296,16 @@ module panotune_top (
         .usb_d          (usb_d),
         .uhub_hs_ind    (uhub_hs_ind),
         .uhub_scl       (uhub_scl),
-        .uhub_sda       (uhub_sda)
+        .uhub_sda       (uhub_sda),
+        .audio_mclk_in  (audio_mclk_bufg),
+        .idt_sclk       (idt_sclk),
+        .idt_data       (idt_data),
+        .idt_strobe     (idt_strobe),
+        .audio_scl      (audio_scl),
+        .audio_sda      (audio_sda),
+        .audio_bclk     (audio_bclk),
+        .audio_daclrc   (audio_daclrc),
+        .audio_dacdat   (audio_dacdat)
     );
 
 endmodule

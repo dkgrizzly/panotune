@@ -8,9 +8,9 @@
 ## 1. Processor Core Configuration (Hazard3)
 - **Module**: `hazard3_cpu_2port` (dual AHB-Lite masters: Instruction `i_*`, Data `d_*`)
 - **System Clock**: `clk_25` = `25.0 MHz` (`40.0 ns` period, generated synchronously via `DCM_SP` `CLKDV=2.0` from `50.0 MHz`, which feeds the M2 4-phase LPDDR PHY)
-- **ISA & Extensions**: RV32IMC (`EXTENSION_C=1`, `EXTENSION_M=1`, `MUL_FAST=1`, `MUL_FASTER=0`, `MULH_FAST=1`, `EXTENSION_ZBA=0`, `EXTENSION_ZBB=0`, `EXTENSION_ZBC=0`, `EXTENSION_ZBS=0`, `EXTENSION_ZIFENCEI=1`)
+- **ISA & Extensions**: RV32IMC (`EXTENSION_C=1`, `EXTENSION_M=1`, `MUL_FAST=1`, `MUL_FASTER=1`, `MULH_FAST=1`, `EXTENSION_ZBA=0`, `EXTENSION_ZBB=0`, `EXTENSION_ZBC=0`, `EXTENSION_ZBS=0`, `EXTENSION_ZIFENCEI=1`)
 - **CSRs & Traps**: `CSR_M_MANDATORY=1`, `CSR_M_TRAP=1`, `CSR_COUNTER=1`, `NUM_IRQS=16`, `DEBUG_SUPPORT=0`, `RESET_VECTOR=32'h0000_0000`
-- **Pipeline / Timing**: `BRANCH_PREDICTOR=0`, `FAST_BRANCHCMP=1`, `REDUCED_BYPASS=0`, `MULDIV_UNROLL=1`, `HAZARD3_REGFILE_RAM_STYLE_DISTRIBUTED`, registered `fence.i`/`fence` handshake (closes 25 MHz with 4.59 ns slack on Spartan-3E `-5`)
+- **Pipeline / Timing**: `BRANCH_PREDICTOR=1`, `FAST_BRANCHCMP=1`, `REDUCED_BYPASS=0`, `MULDIV_UNROLL=1`, `HAZARD3_REGFILE_RAM_STYLE_DISTRIBUTED`, registered `fence.i`/`fence` handshake (closes 25 MHz with 4.59 ns slack on Spartan-3E `-5`)
 
 ---
 
@@ -22,8 +22,11 @@
 | Timer / IRQ / Sys | `0x1000_0000` | 4 KB | `timer_irq` | `SYS_ID`, `CACHE_CTRL`, 64-bit 1 us `MTIME`, `MTIMECMP`, 16-bit IRQ controller |
 | GPIO & Debug UART | `0x1000_1000` | 4 KB | `gpio_ctrl` + `uart_dbg` | RGB LEDs, button, reset lines, 115200-8N1 UART |
 | SPI Flash Master | `0x1000_2000` | 4 KB | `spi_master` | `M25P80` SPI Mode 0 controller (8-bit & 32-bit transfers) |
+| IDT + Audio I2C | `0x1000_3000` | 4 KB | `idt_i2c_ctrl` | `IDT ICS307M` 24-bit clock prog + `WM8750BL` I2C master (SPEC-007) |
+| Audio I2S + DMA | `0x1000_4000` | 4 KB | `audio_i2s_dma` | Philips I2S TX, 512x32 CDC BRAM FIFO, LPDDR burst DMA (`irq_in[3]`), VU & slip (SPEC-007) |
 | Ethernet 10/100 MII | `0x1000_5000` | 4 KB | `eth_mac` | `KSZ8721BL` MII MAC, MDIO (`irq_in[1]`), 4x RX + 2x TX BRAM rings (SPEC-005) |
 | USB Host (`ISP1760`+`USB2513`) | `0x2000_0000` | 512 KB | `isp1760_bridge` | 16-bit async `ISP1760BE` window (`0x2000_0000`) + bridge/I2C regs (`0x2004_0000`), `irq_in[2]` (SPEC-006) |
+| Scratchpad SRAM | `0x3000_0000` | 16 KB | `boot_sram` (`u_scratch_sram`) | Zero-wait-state data BRAM scratchpad (`8x RAMB16`, stack / hot state) |
 | LPDDR (Cached) | `0x4000_0000` | 32 MB | `icache` / `dcache` | I-bus -> `icache`, D-bus -> `dcache` |
 | LPDDR (Uncached) | `0x6000_0000` | 32 MB | `dcache` (bypass) | Direct uncached access on `mem_*`; coherent with `dcache` lines on writes |
 
@@ -72,9 +75,9 @@
 ## 4. Cache & PanoTune Memory Bus (`mem_*`) Specification
 
 ### Cache Geometry
-- **I-Cache (`icache.v`)**: `4 KB` direct-mapped (`256` lines × `4` words/line = `16 B/line`).
-  - Address split (`HADDR[24:0]`): offset `[3:2]`, index `[11:4]` (8 bits), tag `[24:12]` (13 bits).
-  - Storage: `256 x 128` (or `1024 x 32` data in 2 `RAMB16`) + `256 x 13` tag (`1 RAMB16`) + `256`-bit FF valid array (single-cycle `flush_i`).
+- **I-Cache (`icache.v`)**: `8 KB` direct-mapped (`512` lines × `4` words/line = `16 B/line`).
+  - Address split (`HADDR[24:0]`): offset `[3:2]`, index `[12:4]` (9 bits), tag `[24:13]` (12 bits).
+  - Storage: `512 x 128` (or `2048 x 32` data in 4 `RAMB16`) + `512 x 12` tag (`1 RAMB16`) + `512`-bit FF valid array (single-cycle `flush_i`).
   - Line fill: 4-beat `mem_burst=1` read on `mem_*`.
 - **D-Cache (`dcache.v`)**: `4 KB` direct-mapped **write-through** (`256` lines × `16 B/line`).
   - Cached range (`HADDR[29] == 0`, `0x4000_0000`–`0x41FF_FFFF`): reads hit in 1 cycle or trigger a 4-word line fill; writes update the cached word (via `mem_wstrb`) if the line is valid *and* write through to `mem_*`.

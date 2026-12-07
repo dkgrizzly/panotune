@@ -280,6 +280,9 @@ int main(int argc, char **argv)
     top->usb_d_drv_val = 0xFFFF;
     top->uhub_scl_drv_low = 0;
     top->uhub_sda_drv_low = 0;
+    top->audio_mclk_in = 0;
+    top->audio_scl_drv_low = 0;
+    top->audio_sda_drv_low = 0;
 
     // UART receiver @ 115200 baud
     const int BIT_CLKS = 217;

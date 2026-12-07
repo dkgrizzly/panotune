@@ -54,6 +54,11 @@ NET_RTL_SRCS   := \
 USB_RTL_SRCS   := \
 	rtl/usb/isp1760_bridge.v
 
+AUDIO_RTL_SRCS := \
+	rtl/audio/dp_bram_512x32_cdc.v \
+	rtl/audio/idt_i2c_ctrl.v \
+	rtl/audio/audio_i2s_dma.v
+
 SOC_RTL_SRCS   := \
 	$(HAZARD3_SRCS) \
 	rtl/cpu/icache.v \
@@ -66,6 +71,7 @@ SOC_RTL_SRCS   := \
 	rtl/periph/gpio_ctrl.v \
 	$(NET_RTL_SRCS) \
 	$(USB_RTL_SRCS) \
+	$(AUDIO_RTL_SRCS) \
 	rtl/top/panotune_soc.v
 
 LPDDR_SRCS     := \
@@ -73,8 +79,8 @@ LPDDR_SRCS     := \
 	rtl/mem/lpddr_ctrl.v
 
 .PHONY: help check-tools check-licenses smoke-sim smoke-synth smoke-bit smoke-prog \
-        rv32-check fw-boot fw-usb test-m1-unit test-m1-boot test-m2-lpddr test-m2-boot \
-        test-m4-bridge test-m4-usb test-m5a-mac test-m5a-netboot soc-synth soc-bit soc-prog clean
+        rv32-check fw-boot fw-audio fw-usb test-m1-unit test-m1-boot test-m2-lpddr test-m2-boot \
+        test-m3-rtl test-m3-codecs test-m3-audio test-m4-bridge test-m4-usb test-m5a-mac test-m5a-netboot soc-synth soc-bit soc-prog clean
 
 help:
 	@echo "PanoTune Build Targets:"
@@ -214,6 +220,49 @@ test-m2-boot: fw-boot
 
 test-m1-boot: test-m2-boot
 
+test-m3-rtl: $(BUILD_DIR)
+	$(IVERILOG) -g2012 -DSIMULATION -Wall -o $(BUILD_DIR)/tb_audio_subsys.vvp \
+		$(AUDIO_RTL_SRCS) sim/models/sim_ram.v sim/tb/tb_audio_subsys.v
+	$(VVP) $(BUILD_DIR)/tb_audio_subsys.vvp
+
+test-m3-codecs:
+	$(PYTHON) tools/test_codecs.py
+
+AUDIO_FW_SRCS := \
+	fw/audio_app/audio_app_start.S \
+	fw/audio_app/audio_app.c \
+	fw/drivers/idt_ics307.c \
+	fw/drivers/wm8750.c \
+	fw/drivers/audio_dma.c \
+	fw/codecs/codec_wav.c \
+	fw/codecs/codec_flac.c \
+	fw/codecs/codec_mp3.c
+
+fw-audio: $(BUILD_DIR)
+	$(PYTHON) tools/mk_test_audio.py -o $(BUILD_DIR)/test_audio_clips.h
+	$(RV_GCC) $(RV_ARCH) -O2 -Wall -Werror -ffreestanding -nostdlib \
+		-Ifw/boot -Ifw/drivers -Ifw/codecs -I$(BUILD_DIR) -Wl,-T,fw/audio_app/audio_app.ld \
+		$(AUDIO_FW_SRCS) -o $(BUILD_DIR)/audio_app.elf
+	$(RV_OBJCOPY) -O binary $(BUILD_DIR)/audio_app.elf $(BUILD_DIR)/audio_app.bin
+	$(RV_SIZE) $(BUILD_DIR)/audio_app.elf
+	$(RV_GCC) $(RV_ARCH) -O2 -Wall -Werror -ffreestanding -nostdlib -DSIM_M3_SELFTEST \
+		-Ifw/boot -Ifw/drivers -Ifw/codecs -I$(BUILD_DIR) -Wl,-T,fw/audio_app/audio_app.ld \
+		$(AUDIO_FW_SRCS) -o $(BUILD_DIR)/audio_app_sim.elf
+	$(RV_OBJCOPY) -O binary $(BUILD_DIR)/audio_app_sim.elf $(BUILD_DIR)/audio_app_sim.bin
+	$(PYTHON) tools/pack_fw.py $(BUILD_DIR)/audio_app_sim.bin -o $(BUILD_DIR)/audio_app_sim.ptfw \
+		--flash-hex $(BUILD_DIR)/flash_sim_m3.hex
+
+test-m3-audio: fw-boot fw-audio
+	$(VERILATOR) --cc --exe --build -j 4 -Wall -Wno-fatal \
+		-DSIMULATION $(HAZARD3_INC) \
+		--top-module soc_sim_top \
+		-GFLASH_INIT_HEX=\"build/flash_sim_m3.hex\" \
+		sim/verilator/soc_sim_top.v $(SOC_RTL_SRCS) $(LPDDR_SRCS) \
+		sim/models/lpddr_model.v sim/models/m25p80_model.v \
+		sim/verilator/tb_soc_audio.cpp \
+		--Mdir $(BUILD_DIR)/obj_m3_audio -o tb_soc_audio
+	$(BUILD_DIR)/obj_m3_audio/tb_soc_audio
+
 test-m4-bridge: $(BUILD_DIR)
 	$(IVERILOG) -g2012 -DSIMULATION -Wall -o $(BUILD_DIR)/tb_isp1760_bridge.vvp \
 		$(USB_RTL_SRCS) sim/tb/tb_isp1760_bridge.v
@@ -289,7 +338,7 @@ soc-synth: fw-boot
 soc-bit: soc-synth
 	set -e; source "$(ISE_SETTINGS)" >/dev/null 2>&1; \
 	cd $(BUILD_DIR) && \
-	ngdbuild -p $(PART) -uc ../constraints/m4_usb_g1.ucf panotune_top.edif panotune_top.ngd && \
+	ngdbuild -p $(PART) -uc ../constraints/m3_audio_g1.ucf panotune_top.edif panotune_top.ngd && \
 	map -p $(PART) -pr b -w -o panotune_top_map.ncd panotune_top.ngd panotune_top.pcf && \
 	par -ol high -w panotune_top_map.ncd panotune_top.ncd panotune_top.pcf && \
 	trce -v 3 -s 5 -n 3 -fastpaths panotune_top.ncd panotune_top.pcf -o panotune_top.twr && \

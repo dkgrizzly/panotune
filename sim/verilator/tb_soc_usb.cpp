@@ -485,6 +485,9 @@ int main(int argc, char **argv)
     top->usb_d_drv_val = 0xFFFF;
     top->uhub_scl_drv_low = 0;
     top->uhub_sda_drv_low = 0;
+    top->audio_mclk_in = 0;
+    top->audio_scl_drv_low = 0;
+    top->audio_sda_drv_low = 0;
 
     const int BIT_CLKS = 217;
     int rx_state = 0, rx_cnt = 0, rx_byte = 0, prev_txd = 1;
