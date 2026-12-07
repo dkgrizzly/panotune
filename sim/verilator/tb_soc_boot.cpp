@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Verilator Full-SoC Boot & LZ4 Verification Harness
+// Verilator Full-SoC Boot, LZ4 & Mobile LPDDR Verification Harness
 
 #include <cstdio>
 #include <cstdlib>
@@ -8,12 +8,20 @@
 #include "Vsoc_sim_top.h"
 #include "verilated.h"
 
+static inline void set_phase_clocks(Vsoc_sim_top *top, uint32_t p)
+{
+    uint32_t q = p & 3u;
+    top->clk_100 = (p & 1u) ? 1 : 0;
+    top->clk_50  = (q == 1u || q == 2u) ? 1 : 0;
+    top->clk_25  = (p >= 1u && p <= 4u) ? 1 : 0;
+}
+
 int main(int argc, char **argv)
 {
     Verilated::commandArgs(argc, argv);
 
     bool expect_crc_err = false;
-    uint64_t max_cycles = 2500000;
+    uint64_t max_cycles = 1000000;
     for (int i = 1; i < argc; i++) {
         if (std::strcmp(argv[i], "--expect-crc-err") == 0) {
             expect_crc_err = true;
@@ -21,11 +29,11 @@ int main(int argc, char **argv)
     }
 
     Vsoc_sim_top *top = new Vsoc_sim_top;
-    top->clk    = 0;
+    set_phase_clocks(top, 0u);
     top->rst_n  = 0;
     top->button = 0;
 
-    // UART 115200 @ 25 MHz -> 217 clocks per bit
+    // UART 115200 @ 25 MHz -> 217 clk_25 cycles per bit
     const int BIT_CLKS = 217;
     int rx_state = 0; // 0=idle, 1..8=data, 9=stop
     int rx_cnt   = 0;
@@ -40,40 +48,42 @@ int main(int argc, char **argv)
         if (cyc == 10)
             top->rst_n = 1;
 
-        top->clk = 0;
-        top->eval();
-        top->clk = 1;
-        top->eval();
+        for (uint32_t p = 0; p < 8u; p++) {
+            set_phase_clocks(top, p);
+            top->eval();
 
-        if (cyc > 10) {
-            int txd = top->uart_txd & 1;
-            if (rx_state == 0) {
-                if (prev_txd == 1 && txd == 0) {
-                    rx_state = 1;
-                    rx_cnt   = BIT_CLKS + (BIT_CLKS / 2); // sample middle of bit 0
-                    rx_byte  = 0;
-                }
-            } else {
-                if (--rx_cnt == 0) {
-                    if (rx_state <= 8) {
-                        rx_byte |= (txd << (rx_state - 1));
-                        rx_state++;
-                        rx_cnt = BIT_CLKS;
-                    } else {
-                        if (txd == 1) {
-                            char c = static_cast<char>(rx_byte);
-                            uart_log.push_back(c);
-                            std::putchar(c);
+            if (p == 1u && cyc > 10) {
+                int txd = top->uart_txd & 1;
+                if (rx_state == 0) {
+                    if (prev_txd == 1 && txd == 0) {
+                        rx_state = 1;
+                        rx_cnt   = BIT_CLKS + (BIT_CLKS / 2);
+                        rx_byte  = 0;
+                    }
+                } else {
+                    if (--rx_cnt == 0) {
+                        if (rx_state <= 8) {
+                            rx_byte |= (txd << (rx_state - 1));
+                            rx_state++;
+                            rx_cnt = BIT_CLKS;
+                        } else {
+                            if (txd == 1) {
+                                char c = static_cast<char>(rx_byte);
+                                uart_log.push_back(c);
+                                std::putchar(c);
+                            }
+                            rx_state = 0;
                         }
-                        rx_state = 0;
                     }
                 }
+                prev_txd = txd;
             }
-            prev_txd = txd;
+        }
 
+        if (cyc > 10) {
             if (!expect_crc_err) {
                 if (uart_log.find("BOOT OK\n") != std::string::npos &&
-                    uart_log.find("PANOTUNE M1 APP PASS\n") != std::string::npos &&
+                    uart_log.find("PANOTUNE M2 LPDDR APP PASS\n") != std::string::npos &&
                     top->led_green == 0 && top->led_blue == 0 && top->led_red == 1) {
                     passed = true;
                     break;

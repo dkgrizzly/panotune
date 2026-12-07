@@ -57,8 +57,13 @@ SOC_RTL_SRCS   := \
 	rtl/periph/gpio_ctrl.v \
 	rtl/top/panotune_soc.v
 
+LPDDR_SRCS     := \
+	rtl/mem/lpddr_phy_s3e.v \
+	rtl/mem/lpddr_ctrl.v
+
 .PHONY: help check-tools check-licenses smoke-sim smoke-synth smoke-bit smoke-prog \
-        rv32-check fw-boot test-m1-unit test-m1-boot soc-synth soc-bit soc-prog clean
+        rv32-check fw-boot test-m1-unit test-m1-boot test-m2-lpddr test-m2-boot \
+        soc-synth soc-bit soc-prog clean
 
 help:
 	@echo "PanoTune Build Targets:"
@@ -71,8 +76,9 @@ help:
 	@echo "  make rv32-check     - Verify RV32IMC + picolibc compilation & ELF32 output"
 	@echo "  make fw-boot        - Build 8 KB bootloader + LZ4-packed M1 test_app"
 	@echo "  make test-m1-unit   - Run Milestone 1 Icarus Verilog unit tests (caches + periphs)"
-	@echo "  make test-m1-boot   - Run Verilator full-SoC LZ4 SPI boot + CRC fault tests"
-	@echo "  make soc-synth      - Synthesize Milestone 1 panotune_top with Yosys"
+	@echo "  make test-m2-lpddr  - Run Milestone 2 JEDEC Mobile LPDDR stress testbench"
+	@echo "  make test-m2-boot   - Run Verilator full-SoC + LPDDR LZ4 boot + CRC fault tests"
+	@echo "  make soc-synth      - Synthesize Milestone 2 panotune_top with Yosys"
 	@echo "  make soc-bit        - Build & time panotune_top.bit (ISE 14.7 CLI)"
 	@echo "  make soc-prog       - Load panotune_top.bit into XC3S1600E SRAM via DirtyJTAG"
 	@echo "  make clean          - Remove build/ and obj_dir/ artifacts"
@@ -168,30 +174,37 @@ test-m1-unit: $(BUILD_DIR)
 		rtl/mem/spi_master.v sim/models/m25p80_model.v sim/tb/tb_periph.v
 	$(VVP) $(BUILD_DIR)/tb_periph.vvp
 
-test-m1-boot: fw-boot
+test-m2-lpddr: $(BUILD_DIR)
+	$(IVERILOG) -g2012 -DSIMULATION -Wall -o $(BUILD_DIR)/tb_lpddr.vvp \
+		$(LPDDR_SRCS) sim/models/lpddr_model.v sim/tb/tb_lpddr.v
+	$(VVP) $(BUILD_DIR)/tb_lpddr.vvp
+
+test-m2-boot: fw-boot
 	$(VERILATOR) --cc --exe --build -j 4 -Wall -Wno-fatal \
 		-DSIMULATION $(HAZARD3_INC) \
 		--top-module soc_sim_top \
 		-GFLASH_INIT_HEX=\"build/flash_sim.hex\" \
-		sim/verilator/soc_sim_top.v $(SOC_RTL_SRCS) \
-		sim/models/sim_ram.v sim/models/m25p80_model.v \
+		sim/verilator/soc_sim_top.v $(SOC_RTL_SRCS) $(LPDDR_SRCS) \
+		sim/models/lpddr_model.v sim/models/m25p80_model.v \
 		sim/verilator/tb_soc_boot.cpp \
-		--Mdir $(BUILD_DIR)/obj_m1_ok -o tb_soc_boot_ok
-	$(BUILD_DIR)/obj_m1_ok/tb_soc_boot_ok
+		--Mdir $(BUILD_DIR)/obj_m2_ok -o tb_soc_boot_ok
+	$(BUILD_DIR)/obj_m2_ok/tb_soc_boot_ok
 	$(VERILATOR) --cc --exe --build -j 4 -Wall -Wno-fatal \
 		-DSIMULATION $(HAZARD3_INC) \
 		--top-module soc_sim_top \
 		-GFLASH_INIT_HEX=\"build/flash_sim_bad.hex\" \
-		sim/verilator/soc_sim_top.v $(SOC_RTL_SRCS) \
-		sim/models/sim_ram.v sim/models/m25p80_model.v \
+		sim/verilator/soc_sim_top.v $(SOC_RTL_SRCS) $(LPDDR_SRCS) \
+		sim/models/lpddr_model.v sim/models/m25p80_model.v \
 		sim/verilator/tb_soc_boot.cpp \
-		--Mdir $(BUILD_DIR)/obj_m1_bad -o tb_soc_boot_bad
-	$(BUILD_DIR)/obj_m1_bad/tb_soc_boot_bad --expect-crc-err
+		--Mdir $(BUILD_DIR)/obj_m2_bad -o tb_soc_boot_bad
+	$(BUILD_DIR)/obj_m2_bad/tb_soc_boot_bad --expect-crc-err
+
+test-m1-boot: test-m2-boot
 
 soc-synth: fw-boot
 	$(YOSYS) -q -l $(BUILD_DIR)/soc_synth.log -p "\
 		verilog_defines -DHAZARD3_NO_ASSERTIONS -DHAZARD3_REGFILE_RAM_STYLE_DISTRIBUTED; \
-		read_verilog $(HAZARD3_INC) $(SOC_RTL_SRCS) rtl/top/clock_reset_gen.v rtl/top/panotune_top.v; \
+		read_verilog $(HAZARD3_INC) $(SOC_RTL_SRCS) $(LPDDR_SRCS) rtl/top/clock_reset_gen.v rtl/top/panotune_top.v; \
 		synth_xilinx -family xc3se -ise -flatten -nowidelut -top panotune_top; \
 		delete t:\$$scopeinfo; \
 		stat; \
@@ -203,7 +216,7 @@ soc-synth: fw-boot
 soc-bit: soc-synth
 	set -e; source "$(ISE_SETTINGS)" >/dev/null 2>&1; \
 	cd $(BUILD_DIR) && \
-	ngdbuild -p $(PART) -uc ../constraints/m1_soc_g1.ucf panotune_top.edif panotune_top.ngd && \
+	ngdbuild -p $(PART) -uc ../constraints/m2_lpddr_g1.ucf panotune_top.edif panotune_top.ngd && \
 	map -p $(PART) -pr b -w -o panotune_top_map.ncd panotune_top.ngd panotune_top.pcf && \
 	par -ol high -w panotune_top_map.ncd panotune_top.ncd panotune_top.pcf && \
 	trce -v 3 -s 5 -n 3 -fastpaths panotune_top.ncd panotune_top.pcf -o panotune_top.twr && \

@@ -4,13 +4,13 @@ This file tracks every requirement in `docs/specs/SPEC-*.md` against automated a
 
 | Req ID | Description | Milestone | Verification Method | Status |
 | :--- | :--- | :--- | :--- | :--- |
-| `REQ-LIC-001` | Strict GPLv3 licensing; zero GPLv2-only code | M0 | `make check-licenses` | PASS (M1: 27 first-party source files verified) |
+| `REQ-LIC-001` | Strict GPLv3 licensing; zero GPLv2-only code | M0 | `make check-licenses` | PASS (M2: 31 first-party source files verified) |
 | `REQ-SYS-001` | Unmodified Panologic G1 `XC3S1600E-5FGG320C` target & JTAG/SRAM smoke test | M0 | `make smoke-sim && make smoke-bit && make smoke-prog` | PASS (M0: DirtyJTAG SRAM load 100%, 0 DRC/timing errors) |
-| `REQ-MEM-001` | Fits XC3S1600E budgets & passes static timing | M0–M8 | `yosys` stat + ISE `trce` (`0 timing errors`) | PASS (M1: 3,955 slices [26%], 6,650 LUT4 [22%], 20 RAMB16 [55%], 4 MULT18X18SIO [11%], 1 DCM, 28.244 MHz Fmax, 0 errors @ 25 MHz) |
-| `REQ-SYS-002` | Hazard3 RV32IMC SoC @ 25 MHz (sync 1:2 to 50 MHz PHY) with I$/D$ & IRQ | M1 | `make test-m1-unit && make test-m1-boot && make soc-bit && make soc-prog` | PASS (M1: Verilator SoC PASS, ISE 25 MHz 0 timing errors, DirtyJTAG SRAM load 100%) |
-| `REQ-SYS-003` | Diskless SPI flash CRC32 + LZ4 boot into LPDDR | M1–M2 | Verilator `M25P80` boot test | PARTIAL (M1: Verilator `M25P80` LZ4 valid boot + CRC error fault PASS; LPDDR load in M2) |
-| `REQ-MEM-003` | `M25P80` flash budget (`<=768KB` bit, `<=192KB` fw, `64KB` cfg) | M1, M8 | `tools/pack_fw.py` budget assertion | PASS (M1: `boot.bin` 1008/8192 B [12.3%], `panotune_top.bit` 746,292 B <= 786,432 B, `pack_fw.py` enforces 196,608 B limit) |
-| `REQ-MEM-002` | Clean-room Verilog Mobile LPDDR controller | M2 | Icarus JEDEC timing-checked stress + Verilator | PENDING |
+| `REQ-MEM-001` | Fits XC3S1600E budgets & passes static timing | M0–M8 | `yosys` stat + ISE `trce` (`0 timing errors`) | PASS (M2: 4,438 slices [30%], 7,226 LUT4 [24%], 16 RAMB16 [44%], 4 MULT18X18SIO [11%], 1 DCM, 3 BUFGMUX, 28.993 MHz Fmax @ 25 MHz & 9.702 ns @ 100 MHz, 0 timing errors) |
+| `REQ-SYS-002` | Hazard3 RV32IMC SoC @ 25 MHz (sync 1:2 to 50 MHz PHY) with I$/D$ & IRQ | M1 | `make test-m1-unit && make test-m1-boot && make soc-bit && make soc-prog` | PASS (M2: Verilator SoC + LPDDR PASS, ISE 0 timing errors, DirtyJTAG SRAM load 100%) |
+| `REQ-SYS-003` | Diskless SPI flash CRC32 + LZ4 boot into LPDDR | M1–M2 | Verilator `M25P80` boot test | PASS (M2: Verilator `M25P80` CRC32 + LZ4 boot into real `MT46H8M32LFB5-6` LPDDR PASS + CRC error fault PASS) |
+| `REQ-MEM-003` | `M25P80` flash budget (`<=768KB` bit, `<=192KB` fw, `64KB` cfg) | M1, M8 | `tools/pack_fw.py` budget assertion | PASS (M2: `boot.bin` 1,496/8,192 B [18.3%], `panotune_top.bit` 746,292 B <= 786,432 B, `pack_fw.py` enforces 196,608 B limit) |
+| `REQ-MEM-002` | Clean-room Verilog Mobile LPDDR controller | M2 | Icarus JEDEC timing-checked stress + Verilator | PASS (M2: Icarus `tb_lpddr` JEDEC stress + Verilator `tb_soc_boot` + ISE 0 errors + 32 MB hw self-test bitstream loaded) |
 | `REQ-AUD-001` | `IDT ICS307M` exact 11.2896 / 12.288 MHz MCLK | M3 | RTL unit test + firmware config check | PENDING |
 | `REQ-AUD-002` | 16/24-bit I2S TX + DMA + micro-slip sync + VU | M3 | Verilator I2S `.wav` capture | PENDING |
 | `REQ-AUD-003` | `WM8750BL` I2C volume, EQ, headphone/speaker routing | M3 | Behavioral WM8750 I2C transaction verify | PENDING |

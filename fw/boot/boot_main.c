@@ -85,12 +85,86 @@ static void uart_puthex(uint32_t v)
     }
 }
 
+static void lpddr_fail(uint32_t addr, uint32_t exp, uint32_t got)
+{
+    uart_puts("LPDDR FAIL ");
+    uart_puthex(addr);
+    uart_putc(' ');
+    uart_puthex(exp);
+    uart_putc(' ');
+    uart_puthex(got);
+    uart_putc('\n');
+    uart_flush();
+    REG_GPIO_OUT = LED_RED_BIT;
+    for (;;) {
+    }
+}
+
+static void lpddr_hw_selftest(void)
+{
+    // 1. Verify address uniqueness across all 4 banks x 64 sampled rows (32 MB span)
+    for (uint32_t b = 0; b < 4u; b++) {
+        for (uint32_t rs = 0; rs < 64u; rs++) {
+            uint32_t off = (b << 23) | (rs << 17) | ((rs & 0x7u) << 4);
+            uint32_t val = 0xA55A0001u ^ (b << 24) ^ (rs << 12) ^ off;
+            REG32(LPDDR_UNCACHED_BASE + off) = val;
+        }
+    }
+    for (uint32_t b = 0; b < 4u; b++) {
+        for (uint32_t rs = 0; rs < 64u; rs++) {
+            uint32_t off = (b << 23) | (rs << 17) | ((rs & 0x7u) << 4);
+            uint32_t exp = 0xA55A0001u ^ (b << 24) ^ (rs << 12) ^ off;
+            uint32_t got = REG32(LPDDR_UNCACHED_BASE + off);
+            if (got != exp) {
+                lpddr_fail(LPDDR_UNCACHED_BASE + off, exp, got);
+            }
+        }
+    }
+
+    // 2. Verify DM[3:0] byte & halfword masking + cached alias readback
+    volatile uint32_t *u32 = (volatile uint32_t *)(LPDDR_UNCACHED_BASE + 0x2000u);
+    volatile uint8_t  *u8  = (volatile uint8_t  *)(LPDDR_UNCACHED_BASE + 0x2000u);
+    volatile uint16_t *u16 = (volatile uint16_t *)(LPDDR_UNCACHED_BASE + 0x2000u);
+    *u32 = 0x11223344u;
+    u8[0] = 0xAAu;
+    u8[1] = 0xBBu;
+    u8[2] = 0xCCu;
+    u8[3] = 0xDDu;
+    if (*u32 != 0xDDCCBBAAu) {
+        lpddr_fail(LPDDR_UNCACHED_BASE + 0x2000u, 0xDDCCBBAAu, *u32);
+    }
+    u16[0] = 0xBEEFu;
+    u16[1] = 0xCAFEu;
+    REG_CACHE_CTRL = CACHE_FLUSH_D;
+    uint32_t cval = REG32(LPDDR_CACHED_BASE + 0x2000u);
+    if (cval != 0xCAFEBEEFu) {
+        lpddr_fail(LPDDR_CACHED_BASE + 0x2000u, 0xCAFEBEEFu, cval);
+    }
+
+    // 3. Verify 20 ms auto-refresh retention (> 2,500 tREFI intervals)
+    uint32_t t0 = REG_TIME_US_LO;
+    while ((REG_TIME_US_LO - t0) < 20000u) {
+    }
+    for (uint32_t b = 0; b < 4u; b++) {
+        uint32_t off = (b << 23);
+        uint32_t exp = 0xA55A0001u ^ (b << 24) ^ off;
+        uint32_t got = REG32(LPDDR_UNCACHED_BASE + off);
+        if (got != exp) {
+            lpddr_fail(LPDDR_UNCACHED_BASE + off, exp, got);
+        }
+    }
+
+    uart_puts("LPDDR OK 32MB\n");
+    uart_flush();
+}
+
 static void fallback_heartbeat(uint32_t magic)
 {
     uart_puts("NO PTFW ");
     uart_puthex(magic);
     uart_putc('\n');
     uart_flush();
+    lpddr_hw_selftest();
     for (;;) {
         uint32_t t = REG_TIME_US_LO;
         uint32_t leds = ((t >> 19) & 1u) ? LED_GREEN_BIT : 0u;
@@ -103,6 +177,10 @@ static void fallback_heartbeat(uint32_t magic)
 void boot_main(void)
 {
     REG_GPIO_OUT = LED_BLUE_BIT;
+
+    // Wait for Mobile LPDDR JEDEC initialization before accessing SDRAM
+    while ((REG_SYS_STATUS & (1u << 1)) == 0u) {
+    }
 
     // Read 32-byte PTFW header at 0x0C0000
     ptfw_header_t hdr;

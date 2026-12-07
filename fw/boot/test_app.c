@@ -79,6 +79,33 @@ int app_main(void)
         return 4;
     }
 
+    // 3b. Multi-bank LPDDR (0..3) byte/halfword/word & uncached/cached check
+    static const uint32_t bank_addrs[4] = {
+        0x60002000u, 0x60802000u, 0x61002000u, 0x61802000u
+    };
+    for (uint32_t b = 0; b < 4u; b++) {
+        REG32(bank_addrs[b]) = 0x55AA0011u ^ (b * 0x11223344u);
+    }
+    for (uint32_t b = 0; b < 4u; b++) {
+        if (REG32(bank_addrs[b]) != (0x55AA0011u ^ (b * 0x11223344u))) {
+            REG_GPIO_OUT = LED_RED_BIT;
+            uart_puts("ERR:BANK\n");
+            uart_flush();
+            return 5;
+        }
+    }
+    volatile uint8_t  *b8  = (volatile uint8_t  *)0x60002000u;
+    volatile uint16_t *b16 = (volatile uint16_t *)0x60002000u;
+    b8[0] = 0x78u;
+    b8[1] = 0x56u;
+    b16[1] = 0x1234u;
+    if (REG32(0x60002000u) != 0x12345678u || REG32(0x40002000u) != 0x12345678u) {
+        REG_GPIO_OUT = LED_RED_BIT;
+        uart_puts("ERR:DM\n");
+        uart_flush();
+        return 6;
+    }
+
     // 4. Check 1 us monotonic timer + MTIMECMP IRQ delivery
     uint32_t now_lo = REG_TIME_US_LO;
     uint32_t now_hi = REG_TIME_US_HI;
@@ -95,7 +122,7 @@ int app_main(void)
     }
 
     REG_GPIO_OUT = LED_GREEN_BIT | LED_BLUE_BIT;
-    uart_puts("PANOTUNE M1 APP PASS\n");
+    uart_puts("PANOTUNE M2 LPDDR APP PASS\n");
     uart_flush();
     return 0;
 }

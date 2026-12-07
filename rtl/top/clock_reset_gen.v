@@ -1,28 +1,28 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // PanoTune Clock & Reset Generator
-// Converts 100 MHz osc_clk into 50 MHz 4-phase LPDDR PHY clocks and synchronous 25 MHz SoC clock.
+// Converts 100 MHz osc_clk into 100 MHz PHY clock, 50 MHz controller clock, and 25 MHz SoC clock.
 
 `timescale 1ns / 1ps
 
 module clock_reset_gen (
     input  wire clk_100_in,
     input  wire ext_rst_n,
+    output wire clk_100,
     output wire clk_50,
-    output wire clk_50_90,
-    output wire clk_50_180,
-    output wire clk_50_270,
     output wire clk_25,
     output wire dcm_locked,
     output reg  rst_n
 );
 
 `ifdef SIMULATION
-    reg [1:0] sim_phase = 2'd0;
+    reg [1:0] sim_phase    = 2'd0;
     reg [3:0] sim_lock_cnt = 4'd0;
-    reg       sim_clk_25 = 1'b0;
+    reg       sim_c50      = 1'b0;
+    reg       sim_clk_25   = 1'b0;
 
     always @(posedge clk_100_in) begin
         sim_phase <= sim_phase + 2'd1;
+        sim_c50   <= ~sim_c50;
         if (sim_phase == 2'd3)
             sim_clk_25 <= ~sim_clk_25;
         if (!ext_rst_n)
@@ -31,22 +31,13 @@ module clock_reset_gen (
             sim_lock_cnt <= sim_lock_cnt + 4'd1;
     end
 
-    // Note: in behavioral simulation 50 MHz phases are approximated from 100 MHz edges;
-    // M2 LPDDR PHY testbenches use exact delayed clocks when testing sub-cycle DDR sampling.
-    reg sim_c50 = 1'b0;
-    always @(posedge clk_100_in) sim_c50 <= ~sim_c50;
-
+    assign clk_100    = clk_100_in;
     assign clk_50     = sim_c50;
-    assign clk_50_90  = sim_c50;
-    assign clk_50_180 = ~sim_c50;
-    assign clk_50_270 = ~sim_c50;
     assign clk_25     = sim_clk_25;
     assign dcm_locked = (sim_lock_cnt == 4'hF);
 `else
+    wire clk_100_raw;
     wire clk_50_raw;
-    wire clk_50_90_raw;
-    wire clk_50_180_raw;
-    wire clk_50_270_raw;
     wire clk_25_raw;
 
     DCM_SP #(
@@ -69,10 +60,10 @@ module clock_reset_gen (
         .PSINCDEC(1'b0),
         .DSSEN(1'b0),
         .CLK0(clk_50_raw),
-        .CLK90(clk_50_90_raw),
-        .CLK180(clk_50_180_raw),
-        .CLK270(clk_50_270_raw),
-        .CLK2X(),
+        .CLK90(),
+        .CLK180(),
+        .CLK270(),
+        .CLK2X(clk_100_raw),
         .CLK2X180(),
         .CLKDV(clk_25_raw),
         .CLKFX(),
@@ -82,11 +73,11 @@ module clock_reset_gen (
         .PSDONE()
     );
 
-    BUFG u_bufg_50     (.I(clk_50_raw),     .O(clk_50));
-    BUFG u_bufg_50_90  (.I(clk_50_90_raw),  .O(clk_50_90));
-    BUFG u_bufg_50_180 (.I(clk_50_180_raw), .O(clk_50_180));
-    BUFG u_bufg_50_270 (.I(clk_50_270_raw), .O(clk_50_270));
-    BUFG u_bufg_25     (.I(clk_25_raw),     .O(clk_25));
+    // 3 BUFGs fit easily within the Bottom DCM quadrant (4 BUFGMUX limit)
+    // and let the LPDDR PHY clock every IOB from one unified clk_100 net.
+    BUFG u_bufg_100 (.I(clk_100_raw), .O(clk_100));
+    BUFG u_bufg_50  (.I(clk_50_raw),  .O(clk_50));
+    BUFG u_bufg_25  (.I(clk_25_raw),  .O(clk_25));
 `endif
 
     reg [5:0] por_cnt = 6'd0;
