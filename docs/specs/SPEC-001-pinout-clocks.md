@@ -1,6 +1,6 @@
 # SPEC-001: Panologic G1 Pinout, Polarities & Clock Tree
 
-- **Status**: Active (Milestone 0)
+- **Status**: Active (Milestone 1)
 - **Constraint File**: `constraints/pano_g1.ucf`
 - **FPGA Package**: `XC3S1600E-5FGG320C`
 
@@ -11,8 +11,8 @@
 ```text
 100 MHz osc_clk (U10, LVCMOS33)
  ├──> DCM_SP #0 (CLKIN_DIVIDE_BY_2 = TRUE -> 50 MHz internal)
- │     ├── CLK0 / CLK90 / CLK180 / CLK270 (50 MHz) ──> CPU, AHB-Lite, LPDDR Controller & PHY
- │     └── CLKDV (25 MHz) ───────────────────────────> eth_refclk (J1), idt_iclk (J2), VGA 640x480
+ │     ├── CLK0 / CLK90 / CLK180 / CLK270 (50 MHz) ──> LPDDR Controller & PHY
+ │     └── CLKDV (25 MHz, sync 1:2) ─────────────────> CPU, AHB-Lite, eth_refclk (J1), idt_iclk (J2), VGA 640x480
  ├──> DCM_SP #1 (CLKFX 6/25 -> 24 MHz)
  │     ├── 24 MHz ───────────────────────────────────> uhub_clkin (L2, SMSC USB2513)
  │     └── DCM_SP #2 (/2) or CLKFX (12 MHz) ─────────> usb_clkin (K6, NXP ISP1760)

@@ -1,0 +1,4 @@
+Upstream: https://github.com/Wren6991/Hazard3
+Commit:   8af992930f71a69b0e06c38734c1094f41a05ca0
+License:  Apache-2.0
+Contents: Copied unmodified from upstream hdl/ and LICENSE.

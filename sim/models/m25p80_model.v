@@ -1,0 +1,96 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Behavioral Micron M25P80 1 MB SPI Flash Simulation Model (SPI Mode 0)
+
+`timescale 1ns / 1ps
+
+module m25p80_model #(
+    parameter INIT_HEX = ""
+) (
+    input  wire spi_cs_n,
+    input  wire spi_clk,
+    input  wire spi_mosi,
+    output reg  spi_miso
+);
+
+    localparam integer FLASH_BYTES = 1048576; // 1 MB
+    reg [7:0] mem [0:FLASH_BYTES-1];
+
+    integer idx;
+    initial begin
+        for (idx = 0; idx < FLASH_BYTES; idx = idx + 1)
+            mem[idx] = 8'hFF;
+        if (INIT_HEX != "")
+            $readmemh(INIT_HEX, mem);
+        spi_miso = 1'b1;
+    end
+
+    reg [7:0]  rx_byte  = 8'd0;
+    reg [7:0]  tx_byte  = 8'hFF;
+    reg [2:0]  bit_cnt  = 3'd0;
+    reg [31:0] byte_pos = 32'd0;
+    reg [7:0]  cmd      = 8'd0;
+    reg [23:0] addr     = 24'd0;
+
+    // Sample MOSI on rising edge; async reset when spi_cs_n is high
+    always @(posedge spi_clk or posedge spi_cs_n) begin
+        if (spi_cs_n) begin
+            bit_cnt  <= 3'd0;
+            byte_pos <= 32'd0;
+            cmd      <= 8'd0;
+            rx_byte  <= 8'd0;
+            tx_byte  <= 8'hFF;
+        end else begin
+            rx_byte <= {rx_byte[6:0], spi_mosi};
+            if (bit_cnt == 3'd7) begin
+                bit_cnt <= 3'd0;
+                begin : byte_done
+                    reg [7:0] full_byte;
+                    full_byte = {rx_byte[6:0], spi_mosi};
+                    if (byte_pos == 32'd0) begin
+                        cmd <= full_byte;
+                        if (full_byte == 8'h9F)
+                            tx_byte <= 8'h20;
+                        else
+                            tx_byte <= 8'hFF;
+                    end else begin
+                        case (cmd)
+                            8'h9F: begin
+                                if (byte_pos == 32'd1)      tx_byte <= 8'h20;
+                                else if (byte_pos == 32'd2) tx_byte <= 8'h14;
+                                else                        tx_byte <= 8'h00;
+                            end
+                            8'h03: begin
+                                if (byte_pos == 32'd1) begin
+                                    addr[23:16] <= full_byte;
+                                end else if (byte_pos == 32'd2) begin
+                                    addr[15:8] <= full_byte;
+                                end else if (byte_pos == 32'd3) begin
+                                    addr[7:0] <= full_byte;
+                                    tx_byte   <= mem[{addr[19:8], full_byte}];
+                                    addr      <= {addr[23:8], full_byte} + 24'd1;
+                                end else begin
+                                    tx_byte <= mem[addr[19:0]];
+                                    addr    <= addr + 24'd1;
+                                end
+                            end
+                            default: tx_byte <= 8'hFF;
+                        endcase
+                    end
+                    byte_pos <= byte_pos + 32'd1;
+                end
+            end else begin
+                bit_cnt <= bit_cnt + 3'd1;
+                tx_byte <= {tx_byte[6:0], 1'b1};
+            end
+        end
+    end
+
+    // Drive MISO on falling edge; tri-state/high when spi_cs_n is high
+    always @(negedge spi_clk or posedge spi_cs_n) begin
+        if (spi_cs_n)
+            spi_miso <= 1'b1;
+        else
+            spi_miso <= tx_byte[7];
+    end
+
+endmodule

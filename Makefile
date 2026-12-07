@@ -14,13 +14,51 @@ VVP            ?= vvp
 VERILATOR      ?= verilator
 RV_PREFIX      ?= riscv64-unknown-elf-
 RV_GCC         := $(RV_PREFIX)gcc
+RV_OBJCOPY     := $(RV_PREFIX)objcopy
 RV_OBJDUMP     := $(RV_PREFIX)objdump
 RV_SIZE        := $(RV_PREFIX)size
+RV_ARCH        := -march=rv32imc_zicsr_zifencei -mabi=ilp32
 PYTHON         ?= python3
 
 BUILD_DIR      := build
 
-.PHONY: help check-tools check-licenses smoke-sim smoke-synth smoke-bit smoke-prog rv32-check clean
+HAZARD3_INC    := -Irtl/third_party/hazard3 -Irtl/third_party/hazard3/arith
+HAZARD3_SRCS   := \
+	rtl/third_party/hazard3/hazard3_cpu_2port.v \
+	rtl/third_party/hazard3/hazard3_core.v \
+	rtl/third_party/hazard3/hazard3_frontend.v \
+	rtl/third_party/hazard3/hazard3_decode.v \
+	rtl/third_party/hazard3/hazard3_instr_decompress.v \
+	rtl/third_party/hazard3/hazard3_csr.v \
+	rtl/third_party/hazard3/hazard3_irq_ctrl.v \
+	rtl/third_party/hazard3/hazard3_pmp.v \
+	rtl/third_party/hazard3/hazard3_power_ctrl.v \
+	rtl/third_party/hazard3/hazard3_regfile_1w2r.v \
+	rtl/third_party/hazard3/hazard3_triggers.v \
+	rtl/third_party/hazard3/arith/hazard3_alu.v \
+	rtl/third_party/hazard3/arith/hazard3_branchcmp.v \
+	rtl/third_party/hazard3/arith/hazard3_mul_fast.v \
+	rtl/third_party/hazard3/arith/hazard3_muldiv_seq.v \
+	rtl/third_party/hazard3/arith/hazard3_onehot_encode.v \
+	rtl/third_party/hazard3/arith/hazard3_onehot_priority.v \
+	rtl/third_party/hazard3/arith/hazard3_onehot_priority_dynamic.v \
+	rtl/third_party/hazard3/arith/hazard3_priority_encode.v \
+	rtl/third_party/hazard3/arith/hazard3_shift_barrel.v
+
+SOC_RTL_SRCS   := \
+	$(HAZARD3_SRCS) \
+	rtl/cpu/icache.v \
+	rtl/cpu/dcache.v \
+	rtl/cpu/ahb_interconnect.v \
+	rtl/mem/boot_sram.v \
+	rtl/mem/spi_master.v \
+	rtl/periph/timer_irq.v \
+	rtl/periph/uart_dbg.v \
+	rtl/periph/gpio_ctrl.v \
+	rtl/top/panotune_soc.v
+
+.PHONY: help check-tools check-licenses smoke-sim smoke-synth smoke-bit smoke-prog \
+        rv32-check fw-boot test-m1-unit test-m1-boot soc-synth soc-bit soc-prog clean
 
 help:
 	@echo "PanoTune Build Targets:"
@@ -31,6 +69,12 @@ help:
 	@echo "  make smoke-bit      - Place, route, time & generate smoke_top.bit (ISE 14.7 CLI)"
 	@echo "  make smoke-prog     - Load smoke_top.bit into XC3S1600E SRAM via DirtyJTAG"
 	@echo "  make rv32-check     - Verify RV32IMC + picolibc compilation & ELF32 output"
+	@echo "  make fw-boot        - Build 8 KB bootloader + LZ4-packed M1 test_app"
+	@echo "  make test-m1-unit   - Run Milestone 1 Icarus Verilog unit tests (caches + periphs)"
+	@echo "  make test-m1-boot   - Run Verilator full-SoC LZ4 SPI boot + CRC fault tests"
+	@echo "  make soc-synth      - Synthesize Milestone 1 panotune_top with Yosys"
+	@echo "  make soc-bit        - Build & time panotune_top.bit (ISE 14.7 CLI)"
+	@echo "  make soc-prog       - Load panotune_top.bit into XC3S1600E SRAM via DirtyJTAG"
 	@echo "  make clean          - Remove build/ and obj_dir/ artifacts"
 
 check-tools:
@@ -50,6 +94,9 @@ check-licenses:
 $(BUILD_DIR):
 	@mkdir -p $(BUILD_DIR)
 
+# ------------------------------------------------------------------------------
+# Milestone 0 Targets
+# ------------------------------------------------------------------------------
 smoke-sim: $(BUILD_DIR)
 	$(IVERILOG) -g2012 -DSIMULATION -Wall -o $(BUILD_DIR)/tb_smoke.vvp \
 		rtl/top/smoke_top.v sim/tb/tb_smoke.v
@@ -87,6 +134,85 @@ rv32-check: $(BUILD_DIR)
 	$(RV_OBJDUMP) -f $(BUILD_DIR)/rv32_smoke_nostdlib.elf | grep -E "elf32-(littleriscv|riscv)"
 	$(RV_OBJDUMP) -f $(BUILD_DIR)/rv32_smoke_picolibc.elf | grep -E "elf32-(littleriscv|riscv)"
 	$(RV_SIZE) $(BUILD_DIR)/rv32_smoke_nostdlib.elf $(BUILD_DIR)/rv32_smoke_picolibc.elf
+
+# ------------------------------------------------------------------------------
+# Milestone 1 Targets
+# ------------------------------------------------------------------------------
+fw-boot: $(BUILD_DIR)
+	$(RV_GCC) $(RV_ARCH) -Os -Wall -Werror -ffreestanding -nostdlib \
+		-Ifw/boot -Wl,-T,fw/boot/boot.ld \
+		fw/boot/start.S fw/boot/boot_main.c fw/boot/lz4_dec.c \
+		-o $(BUILD_DIR)/boot.elf
+	$(RV_OBJCOPY) -O binary $(BUILD_DIR)/boot.elf $(BUILD_DIR)/boot.bin
+	$(RV_SIZE) $(BUILD_DIR)/boot.elf
+	$(PYTHON) tools/bin2hex32.py $(BUILD_DIR)/boot.bin -o $(BUILD_DIR)/boot.hex --words 2048
+
+	$(RV_GCC) $(RV_ARCH) -Os -Wall -Werror -ffreestanding -nostdlib \
+		-Ifw/boot -Wl,-T,fw/boot/test_app.ld \
+		fw/boot/test_app_start.S fw/boot/test_app.c \
+		-o $(BUILD_DIR)/test_app.elf
+	$(RV_OBJCOPY) -O binary $(BUILD_DIR)/test_app.elf $(BUILD_DIR)/test_app.bin
+	$(RV_SIZE) $(BUILD_DIR)/test_app.elf
+	$(PYTHON) tools/pack_fw.py $(BUILD_DIR)/test_app.bin -o $(BUILD_DIR)/test_app.ptfw \
+		--flash-hex $(BUILD_DIR)/flash_sim.hex
+	$(PYTHON) tools/pack_fw.py $(BUILD_DIR)/test_app.bin -o $(BUILD_DIR)/test_app_bad.ptfw \
+		--corrupt-crc --flash-hex $(BUILD_DIR)/flash_sim_bad.hex
+
+test-m1-unit: $(BUILD_DIR)
+	$(IVERILOG) -g2012 -Wall -o $(BUILD_DIR)/tb_caches.vvp \
+		rtl/cpu/icache.v rtl/cpu/dcache.v rtl/cpu/ahb_interconnect.v \
+		sim/models/sim_ram.v sim/tb/tb_caches.v
+	$(VVP) $(BUILD_DIR)/tb_caches.vvp
+	$(IVERILOG) -g2012 -Wall -o $(BUILD_DIR)/tb_periph.vvp \
+		rtl/periph/timer_irq.v rtl/periph/uart_dbg.v rtl/periph/gpio_ctrl.v \
+		rtl/mem/spi_master.v sim/models/m25p80_model.v sim/tb/tb_periph.v
+	$(VVP) $(BUILD_DIR)/tb_periph.vvp
+
+test-m1-boot: fw-boot
+	$(VERILATOR) --cc --exe --build -j 4 -Wall -Wno-fatal \
+		-DSIMULATION $(HAZARD3_INC) \
+		--top-module soc_sim_top \
+		-GFLASH_INIT_HEX=\"build/flash_sim.hex\" \
+		sim/verilator/soc_sim_top.v $(SOC_RTL_SRCS) \
+		sim/models/sim_ram.v sim/models/m25p80_model.v \
+		sim/verilator/tb_soc_boot.cpp \
+		--Mdir $(BUILD_DIR)/obj_m1_ok -o tb_soc_boot_ok
+	$(BUILD_DIR)/obj_m1_ok/tb_soc_boot_ok
+	$(VERILATOR) --cc --exe --build -j 4 -Wall -Wno-fatal \
+		-DSIMULATION $(HAZARD3_INC) \
+		--top-module soc_sim_top \
+		-GFLASH_INIT_HEX=\"build/flash_sim_bad.hex\" \
+		sim/verilator/soc_sim_top.v $(SOC_RTL_SRCS) \
+		sim/models/sim_ram.v sim/models/m25p80_model.v \
+		sim/verilator/tb_soc_boot.cpp \
+		--Mdir $(BUILD_DIR)/obj_m1_bad -o tb_soc_boot_bad
+	$(BUILD_DIR)/obj_m1_bad/tb_soc_boot_bad --expect-crc-err
+
+soc-synth: fw-boot
+	$(YOSYS) -q -l $(BUILD_DIR)/soc_synth.log -p "\
+		verilog_defines -DHAZARD3_NO_ASSERTIONS -DHAZARD3_REGFILE_RAM_STYLE_DISTRIBUTED; \
+		read_verilog $(HAZARD3_INC) $(SOC_RTL_SRCS) rtl/top/clock_reset_gen.v rtl/top/panotune_top.v; \
+		synth_xilinx -family xc3se -ise -flatten -nowidelut -top panotune_top; \
+		delete t:\$$scopeinfo; \
+		stat; \
+		setundef -zero t:RAMB16*; \
+		write_edif $(BUILD_DIR)/panotune_top.edif"
+	$(PYTHON) tools/fix_xilinx_edif.py $(BUILD_DIR)/panotune_top.edif
+	@grep -E "Number of cells:|DCM_SP|RAMB16|MULT18X18" $(BUILD_DIR)/soc_synth.log || true
+
+soc-bit: soc-synth
+	set -e; source "$(ISE_SETTINGS)" >/dev/null 2>&1; \
+	cd $(BUILD_DIR) && \
+	ngdbuild -p $(PART) -uc ../constraints/m1_soc_g1.ucf panotune_top.edif panotune_top.ngd && \
+	map -p $(PART) -pr b -w -o panotune_top_map.ncd panotune_top.ngd panotune_top.pcf && \
+	par -ol high -w panotune_top_map.ncd panotune_top.ncd panotune_top.pcf && \
+	trce -v 3 -s 5 -n 3 -fastpaths panotune_top.ncd panotune_top.pcf -o panotune_top.twr && \
+	bitgen -w panotune_top.ncd panotune_top.bit panotune_top.pcf
+	@ls -lh $(BUILD_DIR)/panotune_top.bit
+	@grep -E "Timing errors:|0 errors" $(BUILD_DIR)/panotune_top.twr | head -n 5 || true
+
+soc-prog:
+	$(OPENFPGALOADER) -c $(CABLE) $(BUILD_DIR)/panotune_top.bit
 
 clean:
 	rm -rf $(BUILD_DIR) obj_dir

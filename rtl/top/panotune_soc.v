@@ -1,0 +1,422 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// PanoTune SoC Top-Level Integration (Hazard3 RV32IMC + Caches + Peripherals + Memory Bus)
+
+`timescale 1ns / 1ps
+
+module panotune_soc #(
+    parameter        BOOT_INIT_HEX = "build/boot.hex",
+    parameter [7:0]  CLK_MHZ       = 8'd25
+) (
+    input  wire        clk,
+    input  wire        rst_n,
+    input  wire        dcm_locked,
+    input  wire        mem_init_done,
+
+    // PanoTune External Memory Bus (LPDDR in M2+, sim_ram in M1)
+    output wire        mem_req,
+    output wire        mem_we,
+    output wire        mem_burst,
+    output wire [24:2] mem_addr,
+    output wire [31:0] mem_wdata,
+    output wire [3:0]  mem_wstrb,
+    input  wire [31:0] mem_rdata,
+    input  wire        mem_rvalid,
+    input  wire        mem_ready,
+
+    // SPI Flash
+    output wire        spi_cs_n,
+    output wire        spi_clk,
+    output wire        spi_mosi,
+    input  wire        spi_miso,
+
+    // GPIO / LEDs / Button / Resets
+    input  wire        button,
+    output wire        led_red,
+    output wire        led_green,
+    output wire        led_blue,
+    output wire        usb_rst_n,
+    output wire        uhub_rst_n,
+    output wire        eth_rst_n,
+
+    // Debug UART
+    output wire        uart_txd,
+    input  wire        uart_rxd,
+
+    // Soft reset output pulse
+    output wire        soft_reset_req
+);
+
+    // Hazard3 AHB-Lite Master Signals
+    wire [31:0] i_haddr, d_haddr, d_hwdata, i_hrdata, d_hrdata;
+    wire [1:0]  i_htrans, d_htrans;
+    wire [2:0]  i_hsize, d_hsize, i_hburst, d_hburst;
+    wire [3:0]  i_hprot, d_hprot;
+    wire [7:0]  i_hmaster, d_hmaster;
+    wire        i_hwrite, d_hwrite, i_hmastlock, d_hmastlock, d_hexcl;
+    wire        i_hready, i_hresp, d_hready, d_hresp;
+    wire [31:0] i_hwdata_unused;
+    wire        fence_i_vld, fence_d_vld;
+
+    // Slave selects & responses
+    wire        ia_boot_hsel, ia_boot_hreadyout, ia_boot_hresp;
+    wire [31:0] ia_boot_hrdata;
+    wire        db_boot_hsel, db_boot_hreadyout, db_boot_hresp;
+    wire [31:0] db_boot_hrdata;
+
+    wire        ic_hsel, ic_hreadyout, ic_hresp;
+    wire [31:0] ic_hrdata;
+    wire        dc_hsel, dc_hreadyout, dc_hresp;
+    wire [31:0] dc_hrdata;
+
+    wire        tim_hsel, tim_hreadyout, tim_hresp;
+    wire [31:0] tim_hrdata;
+    wire        gpio_hsel, gpio_hreadyout, gpio_hresp;
+    wire [31:0] gpio_hrdata;
+    wire        spi_hsel, spi_hreadyout, spi_hresp;
+    wire [31:0] spi_hrdata;
+
+    // Cache <-> Arbiter Memory Bus
+    wire        ic_mem_req, ic_mem_we, ic_mem_burst, ic_mem_rvalid, ic_mem_ready;
+    wire [24:2] ic_mem_addr;
+    wire [31:0] ic_mem_wdata, ic_mem_rdata;
+    wire [3:0]  ic_mem_wstrb;
+
+    wire        dc_mem_req, dc_mem_we, dc_mem_burst, dc_mem_rvalid, dc_mem_ready;
+    wire [24:2] dc_mem_addr;
+    wire [31:0] dc_mem_wdata, dc_mem_rdata;
+    wire [3:0]  dc_mem_wstrb;
+
+    // Control & Interrupts
+    wire        flush_i_reg, flush_d_reg;
+    wire        gpio_btn_irq;
+    wire [15:0] irq_to_cpu;
+    wire        timer_irq_to_cpu;
+
+    // Register fence.i / fence requests so cache flush does not form a
+    // combinational loop from Hazard3 decode through icache.hreadyout.
+    reg fence_i_q = 1'b0;
+    reg fence_d_q = 1'b0;
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            fence_i_q <= 1'b0;
+            fence_d_q <= 1'b0;
+        end else begin
+            fence_i_q <= fence_i_vld && !fence_i_q;
+            fence_d_q <= fence_d_vld && !fence_d_q;
+        end
+    end
+
+    hazard3_cpu_2port #(
+        .RESET_VECTOR      (32'h0000_0000),
+        .MTVEC_INIT        (32'h0000_0000),
+        .EXTENSION_A       (0),
+        .EXTENSION_C       (1),
+        .EXTENSION_M       (1),
+        .EXTENSION_ZIFENCEI(1),
+        .CSR_M_MANDATORY   (1),
+        .CSR_M_TRAP        (1),
+        .CSR_COUNTER       (1),
+        .DEBUG_SUPPORT     (0),
+        .NUM_IRQS          (16),
+        .REDUCED_BYPASS    (0),
+        .MUL_FAST          (1),
+        .MUL_FASTER        (0),
+        .MULH_FAST         (1),
+        .FAST_BRANCHCMP    (1),
+        .BRANCH_PREDICTOR  (0),
+        .RESET_REGFILE     (0)
+    ) u_cpu (
+        .clk                        (clk),
+        .clk_always_on              (clk),
+        .rst_n                      (rst_n),
+
+        .pwrup_req                  (),
+        .pwrup_ack                  (1'b1),
+        .clk_en                     (),
+        .unblock_out                (),
+        .unblock_in                 (1'b1),
+
+        .i_haddr                    (i_haddr),
+        .i_hwrite                   (i_hwrite),
+        .i_htrans                   (i_htrans),
+        .i_hsize                    (i_hsize),
+        .i_hburst                   (i_hburst),
+        .i_hprot                    (i_hprot),
+        .i_hmastlock                (i_hmastlock),
+        .i_hmaster                  (i_hmaster),
+        .i_hready                   (i_hready),
+        .i_hresp                    (i_hresp),
+        .i_hwdata                   (i_hwdata_unused),
+        .i_hrdata                   (i_hrdata),
+
+        .d_haddr                    (d_haddr),
+        .d_hwrite                   (d_hwrite),
+        .d_htrans                   (d_htrans),
+        .d_hsize                    (d_hsize),
+        .d_hburst                   (d_hburst),
+        .d_hprot                    (d_hprot),
+        .d_hmastlock                (d_hmastlock),
+        .d_hmaster                  (d_hmaster),
+        .d_hexcl                    (d_hexcl),
+        .d_hready                   (d_hready),
+        .d_hresp                    (d_hresp),
+        .d_hexokay                  (1'b1),
+        .d_hwdata                   (d_hwdata),
+        .d_hrdata                   (d_hrdata),
+
+        .fence_i_vld                (fence_i_vld),
+        .fence_d_vld                (fence_d_vld),
+        .fence_rdy                  (fence_i_q || fence_d_q),
+
+        .dbg_req_halt               (1'b0),
+        .dbg_req_halt_on_reset      (1'b0),
+        .dbg_req_resume             (1'b0),
+        .dbg_halted                 (),
+        .dbg_running                (),
+        .dbg_data0_rdata            (32'd0),
+        .dbg_data0_wdata            (),
+        .dbg_data0_wen              (),
+        .dbg_instr_data             (32'd0),
+        .dbg_instr_data_vld         (1'b0),
+        .dbg_instr_data_rdy         (),
+        .dbg_instr_caught_exception (),
+        .dbg_instr_caught_ebreak    (),
+        .dbg_sbus_addr              (32'd0),
+        .dbg_sbus_write             (1'b0),
+        .dbg_sbus_size              (2'd0),
+        .dbg_sbus_vld               (1'b0),
+        .dbg_sbus_rdy               (),
+        .dbg_sbus_err               (),
+        .dbg_sbus_wdata             (32'd0),
+        .dbg_sbus_rdata             (),
+
+        .mhartid_val                (32'd0),
+        .eco_version                (4'd0),
+
+        .irq                        (irq_to_cpu),
+        .soft_irq                   (1'b0),
+        .timer_irq                  (timer_irq_to_cpu)
+    );
+
+    ahb_interconnect u_ahb (
+        .clk               (clk),
+        .rst_n             (rst_n),
+        .i_haddr           (i_haddr),
+        .i_htrans          (i_htrans),
+        .i_hready          (i_hready),
+        .i_hresp           (i_hresp),
+        .i_hrdata          (i_hrdata),
+        .d_haddr           (d_haddr),
+        .d_hwrite          (d_hwrite),
+        .d_htrans          (d_htrans),
+        .d_hsize           (d_hsize),
+        .d_hwdata          (d_hwdata),
+        .d_hready          (d_hready),
+        .d_hresp           (d_hresp),
+        .d_hrdata          (d_hrdata),
+
+        .ia_boot_hsel      (ia_boot_hsel),
+        .ia_boot_hrdata    (ia_boot_hrdata),
+        .ia_boot_hreadyout (ia_boot_hreadyout),
+        .ia_boot_hresp     (ia_boot_hresp),
+
+        .db_boot_hsel      (db_boot_hsel),
+        .db_boot_hrdata    (db_boot_hrdata),
+        .db_boot_hreadyout (db_boot_hreadyout),
+        .db_boot_hresp     (db_boot_hresp),
+
+        .ic_hsel           (ic_hsel),
+        .ic_hrdata         (ic_hrdata),
+        .ic_hreadyout      (ic_hreadyout),
+        .ic_hresp          (ic_hresp),
+
+        .dc_hsel           (dc_hsel),
+        .dc_hrdata         (dc_hrdata),
+        .dc_hreadyout      (dc_hreadyout),
+        .dc_hresp          (dc_hresp),
+
+        .tim_hsel          (tim_hsel),
+        .tim_hrdata        (tim_hrdata),
+        .tim_hreadyout     (tim_hreadyout),
+        .tim_hresp         (tim_hresp),
+
+        .gpio_hsel         (gpio_hsel),
+        .gpio_hrdata       (gpio_hrdata),
+        .gpio_hreadyout    (gpio_hreadyout),
+        .gpio_hresp        (gpio_hresp),
+
+        .spi_hsel          (spi_hsel),
+        .spi_hrdata        (spi_hrdata),
+        .spi_hreadyout     (spi_hreadyout),
+        .spi_hresp         (spi_hresp),
+
+        .ic_mem_req        (ic_mem_req),
+        .ic_mem_we         (ic_mem_we),
+        .ic_mem_burst      (ic_mem_burst),
+        .ic_mem_addr       (ic_mem_addr),
+        .ic_mem_wdata      (ic_mem_wdata),
+        .ic_mem_wstrb      (ic_mem_wstrb),
+        .ic_mem_rdata      (ic_mem_rdata),
+        .ic_mem_rvalid     (ic_mem_rvalid),
+        .ic_mem_ready      (ic_mem_ready),
+
+        .dc_mem_req        (dc_mem_req),
+        .dc_mem_we         (dc_mem_we),
+        .dc_mem_burst      (dc_mem_burst),
+        .dc_mem_addr       (dc_mem_addr),
+        .dc_mem_wdata      (dc_mem_wdata),
+        .dc_mem_wstrb      (dc_mem_wstrb),
+        .dc_mem_rdata      (dc_mem_rdata),
+        .dc_mem_rvalid     (dc_mem_rvalid),
+        .dc_mem_ready      (dc_mem_ready),
+
+        .mem_req           (mem_req),
+        .mem_we            (mem_we),
+        .mem_burst         (mem_burst),
+        .mem_addr          (mem_addr),
+        .mem_wdata         (mem_wdata),
+        .mem_wstrb         (mem_wstrb),
+        .mem_rdata         (mem_rdata),
+        .mem_rvalid        (mem_rvalid),
+        .mem_ready         (mem_ready)
+    );
+
+    boot_sram #(
+        .INIT_HEX (BOOT_INIT_HEX)
+    ) u_boot_sram (
+        .clk          (clk),
+        .rst_n        (rst_n),
+        .ia_hsel      (ia_boot_hsel),
+        .ia_htrans    (i_htrans),
+        .ia_haddr     (i_haddr),
+        .ia_hready_in (i_hready),
+        .ia_hrdata    (ia_boot_hrdata),
+        .ia_hreadyout (ia_boot_hreadyout),
+        .ia_hresp     (ia_boot_hresp),
+
+        .db_hsel      (db_boot_hsel),
+        .db_htrans    (d_htrans),
+        .db_hwrite    (d_hwrite),
+        .db_hsize     (d_hsize),
+        .db_haddr     (d_haddr),
+        .db_hwdata    (d_hwdata),
+        .db_hready_in (d_hready),
+        .db_hrdata    (db_boot_hrdata),
+        .db_hreadyout (db_boot_hreadyout),
+        .db_hresp     (db_boot_hresp)
+    );
+
+    icache u_icache (
+        .clk        (clk),
+        .rst_n      (rst_n),
+        .hsel       (ic_hsel),
+        .htrans     (i_htrans),
+        .haddr      (i_haddr),
+        .hready_in  (i_hready),
+        .hrdata     (ic_hrdata),
+        .hreadyout  (ic_hreadyout),
+        .hresp      (ic_hresp),
+        .flush      (flush_i_reg || fence_i_q),
+        .mem_req    (ic_mem_req),
+        .mem_we     (ic_mem_we),
+        .mem_burst  (ic_mem_burst),
+        .mem_addr   (ic_mem_addr),
+        .mem_wdata  (ic_mem_wdata),
+        .mem_wstrb  (ic_mem_wstrb),
+        .mem_rdata  (ic_mem_rdata),
+        .mem_rvalid (ic_mem_rvalid),
+        .mem_ready  (ic_mem_ready)
+    );
+
+    dcache u_dcache (
+        .clk        (clk),
+        .rst_n      (rst_n),
+        .hsel       (dc_hsel),
+        .htrans     (d_htrans),
+        .hwrite     (d_hwrite),
+        .hsize      (d_hsize),
+        .haddr      (d_haddr),
+        .hwdata     (d_hwdata),
+        .hready_in  (d_hready),
+        .hrdata     (dc_hrdata),
+        .hreadyout  (dc_hreadyout),
+        .hresp      (dc_hresp),
+        .flush      (flush_d_reg || fence_d_q),
+        .mem_req    (dc_mem_req),
+        .mem_we     (dc_mem_we),
+        .mem_burst  (dc_mem_burst),
+        .mem_addr   (dc_mem_addr),
+        .mem_wdata  (dc_mem_wdata),
+        .mem_wstrb  (dc_mem_wstrb),
+        .mem_rdata  (dc_mem_rdata),
+        .mem_rvalid (dc_mem_rvalid),
+        .mem_ready  (dc_mem_ready)
+    );
+
+    timer_irq #(
+        .CLK_MHZ (CLK_MHZ)
+    ) u_timer_irq (
+        .clk            (clk),
+        .rst_n          (rst_n),
+        .hsel           (tim_hsel),
+        .htrans         (d_htrans),
+        .hwrite         (d_hwrite),
+        .haddr          (d_haddr),
+        .hwdata         (d_hwdata),
+        .hready_in      (d_hready),
+        .hrdata         (tim_hrdata),
+        .hreadyout      (tim_hreadyout),
+        .hresp          (tim_hresp),
+        .dcm_locked     (dcm_locked),
+        .mem_init_done  (mem_init_done),
+        .flush_i        (flush_i_reg),
+        .flush_d        (flush_d_reg),
+        .soft_reset_req (soft_reset_req),
+        .irq_in         ({15'd0, gpio_btn_irq}),
+        .irq_out        (irq_to_cpu),
+        .timer_irq_out  (timer_irq_to_cpu)
+    );
+
+    gpio_ctrl u_gpio_ctrl (
+        .clk          (clk),
+        .rst_n        (rst_n),
+        .hsel         (gpio_hsel),
+        .htrans       (d_htrans),
+        .hwrite       (d_hwrite),
+        .haddr        (d_haddr),
+        .hwdata       (d_hwdata),
+        .hready_in    (d_hready),
+        .hrdata       (gpio_hrdata),
+        .hreadyout    (gpio_hreadyout),
+        .hresp        (gpio_hresp),
+        .button       (button),
+        .led_red      (led_red),
+        .led_green    (led_green),
+        .led_blue     (led_blue),
+        .usb_rst_n    (usb_rst_n),
+        .uhub_rst_n   (uhub_rst_n),
+        .eth_rst_n    (eth_rst_n),
+        .gpio_btn_irq (gpio_btn_irq),
+        .uart_txd     (uart_txd),
+        .uart_rxd     (uart_rxd)
+    );
+
+    spi_master u_spi_master (
+        .clk       (clk),
+        .rst_n     (rst_n),
+        .hsel      (spi_hsel),
+        .htrans    (d_htrans),
+        .hwrite    (d_hwrite),
+        .haddr     (d_haddr),
+        .hwdata    (d_hwdata),
+        .hready_in (d_hready),
+        .hrdata    (spi_hrdata),
+        .hreadyout (spi_hreadyout),
+        .hresp     (spi_hresp),
+        .spi_cs_n  (spi_cs_n),
+        .spi_clk   (spi_clk),
+        .spi_mosi  (spi_mosi),
+        .spi_miso  (spi_miso)
+    );
+
+endmodule

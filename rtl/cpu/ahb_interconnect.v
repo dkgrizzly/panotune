@@ -1,0 +1,340 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// PanoTune AHB-Lite Interconnect & Memory Bus Arbiter
+
+`timescale 1ns / 1ps
+
+module ahb_interconnect (
+    input  wire        clk,
+    input  wire        rst_n,
+
+    // Hazard3 Instruction Port (Master)
+    input  wire [31:0] i_haddr,
+    input  wire [1:0]  i_htrans,
+    output wire        i_hready,
+    output wire        i_hresp,
+    output reg  [31:0] i_hrdata,
+
+    // Hazard3 Data Port (Master)
+    input  wire [31:0] d_haddr,
+    input  wire        d_hwrite,
+    input  wire [1:0]  d_htrans,
+    input  wire [2:0]  d_hsize,
+    input  wire [31:0] d_hwdata,
+    output wire        d_hready,
+    output wire        d_hresp,
+    output reg  [31:0] d_hrdata,
+
+    // Boot SRAM Port A (Instruction)
+    output wire        ia_boot_hsel,
+    input  wire [31:0] ia_boot_hrdata,
+    input  wire        ia_boot_hreadyout,
+    input  wire        ia_boot_hresp,
+
+    // Boot SRAM Port B (Data)
+    output wire        db_boot_hsel,
+    input  wire [31:0] db_boot_hrdata,
+    input  wire        db_boot_hreadyout,
+    input  wire        db_boot_hresp,
+
+    // I-Cache Slave
+    output wire        ic_hsel,
+    input  wire [31:0] ic_hrdata,
+    input  wire        ic_hreadyout,
+    input  wire        ic_hresp,
+
+    // D-Cache Slave
+    output wire        dc_hsel,
+    input  wire [31:0] dc_hrdata,
+    input  wire        dc_hreadyout,
+    input  wire        dc_hresp,
+
+    // Timer / IRQ Slave (0x1000_0000)
+    output wire        tim_hsel,
+    input  wire [31:0] tim_hrdata,
+    input  wire        tim_hreadyout,
+    input  wire        tim_hresp,
+
+    // GPIO / UART Slave (0x1000_1000)
+    output wire        gpio_hsel,
+    input  wire [31:0] gpio_hrdata,
+    input  wire        gpio_hreadyout,
+    input  wire        gpio_hresp,
+
+    // SPI Flash Master Slave (0x1000_2000)
+    output wire        spi_hsel,
+    input  wire [31:0] spi_hrdata,
+    input  wire        spi_hreadyout,
+    input  wire        spi_hresp,
+
+    // Cache -> Memory Bus Arbitration
+    input  wire        ic_mem_req,
+    input  wire        ic_mem_we,
+    input  wire        ic_mem_burst,
+    input  wire [24:2] ic_mem_addr,
+    input  wire [31:0] ic_mem_wdata,
+    input  wire [3:0]  ic_mem_wstrb,
+    output wire [31:0] ic_mem_rdata,
+    output wire        ic_mem_rvalid,
+    output wire        ic_mem_ready,
+
+    input  wire        dc_mem_req,
+    input  wire        dc_mem_we,
+    input  wire        dc_mem_burst,
+    input  wire [24:2] dc_mem_addr,
+    input  wire [31:0] dc_mem_wdata,
+    input  wire [3:0]  dc_mem_wstrb,
+    output wire [31:0] dc_mem_rdata,
+    output wire        dc_mem_rvalid,
+    output wire        dc_mem_ready,
+
+    // Arbitrated Memory Bus (to LPDDR / sim_ram)
+    output wire        mem_req,
+    output wire        mem_we,
+    output wire        mem_burst,
+    output wire [24:2] mem_addr,
+    output wire [31:0] mem_wdata,
+    output wire [3:0]  mem_wstrb,
+    input  wire [31:0] mem_rdata,
+    input  wire        mem_rvalid,
+    input  wire        mem_ready
+);
+
+    // -------------------------------------------------------------------------
+    // Instruction Bus Decode (0x0000_0000 = Boot SRAM, 0x4000_0000 = I-Cache)
+    // -------------------------------------------------------------------------
+    localparam [1:0]
+        ISEL_NONE = 2'd0,
+        ISEL_BOOT = 2'd1,
+        ISEL_IC   = 2'd2,
+        ISEL_ERR  = 2'd3;
+
+    wire i_addr_boot = (i_haddr[31:13] == 19'd0); // 8 KB @ 0x0000_0000
+    wire i_addr_ic   = (i_haddr[31:25] == 7'b0100_000); // 32 MB @ 0x4000_0000
+
+    assign ia_boot_hsel = i_htrans[1] && i_addr_boot;
+    assign ic_hsel      = i_htrans[1] && i_addr_ic;
+
+    reg [1:0] i_dph_sel = ISEL_NONE;
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            i_dph_sel <= ISEL_NONE;
+        end else if (i_hready) begin
+            if (!i_htrans[1])
+                i_dph_sel <= ISEL_NONE;
+            else if (i_addr_boot)
+                i_dph_sel <= ISEL_BOOT;
+            else if (i_addr_ic)
+                i_dph_sel <= ISEL_IC;
+            else
+                i_dph_sel <= ISEL_ERR;
+        end
+    end
+
+    reg i_hready_mux;
+    reg i_hresp_mux;
+    always @(*) begin
+        case (i_dph_sel)
+            ISEL_BOOT: begin
+                i_hrdata     = ia_boot_hrdata;
+                i_hready_mux = ia_boot_hreadyout;
+                i_hresp_mux  = ia_boot_hresp;
+            end
+            ISEL_IC: begin
+                i_hrdata     = ic_hrdata;
+                i_hready_mux = ic_hreadyout;
+                i_hresp_mux  = ic_hresp;
+            end
+            ISEL_ERR: begin
+                i_hrdata     = 32'd0;
+                i_hready_mux = 1'b1;
+                i_hresp_mux  = 1'b1;
+            end
+            default: begin
+                i_hrdata     = 32'd0;
+                i_hready_mux = 1'b1;
+                i_hresp_mux  = 1'b0;
+            end
+        endcase
+    end
+    assign i_hready = i_hready_mux;
+    assign i_hresp  = i_hresp_mux;
+
+    // -------------------------------------------------------------------------
+    // Data Bus Decode
+    // -------------------------------------------------------------------------
+    localparam [2:0]
+        DSEL_NONE = 3'd0,
+        DSEL_BOOT = 3'd1,
+        DSEL_TIM  = 3'd2,
+        DSEL_GPIO = 3'd3,
+        DSEL_SPI  = 3'd4,
+        DSEL_DC   = 3'd5,
+        DSEL_ERR  = 3'd6;
+
+    wire d_addr_boot = (d_haddr[31:13] == 19'd0);               // 0x0000_0000 (8 KB)
+    wire d_addr_tim  = (d_haddr[31:12] == 20'h1000_0);          // 0x1000_0000 (4 KB)
+    wire d_addr_gpio = (d_haddr[31:12] == 20'h1000_1);          // 0x1000_1000 (4 KB)
+    wire d_addr_spi  = (d_haddr[31:12] == 20'h1000_2);          // 0x1000_2000 (4 KB)
+    // 0x4000_0000 (cached) and 0x6000_0000 (uncached)
+    wire d_addr_dc   = (d_haddr[31:30] == 2'b01) && (d_haddr[28:25] == 4'd0);
+
+    assign db_boot_hsel = d_htrans[1] && d_addr_boot;
+    assign tim_hsel     = d_htrans[1] && d_addr_tim;
+    assign gpio_hsel    = d_htrans[1] && d_addr_gpio;
+    assign spi_hsel     = d_htrans[1] && d_addr_spi;
+    assign dc_hsel      = d_htrans[1] && d_addr_dc;
+
+    reg [2:0] d_dph_sel = DSEL_NONE;
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            d_dph_sel <= DSEL_NONE;
+        end else if (d_hready) begin
+            if (!d_htrans[1])
+                d_dph_sel <= DSEL_NONE;
+            else if (d_addr_boot)
+                d_dph_sel <= DSEL_BOOT;
+            else if (d_addr_tim)
+                d_dph_sel <= DSEL_TIM;
+            else if (d_addr_gpio)
+                d_dph_sel <= DSEL_GPIO;
+            else if (d_addr_spi)
+                d_dph_sel <= DSEL_SPI;
+            else if (d_addr_dc)
+                d_dph_sel <= DSEL_DC;
+            else
+                d_dph_sel <= DSEL_ERR;
+        end
+    end
+
+    reg d_hready_mux;
+    reg d_hresp_mux;
+    always @(*) begin
+        case (d_dph_sel)
+            DSEL_BOOT: begin
+                d_hrdata     = db_boot_hrdata;
+                d_hready_mux = db_boot_hreadyout;
+                d_hresp_mux  = db_boot_hresp;
+            end
+            DSEL_TIM: begin
+                d_hrdata     = tim_hrdata;
+                d_hready_mux = tim_hreadyout;
+                d_hresp_mux  = tim_hresp;
+            end
+            DSEL_GPIO: begin
+                d_hrdata     = gpio_hrdata;
+                d_hready_mux = gpio_hreadyout;
+                d_hresp_mux  = gpio_hresp;
+            end
+            DSEL_SPI: begin
+                d_hrdata     = spi_hrdata;
+                d_hready_mux = spi_hreadyout;
+                d_hresp_mux  = spi_hresp;
+            end
+            DSEL_DC: begin
+                d_hrdata     = dc_hrdata;
+                d_hready_mux = dc_hreadyout;
+                d_hresp_mux  = dc_hresp;
+            end
+            DSEL_ERR: begin
+                d_hrdata     = 32'd0;
+                d_hready_mux = 1'b1;
+                d_hresp_mux  = 1'b1;
+            end
+            default: begin
+                d_hrdata     = 32'd0;
+                d_hready_mux = 1'b1;
+                d_hresp_mux  = 1'b0;
+            end
+        endcase
+    end
+    assign d_hready = d_hready_mux;
+    assign d_hresp  = d_hresp_mux;
+
+    // -------------------------------------------------------------------------
+    // Memory Bus Arbiter (D-Cache priority over I-Cache; locks for full txn)
+    // -------------------------------------------------------------------------
+    localparam [1:0]
+        ARB_IDLE = 2'd0,
+        ARB_DC   = 2'd1,
+        ARB_IC   = 2'd2;
+
+    reg [1:0] arb_state = ARB_IDLE;
+    reg       arb_wait_ack = 1'b0;
+    reg [1:0] arb_beats_rem = 2'd0;
+    reg       arb_is_write = 1'b0;
+
+    wire dc_grant = (arb_state == ARB_DC) || (arb_state == ARB_IDLE && dc_mem_req);
+    wire ic_grant = (arb_state == ARB_IC) || (arb_state == ARB_IDLE && !dc_mem_req && ic_mem_req);
+
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            arb_state     <= ARB_IDLE;
+            arb_wait_ack  <= 1'b0;
+            arb_beats_rem <= 2'd0;
+            arb_is_write  <= 1'b0;
+        end else begin
+            case (arb_state)
+                ARB_IDLE: begin
+                    if (dc_mem_req) begin
+                        if (dc_mem_we && mem_ready) begin
+                            arb_state <= ARB_IDLE;
+                        end else if (dc_mem_we) begin
+                            arb_state     <= ARB_DC;
+                            arb_is_write  <= 1'b1;
+                            arb_wait_ack  <= 1'b1;
+                            arb_beats_rem <= 2'd0;
+                        end else begin
+                            arb_state     <= ARB_DC;
+                            arb_is_write  <= 1'b0;
+                            arb_wait_ack  <= !mem_ready;
+                            arb_beats_rem <= dc_mem_burst ? 2'd3 : 2'd0;
+                            if (mem_rvalid && !dc_mem_burst)
+                                arb_state <= ARB_IDLE;
+                            else if (mem_rvalid && dc_mem_burst)
+                                arb_beats_rem <= 2'd2;
+                        end
+                    end else if (ic_mem_req) begin
+                        arb_state     <= ARB_IC;
+                        arb_is_write  <= 1'b0;
+                        arb_wait_ack  <= !mem_ready;
+                        arb_beats_rem <= ic_mem_burst ? 2'd3 : 2'd0;
+                        if (mem_rvalid && ic_mem_burst)
+                            arb_beats_rem <= 2'd2;
+                    end
+                end
+
+                ARB_DC, ARB_IC: begin
+                    if (arb_wait_ack && mem_ready)
+                        arb_wait_ack <= 1'b0;
+                    if (arb_is_write) begin
+                        if (mem_ready)
+                            arb_state <= ARB_IDLE;
+                    end else if (mem_rvalid) begin
+                        if (arb_beats_rem == 2'd0)
+                            arb_state <= ARB_IDLE;
+                        else
+                            arb_beats_rem <= arb_beats_rem - 2'd1;
+                    end
+                end
+
+                default: arb_state <= ARB_IDLE;
+            endcase
+        end
+    end
+
+    assign mem_req   = dc_grant ? dc_mem_req   : (ic_grant ? ic_mem_req   : 1'b0);
+    assign mem_we    = dc_grant ? dc_mem_we    : 1'b0;
+    assign mem_burst = dc_grant ? dc_mem_burst : (ic_grant ? ic_mem_burst : 1'b0);
+    assign mem_addr  = dc_grant ? dc_mem_addr  : ic_mem_addr;
+    assign mem_wdata = dc_grant ? dc_mem_wdata : 32'd0;
+    assign mem_wstrb = dc_grant ? dc_mem_wstrb : 4'b0000;
+
+    assign dc_mem_rdata  = mem_rdata;
+    assign dc_mem_rvalid = (arb_state == ARB_DC || (arb_state == ARB_IDLE && dc_grant)) && mem_rvalid;
+    assign dc_mem_ready  = dc_grant && mem_ready;
+
+    assign ic_mem_rdata  = mem_rdata;
+    assign ic_mem_rvalid = (arb_state == ARB_IC || (arb_state == ARB_IDLE && ic_grant)) && mem_rvalid;
+    assign ic_mem_ready  = ic_grant && mem_ready;
+
+endmodule

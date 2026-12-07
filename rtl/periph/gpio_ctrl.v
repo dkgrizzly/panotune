@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// PanoTune GPIO + Debug UART AHB-Lite Peripheral (0x1000_1000)
+
+`timescale 1ns / 1ps
+
+module gpio_ctrl (
+    input  wire        clk,
+    input  wire        rst_n,
+
+    // AHB-Lite Slave
+    input  wire        hsel,
+    input  wire [1:0]  htrans,
+    input  wire        hwrite,
+    input  wire [31:0] haddr,
+    input  wire [31:0] hwdata,
+    input  wire        hready_in,
+    output reg  [31:0] hrdata,
+    output wire        hreadyout,
+    output wire        hresp,
+
+    // External Pads & Interrupts
+    input  wire        button,
+    output wire        led_red,
+    output wire        led_green,
+    output wire        led_blue,
+    output wire        usb_rst_n,
+    output wire        uhub_rst_n,
+    output wire        eth_rst_n,
+    output wire        gpio_btn_irq,
+
+    output wire        uart_txd,
+    input  wire        uart_rxd
+);
+
+    reg [6:0]  gpio_out = 7'b000_0000;
+    reg        gpio_irq_en = 1'b0;
+    reg        gpio_irq_stat = 1'b0;
+    reg [15:0] baud_div = 16'd216; // 115200 @ 25 MHz
+
+    // Button synchronizer + edge detect
+    reg [2:0] btn_sync = 3'b000;
+    wire btn_synced = btn_sync[1];
+    wire btn_rising = btn_sync[1] && !btn_sync[2];
+
+    // AHB-Lite address phase latch
+    reg        dph_active = 1'b0;
+    reg        dph_write  = 1'b0;
+    reg [7:0]  dph_addr   = 8'd0;
+
+    // UART interface
+    wire       tx_full, tx_empty, rx_empty, rx_full;
+    wire [7:0] rx_data;
+    wire       uart_tx_push = dph_active && dph_write && (dph_addr[4:2] == 3'd4);
+    wire       uart_rx_pop  = dph_active && !dph_write && (dph_addr[4:2] == 3'd4);
+
+    uart_dbg u_uart (
+        .clk      (clk),
+        .rst_n    (rst_n),
+        .baud_div (baud_div),
+        .tx_push  (uart_tx_push),
+        .tx_data  (hwdata[7:0]),
+        .tx_full  (tx_full),
+        .tx_empty (tx_empty),
+        .rx_pop   (uart_rx_pop),
+        .rx_data  (rx_data),
+        .rx_empty (rx_empty),
+        .rx_full  (rx_full),
+        .uart_txd (uart_txd),
+        .uart_rxd (uart_rxd)
+    );
+
+    always @(*) begin
+        case (dph_addr[4:2])
+            3'd0: hrdata = {25'd0, gpio_out};
+            3'd1: hrdata = {31'd0, btn_synced};
+            3'd2: hrdata = {31'd0, gpio_irq_en};
+            3'd3: hrdata = {31'd0, gpio_irq_stat};
+            3'd4: hrdata = {23'd0, !rx_empty, rx_data};
+            3'd5: hrdata = {28'd0, rx_full, rx_empty, tx_empty, tx_full};
+            3'd6: hrdata = {16'd0, baud_div};
+            default: hrdata = 32'd0;
+        endcase
+    end
+
+    always @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            btn_sync      <= 3'b000;
+            gpio_out      <= 7'b000_0000;
+            gpio_irq_en   <= 1'b0;
+            gpio_irq_stat <= 1'b0;
+            baud_div      <= 16'd216;
+            dph_active    <= 1'b0;
+            dph_write     <= 1'b0;
+            dph_addr      <= 8'd0;
+        end else begin
+            btn_sync <= {btn_sync[1:0], button};
+
+            if (btn_rising)
+                gpio_irq_stat <= 1'b1;
+
+            if (dph_active && dph_write) begin
+                case (dph_addr[4:2])
+                    3'd0: gpio_out      <= hwdata[6:0];
+                    3'd2: gpio_irq_en   <= hwdata[0];
+                    3'd3: gpio_irq_stat <= gpio_irq_stat & ~hwdata[0];
+                    3'd6: baud_div      <= hwdata[15:0];
+                    default: ;
+                endcase
+            end
+
+            if (hready_in) begin
+                dph_active <= hsel && htrans[1];
+                dph_write  <= hwrite;
+                if (hsel && htrans[1])
+                    dph_addr <= haddr[7:0];
+            end
+        end
+    end
+
+    // Active-LOW physical LEDs on Panologic G1
+    assign led_red   = ~gpio_out[0];
+    assign led_green = ~gpio_out[1];
+    assign led_blue  = ~gpio_out[2];
+
+    assign usb_rst_n  = gpio_out[4];
+    assign uhub_rst_n = gpio_out[5];
+    assign eth_rst_n  = gpio_out[6];
+
+    assign gpio_btn_irq = gpio_irq_en && gpio_irq_stat;
+    assign hreadyout    = 1'b1;
+    assign hresp        = 1'b0;
+
+endmodule

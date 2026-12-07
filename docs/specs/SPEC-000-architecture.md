@@ -1,6 +1,6 @@
 # SPEC-000: PanoTune System Architecture & Requirements
 
-- **Status**: Active (Milestone 0)
+- **Status**: Active (Milestone 1)
 - **Target Hardware**: Panologic G1 Zero Client (unmodified PCB) — Xilinx Spartan-3E `XC3S1600E-5FGG320C`
 - **License**: GNU General Public License v3.0 or later (`GPL-3.0-or-later`)
 
@@ -13,7 +13,7 @@
 | :--- | :--- | :--- |
 | `REQ-LIC-001` | All first-party gateware, firmware, modules, and tooling MUST be licensed `GPL-3.0-or-later` with SPDX headers; zero GPLv2-only code permitted. | M0 |
 | `REQ-SYS-001` | Target unmodified Panologic G1 hardware (`XC3S1600E-5FGG320C`), programmed exclusively via bitstream/firmware updates. | M0 |
-| `REQ-SYS-002` | SoC CPU MUST be pure-Verilog **Hazard3 RV32IMC** (`MULT18X18` hardware multiply, compressed ISA, IRQ controller) clocked at 50 MHz with I-cache and D-cache. | M1 |
+| `REQ-SYS-002` | SoC CPU MUST be pure-Verilog **Hazard3 RV32IMC** (`MULT18X18` hardware multiply, compressed ISA, IRQ controller) clocked at 25 MHz (synchronous 1:2 to 50 MHz LPDDR PHY) with I-cache and D-cache. | M1 |
 | `REQ-SYS-003` | System MUST boot diskless (no USB drive required) from internal `M25P80` SPI flash using an 8 KB BRAM bootloader with CRC32-verified LZ4 decompression into LPDDR. | M1–M2 |
 | `REQ-SYS-004` | System MUST operate both in Ethernet network mode and standalone FAT32 USB mode (headless, with optional VGA display). | M4–M5 |
 
@@ -30,7 +30,7 @@
 | `REQ-AUD-001` | `IDT ICS307M` MUST generate bit-exact audio MCLKs (`11.2896 MHz` for 44.1/88.2 kHz and `12.288 MHz` for 48/96 kHz). | M3 |
 | `REQ-AUD-002` | I2S TX + LPDDR DMA engine MUST support 16-bit and 24-bit stereo PCM at 44.1 / 48 / 88.2 / 96 kHz with async BRAM FIFO, hardware micro-slip sync, and L/R VU/peak metering. | M3 |
 | `REQ-AUD-003` | `WM8750BL` I2C driver (`0x34`) MUST support master volume, mute, bass/treble EQ, and headphone-detect / software-override routing (headphone vs internal speaker). | M3 |
-| `REQ-AUD-004` | Built-in fixed-point codecs MUST decode **WAV/PCM** (16/24-bit), **MP3**, and **FLAC** in real time at `< 55%` CPU utilization at 50 MHz. | M3 |
+| `REQ-AUD-004` | Built-in fixed-point codecs MUST decode **WAV/PCM** (16/24-bit), **MP3**, and **FLAC** in real time at `< 75%` CPU utilization at 25 MHz. | M3 |
 
 ### USB Storage & Runtime Module Loader (`REQ-USB`, `REQ-MOD`)
 | ID | Requirement | Target Milestone |
