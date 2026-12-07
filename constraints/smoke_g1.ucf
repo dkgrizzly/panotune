@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# PanoTune — Milestone 0 Smoke Test Constraints (XC3S1600E-5-FG320)
+
+NET "osc_clk" TNM_NET = "osc_clk";
+TIMESPEC "TS_osc_clk" = PERIOD "osc_clk" 10 ns HIGH 50%;
+NET "osc_clk" LOC = U10 | IOSTANDARD = LVCMOS33;
+
+NET "button"    LOC = R7 | IOSTANDARD = LVCMOS33;
+NET "led_green" LOC = H1 | IOSTANDARD = LVCMOS33;
+NET "led_blue"  LOC = L1 | IOSTANDARD = LVCMOS33;
+NET "led_red"   LOC = L3 | IOSTANDARD = LVCMOS33;

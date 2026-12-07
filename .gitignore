@@ -1,0 +1,58 @@
+# Build outputs
+build/
+obj_dir/
+
+# Simulation waveforms & logs
+*.vcd
+*.fst
+*.ghw
+*.vvp
+*.log
+
+# Compiled binaries & FPGA artifacts
+*.o
+*.a
+*.d
+*.elf
+*.bin
+*.hex
+*.coe
+*.bit
+*.mcs
+*.pmod
+*.json
+*.asc
+*.fasm
+*.edif
+
+# Xilinx ISE intermediate files
+*.ngd
+*.ncd
+*.pcf
+*.twr
+*.twx
+*.bgn
+*.drc
+*.mrp
+*.par
+*.pad
+*.ptwx
+*.unroutes
+*.xpi
+*.bld
+*.map
+*.ngm
+*.lst
+*.xrpt
+*.xml
+_xmsgs/
+xlnx_auto_0_xdb/
+iseconfig/
+webtalk_pn.xml
+
+# Editor / OS clutter
+*~
+*.swp
+.DS_Store
+__pycache__/
+*.pyc
