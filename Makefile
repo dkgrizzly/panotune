@@ -124,12 +124,13 @@ smoke-bit: smoke-synth
 	map -p $(PART) -pr b -w -o smoke_top_map.ncd smoke_top.ngd smoke_top.pcf && \
 	par -w smoke_top_map.ncd smoke_top.ncd smoke_top.pcf && \
 	trce -v 3 -s 5 -n 3 -fastpaths smoke_top.ncd smoke_top.pcf -o smoke_top.twr && \
-	bitgen -w smoke_top.ncd smoke_top.bit smoke_top.pcf
-	@ls -lh $(BUILD_DIR)/smoke_top.bit
+	bitgen -w -g StartupClk:Cclk smoke_top.ncd smoke_top.bit smoke_top.pcf && \
+	bitgen -w -g StartupClk:JtagClk smoke_top.ncd smoke_top_jtag.bit smoke_top.pcf
+	@ls -lh $(BUILD_DIR)/smoke_top.bit $(BUILD_DIR)/smoke_top_jtag.bit
 	@grep -E "Timing errors:|0 errors" $(BUILD_DIR)/smoke_top.twr | head -n 5 || true
 
 smoke-prog:
-	$(OPENFPGALOADER) -c $(CABLE) $(BUILD_DIR)/smoke_top.bit
+	$(OPENFPGALOADER) -c $(CABLE) $(BUILD_DIR)/smoke_top_jtag.bit
 
 rv32-check: $(BUILD_DIR)
 	$(RV_GCC) -march=rv32imc -mabi=ilp32 -Os -Wall -Werror -ffreestanding -nostdlib \
@@ -220,12 +221,13 @@ soc-bit: soc-synth
 	map -p $(PART) -pr b -w -o panotune_top_map.ncd panotune_top.ngd panotune_top.pcf && \
 	par -ol high -w panotune_top_map.ncd panotune_top.ncd panotune_top.pcf && \
 	trce -v 3 -s 5 -n 3 -fastpaths panotune_top.ncd panotune_top.pcf -o panotune_top.twr && \
-	bitgen -w panotune_top.ncd panotune_top.bit panotune_top.pcf
-	@ls -lh $(BUILD_DIR)/panotune_top.bit
+	bitgen -w -g StartupClk:Cclk panotune_top.ncd panotune_top.bit panotune_top.pcf && \
+	bitgen -w -g StartupClk:JtagClk panotune_top.ncd panotune_top_jtag.bit panotune_top.pcf
+	@ls -lh $(BUILD_DIR)/panotune_top.bit $(BUILD_DIR)/panotune_top_jtag.bit
 	@grep -E "Timing errors:|0 errors" $(BUILD_DIR)/panotune_top.twr | head -n 5 || true
 
 soc-prog:
-	$(OPENFPGALOADER) -c $(CABLE) $(BUILD_DIR)/panotune_top.bit
+	$(OPENFPGALOADER) -c $(CABLE) $(BUILD_DIR)/panotune_top_jtag.bit
 
 clean:
 	rm -rf $(BUILD_DIR) obj_dir
