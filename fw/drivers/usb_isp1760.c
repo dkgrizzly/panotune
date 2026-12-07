@@ -4,7 +4,8 @@
 #include "usb_isp1760.h"
 #include "panotune_regs.h"
 
-#define ISP_REG(off) (*(volatile uint32_t *)(USB_BASE + (uint32_t)(off)))
+#define ISP_REG(off)   (*(volatile uint32_t *)(USB_BASE + (uint32_t)(off)))
+#define ISP_REG16(off) (*(volatile uint16_t *)(USB_BASE + (uint32_t)(off)))
 
 #define ISP_USBCMD         0x0020u
 #define ISP_CONFIGFLAG     0x0060u
@@ -38,6 +39,7 @@
 #define EPT_INT            3u
 
 static usb_log_fn_t g_log = 0;
+static uint32_t g_last_dw3 = 0u;
 
 static void log_str(const char *s)
 {
@@ -76,98 +78,18 @@ static void mem_zero(void *dst, uint32_t n)
 }
 
 // -----------------------------------------------------------------------------
-// Bit-banged Open-Drain SMBus / I2C for SMSC USB2513 Hub (7-bit Addr 0x2C)
+// USB2513 Strapping Helper (CFG_SEL[1:0] = 00 -> Internal Default Config)
 // -----------------------------------------------------------------------------
-static void i2c_lines(uint32_t scl_hi, uint32_t sda_hi)
+static void usb2513_reset_hw_default(uint32_t gpio_keep)
 {
-    uint32_t v = (scl_hi ? UHUB_I2C_SCL_OE_N : 0u) | (sda_hi ? UHUB_I2C_SDA_OE_N : 0u);
-    REG_UHUB_I2C_OUT = v;
-    delay_us(5u);
-}
-
-static void i2c_start(void)
-{
-    i2c_lines(1u, 1u);
-    i2c_lines(1u, 0u);
-    i2c_lines(0u, 0u);
-}
-
-static void i2c_stop(void)
-{
-    i2c_lines(0u, 0u);
-    i2c_lines(1u, 0u);
-    i2c_lines(1u, 1u);
-}
-
-static int i2c_write_byte(uint8_t byte)
-{
-    for (int b = 7; b >= 0; b--) {
-        uint32_t sda = (byte >> b) & 1u;
-        i2c_lines(0u, sda);
-        i2c_lines(1u, sda);
-        i2c_lines(0u, sda);
-    }
-    i2c_lines(0u, 1u);
-    i2c_lines(1u, 1u);
-    int ack = ((REG_USB_BRIDGE_STATUS & USB_BRIDGE_SDA_IN) == 0u) ? 1 : 0;
-    i2c_lines(0u, 1u);
-    return ack;
-}
-
-static int usb2513_smbus_block_write(uint8_t reg, const uint8_t *data, uint8_t count)
-{
-    i2c_start();
-    if (!i2c_write_byte(0x58u)) { // 0x2C << 1 | W
-        i2c_stop();
-        return 0;
-    }
-    if (!i2c_write_byte(reg) || !i2c_write_byte(count)) {
-        i2c_stop();
-        return 0;
-    }
-    for (uint8_t i = 0; i < count; i++) {
-        if (!i2c_write_byte(data[i])) {
-            i2c_stop();
-            return 0;
-        }
-    }
-    i2c_stop();
-    return 1;
-}
-
-static int usb2513_init_smbus(void)
-{
+    // Drive SCL/CFG_SEL0 (H2) and SDA (H3) low across RESET_N rising edge
+    REG_UHUB_I2C_OUT = 0u;
+    REG_GPIO_OUT     = gpio_keep;
+    delay_ms(15u);
+    REG_GPIO_OUT = gpio_keep | GPIO_UHUB_RST_N;
+    delay_ms(10u);
     REG_UHUB_I2C_OUT = UHUB_I2C_SCL_OE_N | UHUB_I2C_SDA_OE_N;
-    delay_us(20u);
-
-    // Recover bus if SDA held low before START
-    for (int i = 0; i < 9 && !(REG_USB_BRIDGE_STATUS & USB_BRIDGE_SDA_IN); i++) {
-        i2c_lines(0u, 1u);
-        i2c_lines(1u, 1u);
-    }
-
-    static const uint8_t cfg[17] = {
-        0x24u, 0x04u, // VID = 0x0424 (SMSC)
-        0x13u, 0x25u, // PID = 0x2513 (USB2513)
-        0xB3u, 0x0Bu, // DID = 0x0BB3
-        0x9Bu,        // CFG1: self-powered, ganged, HS enabled, MTT
-        0x20u,        // CFG2: compound/dynamic defaults
-        0x00u,        // CFG3
-        0x00u,        // NRD (all removable)
-        0x00u,        // PDS
-        0x00u,        // PDB
-        0x01u,        // MAXPS (2 mA self-powered)
-        0x32u,        // MAXPB (100 mA bus-powered)
-        0x01u,        // HCMCS
-        0x32u,        // HCMCB
-        0x32u         // PWRT (100 ms power-on good)
-    };
-    if (!usb2513_smbus_block_write(0x00u, cfg, 17u))
-        return 0;
-    static const uint8_t attach_val = 0x01u;
-    if (!usb2513_smbus_block_write(0xFFu, &attach_val, 1u))
-        return 0;
-    return 1;
+    delay_ms(10u);
 }
 
 // -----------------------------------------------------------------------------
@@ -239,8 +161,8 @@ static void build_ptd(uint32_t ptd[8], const usb_device_t *dev,
              (3u << 23) |
              (((uint32_t)rl & 0xFu) << 19);
 
-    ptd[4] = split ? 0x01u : 0u;
-    ptd[5] = split ? 0x1Cu : 0u;
+    ptd[4] = (split && ep_type == EPT_INT) ? 0x01u : 0u;
+    ptd[5] = (split && ep_type == EPT_INT) ? 0x1Cu : 0u;
     ptd[6] = 0u;
     ptd[7] = 0u;
 }
@@ -249,57 +171,105 @@ static int isp_run_atl(const usb_device_t *dev, uint8_t ep, uint8_t token,
                        uint8_t ep_type, uint16_t mps, uint8_t *dt_io,
                        void *data, uint16_t len)
 {
-    uint32_t ptd[8];
-    build_ptd(ptd, dev, ep, token, ep_type, mps, len, dt_io ? *dt_io : 0u,
-              ISP_ATL_PAY_OFF, 0u, 8u);
+    uint8_t rl = (dev->speed == USB_SPEED_HIGH) ? 15u : 0u;
+    uint8_t dt = dt_io ? *dt_io : 0u;
+    uint16_t done = 0u;
+    uint16_t rem = len;
+    uint8_t *buf = (uint8_t *)data;
+    uint32_t t_start = REG_TIME_US_LO;
 
-    if (len > 0u && token != TOK_IN)
-        isp_mem_write(ISP_ATL_PAY_OFF, data, len);
+    for (;;) {
+        uint32_t ptd[8];
+        build_ptd(ptd, dev, ep, token, ep_type, mps, rem, dt,
+                  ISP_ATL_PAY_OFF, 0u, rl);
 
-    // Write DW1..DW7 before DW0 (Valid=1 triggers execution)
-    (void)ISP_REG(ISP_ATL_DONE);
-    isp_mem_write(ISP_ATL_PTD0_OFF + 4u, &ptd[1], 28u);
-    ISP_REG(ISP_ATL_PTD0_OFF) = ptd[0];
-    ISP_REG(ISP_ATL_SKIP) = 0xFFFFFFFEu;
-    ISP_REG(ISP_BUFFER_STATUS) |= 0x01u;
+        if (rem > 0u && token != TOK_IN)
+            isp_mem_write(ISP_ATL_PAY_OFF, buf + done, rem);
 
-    uint32_t t0 = REG_TIME_US_LO;
-    while ((ISP_REG(ISP_ATL_DONE) & 1u) == 0u) {
-        if ((REG_TIME_US_LO - t0) > 1000000u) {
-            ISP_REG(ISP_ATL_SKIP) = 0xFFFFFFFFu;
-            ISP_REG(ISP_ATL_PTD0_OFF) = 0u;
-            ISP_REG(ISP_BUFFER_STATUS) &= ~0x01u;
+        // Write DW1..DW7 before DW0 (Valid=1 triggers execution)
+        (void)ISP_REG16(ISP_ATL_DONE);
+        isp_mem_write(ISP_ATL_PTD0_OFF + 4u, &ptd[1], 28u);
+        ISP_REG(ISP_ATL_PTD0_OFF) = ptd[0];
+        ISP_REG(ISP_ATL_SKIP) = 0xFFFFFFFEu;
+        ISP_REG(ISP_BUFFER_STATUS) |= 0x01u;
+
+        uint32_t ptd_rb[4] = {0u, 0u, 0u, 0u};
+        uint32_t t0 = REG_TIME_US_LO;
+        uint32_t polls = 0u;
+        int timed_out = 0;
+        while ((ISP_REG16(ISP_ATL_DONE) & 1u) == 0u) {
+#ifndef SIM_M4_SELFTEST
+            delay_us(50u);
+            if ((++polls & 3u) == 0u) {
+                isp_mem_read(ISP_ATL_PTD0_OFF, ptd_rb, 16u);
+                if ((ptd_rb[0] & 1u) == 0u || (ptd_rb[3] & 0x80000000u) == 0u)
+                    break;
+            }
+#else
+            (void)polls;
+#endif
+            if ((REG_TIME_US_LO - t0) > 1000000u) {
+                timed_out = 1;
+                break;
+            }
+        }
+
+        isp_mem_read(ISP_ATL_PTD0_OFF, ptd_rb, 16u);
+        (void)ISP_REG16(ISP_ATL_DONE);
+        uint32_t dw3 = ptd_rb[3];
+        g_last_dw3 = dw3;
+        ISP_REG(ISP_ATL_SKIP) = 0xFFFFFFFFu;
+        ISP_REG(ISP_ATL_PTD0_OFF) = 0u;
+        ISP_REG(ISP_BUFFER_STATUS) &= ~0x01u;
+#ifndef SIM_M4_SELFTEST
+        delay_us(50u);
+#endif
+        if (timed_out)
+            return -1;
+
+        dt = (uint8_t)((dw3 >> 25) & 1u);
+        if (dw3 & (1u << 30)) { // Halt (STALL)
+            if (dt_io)
+                *dt_io = dt;
+            return -2;
+        }
+        if (dw3 & ((1u << 29) | (1u << 28))) { // Babble / XactErr
+            if (dt_io)
+                *dt_io = dt;
+            return -3;
+        }
+
+        uint16_t xferred = (uint16_t)(dw3 & 0x7FFFu);
+        if (xferred > rem)
+            xferred = rem;
+        if (xferred > 0u && token == TOK_IN)
+            isp_mem_read(ISP_ATL_PAY_OFF, buf + done, xferred);
+        done = (uint16_t)(done + xferred);
+        rem  = (uint16_t)(rem - xferred);
+
+        if ((dw3 & (1u << 31)) == 0u)
+            break;
+        if (len > 0u && rem == 0u)
+            break;
+        if ((REG_TIME_US_LO - t_start) > 2000000u) {
+            if (dt_io)
+                *dt_io = dt;
             return -1;
         }
+#ifndef SIM_M4_SELFTEST
+        delay_us(200u);
+#endif
     }
 
-    uint32_t ptd_rb[4];
-    isp_mem_read(ISP_ATL_PTD0_OFF, ptd_rb, 16u);
-    uint32_t dw3 = ptd_rb[3];
-    ISP_REG(ISP_ATL_SKIP) = 0xFFFFFFFFu;
-    ISP_REG(ISP_ATL_PTD0_OFF) = 0u;
-    ISP_REG(ISP_BUFFER_STATUS) &= ~0x01u;
-
     if (dt_io)
-        *dt_io = (uint8_t)((dw3 >> 25) & 1u);
-
-    if (dw3 & (1u << 30)) // Halt (STALL)
-        return -2;
-    if (dw3 & ((1u << 29) | (1u << 28) | (1u << 31))) // Babble / XactErr / Active still set
-        return -3;
-
-    uint16_t xferred = (uint16_t)(dw3 & 0x7FFFu);
-    if (xferred > len)
-        xferred = len;
-    if (xferred > 0u && token == TOK_IN)
-        isp_mem_read(ISP_ATL_PAY_OFF, data, xferred);
-    return (int)xferred;
+        *dt_io = dt;
+    return (int)done;
 }
 
-int usb_ctrl_xfer(const usb_device_t *dev,
-                  uint8_t bmRequestType, uint8_t bRequest,
-                  uint16_t wValue, uint16_t wIndex,
-                  void *data, uint16_t wLength)
+static int ctrl_xfer_once(const usb_device_t *dev,
+                          uint8_t bmRequestType, uint8_t bRequest,
+                          uint16_t wValue, uint16_t wIndex,
+                          void *data, uint16_t wLength)
 {
     uint8_t setup[8];
     setup[0] = bmRequestType;
@@ -340,6 +310,25 @@ int usb_ctrl_xfer(const usb_device_t *dev,
     return (int)(p - (uint8_t *)data);
 }
 
+int usb_ctrl_xfer(const usb_device_t *dev,
+                  uint8_t bmRequestType, uint8_t bRequest,
+                  uint16_t wValue, uint16_t wIndex,
+                  void *data, uint16_t wLength)
+{
+#ifdef SIM_M4_SELFTEST
+    return ctrl_xfer_once(dev, bmRequestType, bRequest, wValue, wIndex, data, wLength);
+#else
+    int rc = -1;
+    for (int attempt = 0; attempt < 3; attempt++) {
+        rc = ctrl_xfer_once(dev, bmRequestType, bRequest, wValue, wIndex, data, wLength);
+        if (rc >= 0)
+            return rc;
+        delay_ms(5u);
+    }
+    return rc;
+#endif
+}
+
 int usb_bulk_xfer(usb_device_t *dev, uint8_t ep, uint8_t dir_in,
                   uint16_t mps, uint8_t *dt_io, void *data, uint32_t len)
 {
@@ -377,7 +366,7 @@ int usb_int_in_poll(usb_device_t *dev, void *buf, uint16_t max_len)
 {
     if (!dev->has_hid)
         return -1;
-    if ((ISP_REG(ISP_INT_DONE) & 1u) == 0u)
+    if ((ISP_REG16(ISP_INT_DONE) & 1u) == 0u)
         return 0;
 
     uint32_t ptd_rb[4];
@@ -429,6 +418,8 @@ static int enum_usb_dev(usb_bus_state_t *bus, uint8_t speed,
     if (rc < 8) {
         log_str("USB ENUM ERR rc=");
         log_hex32((uint32_t)rc);
+        log_str(" dw3=");
+        log_hex32(g_last_dw3);
         log_str("\n");
         return -1;
     }
@@ -440,6 +431,8 @@ static int enum_usb_dev(usb_bus_state_t *bus, uint8_t speed,
     if (rc < 0) {
         log_str("USB ENUM ERR rc=");
         log_hex32((uint32_t)rc);
+        log_str(" dw3=");
+        log_hex32(g_last_dw3);
         log_str("\n");
         return -1;
     }
@@ -456,13 +449,31 @@ static int enum_usb_dev(usb_bus_state_t *bus, uint8_t speed,
 
     uint8_t cfg[512];
     mem_zero(cfg, sizeof(cfg));
-    if (usb_ctrl_xfer(dev, 0x80u, 0x06u, 0x0200u, 0u, cfg, 9u) < 9)
+    rc = usb_ctrl_xfer(dev, 0x80u, 0x06u, 0x0200u, 0u, cfg, 9u);
+    if (rc < 9) {
+        log_str("USB CFG ERR addr=");
+        log_hex32(dev->addr);
+        log_str(" rc=");
+        log_hex32((uint32_t)rc);
+        log_str(" dw3=");
+        log_hex32(g_last_dw3);
+        log_str("\n");
         return 0;
+    }
     uint16_t tot = (uint16_t)cfg[2] | ((uint16_t)cfg[3] << 8);
     if (tot > sizeof(cfg))
         tot = sizeof(cfg);
-    if (usb_ctrl_xfer(dev, 0x80u, 0x06u, 0x0200u, 0u, cfg, tot) < (int)tot)
+    rc = usb_ctrl_xfer(dev, 0x80u, 0x06u, 0x0200u, 0u, cfg, tot);
+    if (rc < (int)tot) {
+        log_str("USB CFG ERR addr=");
+        log_hex32(dev->addr);
+        log_str(" rc=");
+        log_hex32((uint32_t)rc);
+        log_str(" dw3=");
+        log_hex32(g_last_dw3);
+        log_str("\n");
         return 0;
+    }
 
     uint8_t cfg_val = cfg[5];
     uint8_t cur_cls = 0u, cur_sub = 0u, cur_prt = 0u, cur_if = 0u;
@@ -507,7 +518,12 @@ static int enum_usb_dev(usb_bus_state_t *bus, uint8_t speed,
         pos += dlen;
     }
 
-    (void)usb_ctrl_xfer(dev, 0x00u, 0x09u, cfg_val, 0u, 0, 0u);
+    int sc_rc = usb_ctrl_xfer(dev, 0x00u, 0x09u, cfg_val, 0u, 0, 0u);
+    if (sc_rc < 0) {
+        log_str("USB SET_CFG ERR rc=");
+        log_hex32((uint32_t)sc_rc);
+        log_str("\n");
+    }
     delay_ms(4u);
 
     if (dev->has_msc && bus->msc_idx < 0)
@@ -527,50 +543,109 @@ static int enum_usb_dev(usb_bus_state_t *bus, uint8_t speed,
     if (dev->is_hub) {
         uint8_t hdesc[16];
         mem_zero(hdesc, sizeof(hdesc));
-        if (usb_ctrl_xfer(dev, 0xA0u, 0x06u, 0x2900u, 0u, hdesc, 9u) >= 7) {
-            uint8_t nports = hdesc[2];
-            uint32_t pgood_ms = (uint32_t)hdesc[5] * 2u;
-            if (nports > 7u)
-                nports = 7u;
-            dev->hub_ports = nports;
-            if (pgood_ms < 40u)
-                pgood_ms = 40u;
+        int hrc = usb_ctrl_xfer(dev, 0xA0u, 0x06u, 0x2900u, 0u, hdesc, 9u);
+        if (hrc < 7) {
+            log_str("USB HUB DESC ERR rc=");
+            log_hex32((uint32_t)hrc);
+            log_str("\n");
+            return 0;
+        }
+        uint8_t nports = hdesc[2];
+        uint32_t pgood_ms = (uint32_t)hdesc[5] * 2u;
+        uint32_t hchar = (uint32_t)hdesc[3] | ((uint32_t)hdesc[4] << 8) |
+                         ((uint32_t)hdesc[7] << 16) | ((uint32_t)hdesc[8] << 24);
+        if (nports > 7u)
+            nports = 7u;
+        dev->hub_ports = nports;
+#ifdef SIM_M4_SELFTEST
+        if (pgood_ms < 40u)
+            pgood_ms = 40u;
+#else
+        pgood_ms += 400u;
+        if (pgood_ms < 500u)
+            pgood_ms = 500u;
+#endif
+        log_str("USB HUB addr=");
+        log_hex32(dev->addr);
+        log_str(" nports=");
+        log_hex32(nports);
+        log_str(" pgood=");
+        log_hex32(pgood_ms);
+        log_str("\n");
+        log_str("USB HUB hchar=");
+        log_hex32(hchar);
+        log_str("\n");
 
-            for (uint8_t p = 1u; p <= nports; p++)
-                (void)usb_ctrl_xfer(dev, 0x23u, 0x03u, 8u, p, 0, 0u); // PORT_POWER
-            delay_ms(pgood_ms);
+        uint8_t hst[4] = {0, 0, 0, 0};
+        if (usb_ctrl_xfer(dev, 0xA0u, 0x00u, 0u, 0u, hst, 4u) >= 4) {
+            uint32_t hs32 = (uint32_t)hst[0] | ((uint32_t)hst[1] << 8) |
+                            ((uint32_t)hst[2] << 16) | ((uint32_t)hst[3] << 24);
+            log_str("USB HUB hstat=");
+            log_hex32(hs32);
+            log_str("\n");
+        }
 
-            for (uint8_t p = 1u; p <= nports; p++) {
-                uint8_t pst[4] = {0, 0, 0, 0};
-                if (usb_ctrl_xfer(dev, 0xA3u, 0x00u, 0u, p, pst, 4u) < 4)
-                    continue;
-                uint16_t ps = (uint16_t)pst[0] | ((uint16_t)pst[1] << 8);
-                if ((ps & 1u) == 0u)
-                    continue;
-
-                (void)usb_ctrl_xfer(dev, 0x23u, 0x01u, 16u, p, 0, 0u); // C_PORT_CONNECTION
-                (void)usb_ctrl_xfer(dev, 0x23u, 0x03u, 4u, p, 0, 0u);  // PORT_RESET
-                delay_ms(50u);
-                for (int t = 0; t < 10; t++) {
-                    if (usb_ctrl_xfer(dev, 0xA3u, 0x00u, 0u, p, pst, 4u) >= 4) {
-                        ps = (uint16_t)pst[0] | ((uint16_t)pst[1] << 8);
-                        if ((ps & (1u << 4)) == 0u && (ps & (1u << 1)) != 0u)
-                            break;
-                    }
-                    delay_ms(5u);
-                }
-                (void)usb_ctrl_xfer(dev, 0x23u, 0x01u, 20u, p, 0, 0u); // C_PORT_RESET
-
-                uint8_t cspd = USB_SPEED_FULL;
-                if (ps & (1u << 9))
-                    cspd = USB_SPEED_LOW;
-                else if (ps & (1u << 10))
-                    cspd = USB_SPEED_HIGH;
-
-                uint8_t c_hub  = (dev->speed == USB_SPEED_HIGH && cspd != USB_SPEED_HIGH) ? dev->addr : dev->tt_hub;
-                uint8_t c_port = (dev->speed == USB_SPEED_HIGH && cspd != USB_SPEED_HIGH) ? p : dev->tt_port;
-                (void)enum_usb_dev(bus, cspd, dev->addr, p, c_hub, c_port, (uint8_t)(depth + 1u));
+        for (uint8_t p = 1u; p <= nports; p++) {
+            int prc = usb_ctrl_xfer(dev, 0x23u, 0x03u, 8u, p, 0, 0u); // PORT_POWER
+            if (prc < 0) {
+                log_str("USB HUB pwr ERR p=");
+                log_hex32(p);
+                log_str(" rc=");
+                log_hex32((uint32_t)prc);
+                log_str("\n");
             }
+        }
+        delay_ms(pgood_ms);
+
+        for (uint8_t p = 1u; p <= nports; p++) {
+            uint8_t pst[4] = {0, 0, 0, 0};
+            if (usb_ctrl_xfer(dev, 0xA3u, 0x00u, 0u, p, pst, 4u) < 4) {
+                log_str("USB HUB p=");
+                log_hex32(p);
+                log_str(" ps ERR\n");
+                continue;
+            }
+            uint32_t ps32 = (uint32_t)pst[0] | ((uint32_t)pst[1] << 8) |
+                            ((uint32_t)pst[2] << 16) | ((uint32_t)pst[3] << 24);
+            log_str("USB HUB p=");
+            log_hex32(p);
+            log_str(" ps=");
+            log_hex32(ps32);
+            log_str("\n");
+            uint16_t ps = (uint16_t)(ps32 & 0xFFFFu);
+            if ((ps & 1u) == 0u)
+                continue;
+
+            (void)usb_ctrl_xfer(dev, 0x23u, 0x01u, 16u, p, 0, 0u); // C_PORT_CONNECTION
+            (void)usb_ctrl_xfer(dev, 0x23u, 0x03u, 4u, p, 0, 0u);  // PORT_RESET
+            delay_ms(50u);
+            for (int t = 0; t < 20; t++) {
+                if (usb_ctrl_xfer(dev, 0xA3u, 0x00u, 0u, p, pst, 4u) >= 4) {
+                    ps = (uint16_t)pst[0] | ((uint16_t)pst[1] << 8);
+                    if ((ps & (1u << 4)) == 0u && (ps & (1u << 1)) != 0u)
+                        break;
+                }
+                delay_ms(10u);
+            }
+            log_str("USB HUB p=");
+            log_hex32(p);
+            log_str(" rst=");
+            log_hex32(ps);
+            log_str("\n");
+            (void)usb_ctrl_xfer(dev, 0x23u, 0x01u, 20u, p, 0, 0u); // C_PORT_RESET
+#ifndef SIM_M4_SELFTEST
+            delay_ms(20u);
+#endif
+
+            uint8_t cspd = USB_SPEED_FULL;
+            if (ps & (1u << 9))
+                cspd = USB_SPEED_LOW;
+            else if (ps & (1u << 10))
+                cspd = USB_SPEED_HIGH;
+
+            uint8_t c_hub  = (dev->speed == USB_SPEED_HIGH && cspd != USB_SPEED_HIGH) ? dev->addr : dev->tt_hub;
+            uint8_t c_port = (dev->speed == USB_SPEED_HIGH && cspd != USB_SPEED_HIGH) ? p : dev->tt_port;
+            (void)enum_usb_dev(bus, cspd, dev->addr, p, c_hub, c_port, (uint8_t)(depth + 1u));
         }
     }
     return 0;
@@ -614,6 +689,9 @@ int usb_scan_bus(usb_bus_state_t *bus)
 
     if (!bus->root_enabled)
         return -1;
+#ifndef SIM_M4_SELFTEST
+    delay_ms(20u);
+#endif
 
     return enum_usb_dev(bus, USB_SPEED_HIGH, 0u, 1u, 0u, 0u, 0u);
 }
@@ -631,16 +709,12 @@ int usb_host_init(usb_bus_state_t *bus, usb_log_fn_t log_fn)
 
     // Pulse USB2513 + ISP1761 reset while preserving GPIO_ETH_RST_N & LEDs
     uint32_t gpio_keep = (REG_GPIO_OUT & ~(GPIO_USB_RST_N | GPIO_UHUB_RST_N)) | GPIO_ETH_RST_N;
-    REG_GPIO_OUT = gpio_keep;
-    delay_ms(15u);
-    REG_GPIO_OUT = gpio_keep | GPIO_UHUB_RST_N;
-    delay_ms(5u);
-
-    bus->uhub_i2c_ack = (uint8_t)usb2513_init_smbus();
-    log_str(bus->uhub_i2c_ack ? "USB2513 SMBus ACK\n" : "USB2513 HW-strapped\n");
+    usb2513_reset_hw_default(gpio_keep);
+    bus->uhub_i2c_ack = 0u;
+    log_str("USB2513 HW-default (CFG_SEL=00)\n");
 
     REG_GPIO_OUT = gpio_keep | GPIO_UHUB_RST_N | GPIO_USB_RST_N;
-    delay_ms(15u);
+    delay_ms(20u);
 
     // Switch ISP1761 to 16-bit bus mode and verify CHIP_ID & SCRATCH
     ISP_REG(ISP_HW_MODE_CTRL) = 0x00000000u;

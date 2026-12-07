@@ -194,19 +194,38 @@ static int load_mods_cb(const fat32_dirent_t *ent, void *user)
     return 0;
 }
 
+static void log_hex32_tag(const char *tag, uint32_t v)
+{
+    char b[9];
+    for (int i = 0; i < 8; i++) {
+        uint32_t n = (v >> ((7 - i) * 4)) & 0xFu;
+        b[i] = (char)(n < 10u ? ('0' + n) : ('A' + n - 10u));
+    }
+    b[8] = 0;
+    app_log(tag);
+    app_log(b);
+    app_log("\n");
+}
+
 static void bringup_storage_and_hid(void)
 {
     uint16_t tracks = 0u;
     if (g_usb.msc_idx >= 0) {
-        if (usb_msc_init(&g_msc, &g_usb.devs[g_usb.msc_idx]) == 0 &&
-            fat32_mount(&g_fs, fat_read_msc, &g_msc) == 0) {
-            scan_root_ctx_t sc = { 0u, 0u };
-            (void)fat32_list_dir(&g_fs, "/", count_tracks_cb, &sc);
-            tracks = sc.tracks;
-            app_log("FAT32 MOUNT OK\n");
-            (void)fat32_list_dir(&g_fs, "/panotune/modules", load_mods_cb, 0);
+        int mrc = usb_msc_init(&g_msc, &g_usb.devs[g_usb.msc_idx]);
+        if (mrc != 0) {
+            log_hex32_tag("MSC INIT FAIL rc=0x", (uint32_t)mrc);
         } else {
-            app_log("MSC/FAT MOUNT FAIL\n");
+            log_hex32_tag("MSC READY blocks=0x", g_msc.block_count);
+            int frc = fat32_mount(&g_fs, fat_read_msc, &g_msc);
+            if (frc != 0) {
+                log_hex32_tag("FAT32 MOUNT FAIL rc=0x", (uint32_t)frc);
+            } else {
+                scan_root_ctx_t sc = { 0u, 0u };
+                (void)fat32_list_dir(&g_fs, "/", count_tracks_cb, &sc);
+                tracks = sc.tracks;
+                app_log("FAT32 MOUNT OK\n");
+                (void)fat32_list_dir(&g_fs, "/panotune/modules", load_mods_cb, 0);
+            }
         }
     }
     ui_on_usb_mount(&g_ui, tracks);
@@ -327,6 +346,15 @@ static uint32_t run_console_cmd(const char *cmd, char *out, uint32_t max_out)
         p = out_str(out, p, max_out, " fat="); p = out_dec(out, p, max_out, g_fs.mounted);
         p = out_str(out, p, max_out, " hid="); p = out_dec(out, p, max_out, g_hid.ready);
         p = out_str(out, p, max_out, "\n");
+        for (uint8_t i = 0u; i < g_usb.dev_count; i++) {
+            const usb_device_t *d = &g_usb.devs[i];
+            p = out_str(out, p, max_out, "  dev "); p = out_dec(out, p, max_out, d->addr);
+            p = out_str(out, p, max_out, " vid:pid=0x"); p = out_hex(out, p, max_out, ((uint32_t)d->vid << 16) | d->pid);
+            p = out_str(out, p, max_out, " spd="); p = out_dec(out, p, max_out, d->speed);
+            p = out_str(out, p, max_out, " p="); p = out_dec(out, p, max_out, d->parent_addr);
+            p = out_str(out, p, max_out, ":"); p = out_dec(out, p, max_out, d->parent_port);
+            p = out_str(out, p, max_out, "\n");
+        }
         return p;
     }
     if (s_eq(cmd, "usb rescan")) {

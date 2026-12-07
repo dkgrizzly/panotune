@@ -161,7 +161,7 @@ NET "usb_d[1]"    LOC = U5  | IOSTANDARD = LVCMOS33 | PULLUP;
 NET "usb_d[0]"    LOC = V6  | IOSTANDARD = LVCMOS33 | PULLUP;
 
 NET "uhub_clkin"   LOC = L2 | IOSTANDARD = LVCMOS33 | SLEW = FAST;
-NET "uhub_sda"     LOC = H3 | IOSTANDARD = LVCMOS33 | PULLUP;
-NET "uhub_scl"     LOC = H2 | IOSTANDARD = LVCMOS33 | PULLUP;
+NET "uhub_sda"     LOC = H3 | IOSTANDARD = LVCMOS33;
+NET "uhub_scl"     LOC = H2 | IOSTANDARD = LVCMOS33;
 NET "uhub_reset_n" LOC = H4 | IOSTANDARD = LVCMOS33;
 NET "uhub_hs_ind"  LOC = H5 | IOSTANDARD = LVCMOS33;

@@ -115,7 +115,19 @@ int usb_msc_init(usb_msc_t *msc, usb_device_t *dev)
 
     uint8_t cap[8];
     uint8_t cdb_cap[10] = { 0x25u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u, 0u };
-    if (bot_scsi_cmd(msc, cdb_cap, 10u, cap, 8u, 1u) < 0)
+    int cap_rc = -1;
+    for (int retry = 0; retry < 3; retry++) {
+        cap_rc = bot_scsi_cmd(msc, cdb_cap, 10u, cap, 8u, 1u);
+        if (cap_rc == 0)
+            break;
+        uint8_t sense[18];
+        uint8_t cdb_rs[6] = { 0x03u, 0u, 0u, 0u, 18u, 0u };
+        (void)bot_scsi_cmd(msc, cdb_rs, 6u, sense, 18u, 1u);
+        uint32_t t0 = REG_TIME_US_LO;
+        while ((REG_TIME_US_LO - t0) < 20000u) {
+        }
+    }
+    if (cap_rc < 0)
         return -3;
 
     msc->block_count = rd32be(cap + 0) + 1u;

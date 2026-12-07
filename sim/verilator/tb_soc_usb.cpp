@@ -33,6 +33,7 @@ static inline uint32_t rd32be(const uint8_t *p) {
 // Virtual SMSC USB2513 SMBus Slave (0x2C)
 // -----------------------------------------------------------------------------
 struct VirtualUsb2513 {
+    int prev_rst_n = 0;
     int prev_scl = 1;
     int prev_sda = 1;
     int active   = 0;
@@ -46,6 +47,7 @@ struct VirtualUsb2513 {
 
     void step(Vsoc_sim_top *top) {
         if (!top->uhub_rst_n) {
+            prev_rst_n = 0;
             prev_scl = 1; prev_sda = 1; active = 0; bit_cnt = 0;
             byte_idx = 0; ack_addr = false; attached = false;
             top->uhub_scl_drv_low = 0;
@@ -54,6 +56,11 @@ struct VirtualUsb2513 {
         }
         int scl = top->uhub_scl_obs & 1;
         int sda = top->uhub_sda_obs & 1;
+        if (!prev_rst_n) {
+            prev_rst_n = 1;
+            if (scl == 0)
+                attached = true; // CFG_SEL[1:0] = 00 (Internal Default Mode)
+        }
 
         if (prev_scl && scl) {
             if (prev_sda && !sda) { // START
