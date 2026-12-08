@@ -68,7 +68,8 @@ module tb_vga_text;
         .vga_sda        (vga_sda)
     );
 
-    // 8192 x 32-bit backing RAM (32 KB for Page 0 + Page 1)
+    // 8192 x 32-bit backing RAM (32 KB for Text Page 0 + Page 1 at 0x00F8_0000)
+    // Plus procedural RGB565 sprite backing memory at 0x00FA_0000 - 0x00FB_FFFF
     reg [31:0] dram [0:8191];
     integer    k;
 
@@ -76,6 +77,36 @@ module tb_vga_text;
     reg [2:0]  mem_wait = 3'd0;
     reg        mem_act  = 1'b0;
     reg [24:2] mem_base = 23'd0;
+
+    function [15:0] spr_px_val;
+        input [15:0] pix_idx;
+        reg [4:0] r5;
+        reg [5:0] g6;
+        reg [4:0] b5;
+        begin
+            r5 = pix_idx[4:0];
+            g6 = pix_idx[13:8];
+            b5 = pix_idx[4:0] ^ 5'h1F;
+            spr_px_val = {r5, g6, b5};
+        end
+    endfunction
+
+    function [31:0] read_mem_word;
+        input [24:2] waddr;
+        reg [14:0] spr_woff;
+        reg [15:0] p0, p1;
+        begin
+            if (waddr >= 23'h3E_8000) begin
+                spr_woff = waddr[16:2] - 15'd0;
+                spr_woff = waddr[16:2]; // 0x00FA_0000 >> 2 = 0x3E_8000 (aligned 32768 words)
+                p0 = spr_px_val({waddr[16:2], 1'b0});
+                p1 = spr_px_val({waddr[16:2], 1'b1});
+                read_mem_word = {p1, p0};
+            end else begin
+                read_mem_word = dram[waddr - 23'h3E_0000];
+            end
+        end
+    endfunction
 
     always @(posedge clk) begin
         if (!rst_n) begin
@@ -98,7 +129,7 @@ module tb_vga_text;
                 mem_wait <= mem_wait - 3'd1;
             end else begin
                 vga_mem_rvalid <= 1'b1;
-                vga_mem_rdata  <= dram[(mem_base - 23'h3E_0000) + {21'd0, mem_cnt}];
+                vga_mem_rdata  <= read_mem_word(mem_base + {21'd0, mem_cnt});
                 if (mem_cnt == 2'd3) begin
                     mem_act       <= 1'b0;
                     vga_mem_ready <= 1'b1;
@@ -164,6 +195,14 @@ module tb_vga_text;
     reg        prev_blank;
     integer    x_px, y_px;
     reg [23:0] corner00, corner79_0, corner0_29, corner79_29, page1_c00;
+    reg [23:0] spr_tl, spr_tr, spr_bl, spr_br, spr_out_l, spr_out_r;
+
+    function [23:0] rgb565_to_888;
+        input [15:0] c;
+        begin
+            rgb565_to_888 = {c[15:11], c[15:13], c[10:5], c[10:9], c[4:0], c[4:2]};
+        end
+    endfunction
 
     initial begin
         for (k = 0; k < 8192; k = k + 1)
@@ -306,6 +345,80 @@ module tb_vga_text;
         end
         if (page1_c00 !== 24'h99AA55) begin
             $display("FAIL: Page 1 flip corner mismatch got %06x expected 99aa55", page1_c00);
+            $finish(1);
+        end
+
+        // 6b. Test 256x256 RGB565 Sprite (1x native @ x=24, y=80, Page 0 text underneath)
+        dram[5 * 80 + 2]  = make_cell(12'h112, 12'hFFF, 1'b0, 7'h02); // left of sprite (x=16..23)
+        dram[5 * 80 + 35] = make_cell(12'h334, 12'hABC, 1'b0, 7'h02); // right of sprite (x=280..287)
+        ahb_write(32'h1000_6000, 32'h0000_0000);
+        ahb_write(32'h1000_6008, 32'h00F8_0000); // Page 0
+        ahb_write(32'h1000_6020, 32'h00FA_0000); // Sprite base 0x00FA_0000
+        ahb_write(32'h1000_601C, (10'd80 << 16) | 10'd24);
+        ahb_write(32'h1000_6018, 32'h0000_0001); // spr_en=1, spr_2x=0
+        ahb_write(32'h1000_6000, 32'h0000_0001); // EN=1
+
+        x_px = 0; y_px = 0; prev_blank = 1'b0;
+        spr_tl = 0; spr_tr = 0; spr_bl = 0; spr_br = 0; spr_out_l = 0; spr_out_r = 0;
+        while (y_px < 480) begin
+            @(posedge clk);
+            if (vga_blank_n) begin
+                if (x_px == 23  && y_px == 80)  spr_out_l = {vga_r, vga_g, vga_b};
+                if (x_px == 24  && y_px == 80)  spr_tl    = {vga_r, vga_g, vga_b};
+                if (x_px == 279 && y_px == 80)  spr_tr    = {vga_r, vga_g, vga_b};
+                if (x_px == 280 && y_px == 80)  spr_out_r = {vga_r, vga_g, vga_b};
+                if (x_px == 24  && y_px == 335) spr_bl    = {vga_r, vga_g, vga_b};
+                if (x_px == 279 && y_px == 335) spr_br    = {vga_r, vga_g, vga_b};
+                x_px = x_px + 1;
+            end else if (prev_blank) begin
+                x_px = 0;
+                y_px = y_px + 1;
+            end
+            prev_blank = vga_blank_n;
+        end
+        ahb_read(32'h1000_6004, rd_val);
+        $display("[TB_VGA] Sprite 1x: tl=%06x tr=%06x bl=%06x br=%06x out_l=%06x out_r=%06x status=0x%08x",
+                 spr_tl, spr_tr, spr_bl, spr_br, spr_out_l, spr_out_r, rd_val);
+        if (spr_tl    !== rgb565_to_888(spr_px_val(16'd0)) ||
+            spr_tr    !== rgb565_to_888(spr_px_val(16'd255)) ||
+            spr_bl    !== rgb565_to_888(spr_px_val(16'd255 * 16'd256)) ||
+            spr_br    !== rgb565_to_888(spr_px_val(16'd255 * 16'd256 + 16'd255)) ||
+            spr_out_l !== 24'hFFFFFF ||
+            spr_out_r !== 24'hAABBCC ||
+            rd_val[3] !== 1'b0) begin
+            $display("FAIL: Sprite 1x corners or overrun mismatch!");
+            $finish(1);
+        end
+
+        // 6c. Test 128x128 2x scaled sprite (spr_en=1, spr_2x=1)
+        ahb_write(32'h1000_6000, 32'h0000_0000);
+        ahb_write(32'h1000_6018, 32'h0000_0003); // spr_en=1, spr_2x=1
+        ahb_write(32'h1000_6000, 32'h0000_0001);
+        x_px = 0; y_px = 0; prev_blank = 1'b0;
+        spr_tl = 0; spr_tr = 0; spr_bl = 0; spr_br = 0;
+        while (y_px < 480) begin
+            @(posedge clk);
+            if (vga_blank_n) begin
+                if (x_px == 24  && y_px == 80)  spr_tl = {vga_r, vga_g, vga_b};
+                if (x_px == 279 && y_px == 80)  spr_tr = {vga_r, vga_g, vga_b};
+                if (x_px == 24  && y_px == 335) spr_bl = {vga_r, vga_g, vga_b};
+                if (x_px == 279 && y_px == 335) spr_br = {vga_r, vga_g, vga_b};
+                x_px = x_px + 1;
+            end else if (prev_blank) begin
+                x_px = 0;
+                y_px = y_px + 1;
+            end
+            prev_blank = vga_blank_n;
+        end
+        ahb_read(32'h1000_6004, rd_val);
+        $display("[TB_VGA] Sprite 2x: tl=%06x tr=%06x bl=%06x br=%06x status=0x%08x",
+                 spr_tl, spr_tr, spr_bl, spr_br, rd_val);
+        if (spr_tl    !== rgb565_to_888(spr_px_val(16'd0)) ||
+            spr_tr    !== rgb565_to_888(spr_px_val(16'd127)) ||
+            spr_bl    !== rgb565_to_888(spr_px_val(16'd127 * 16'd128)) ||
+            spr_br    !== rgb565_to_888(spr_px_val(16'd127 * 16'd128 + 16'd127)) ||
+            rd_val[3] !== 1'b0) begin
+            $display("FAIL: Sprite 2x corners or overrun mismatch!");
             $finish(1);
         end
 

@@ -152,12 +152,18 @@
 #define REG_VGA_CURSOR        REG32(VGA_BASE + 0x0Cu)
 #define REG_VGA_DDC           REG32(VGA_BASE + 0x10u)
 #define REG_VGA_HV_CNT        REG32(VGA_BASE + 0x14u)
+#define REG_VGA_SPR_CTRL      REG32(VGA_BASE + 0x18u)
+#define REG_VGA_SPR_POS       REG32(VGA_BASE + 0x1Cu)
+#define REG_VGA_SPR_BASE      REG32(VGA_BASE + 0x20u)
 #define VGA_FONT_BASE         0x10007000u
 
 #define VGA_CTRL_EN           (1u << 0)
 #define VGA_CTRL_BLANK        (1u << 1)
 #define VGA_CTRL_TEST_PAT     (1u << 2)
 #define VGA_CTRL_VSYNC_IRQ_EN (1u << 3)
+
+#define VGA_SPR_EN            (1u << 0)
+#define VGA_SPR_2X            (1u << 1)
 
 #define VGA_STAT_VBLANK_IRQ   (1u << 0)
 #define VGA_STAT_IN_VBLANK    (1u << 1)
@@ -172,6 +178,8 @@
 #define VGA_FB_PHYS           0x00F80000u
 #define VGA_FB_PAGE0_UNCACHED ((volatile uint32_t *)0x60F80000u)
 #define VGA_FB_PAGE1_UNCACHED ((volatile uint32_t *)0x60F84000u)
+#define VGA_SPR_PHYS          0x00FA0000u
+#define VGA_SPR_UNCACHED      ((volatile uint32_t *)0x60FA0000u)
 
 // LPDDR Regions (Uncached top 16 KB reserved for netboot scratch & handoff)
 #define LPDDR_CACHED_BASE   0x40000000u

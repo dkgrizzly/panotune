@@ -340,9 +340,9 @@ static void test_http_tcp_and_sse(void)
     }
     assert(saw_ok == 1);
 
-    // GET /files and GET /factory must both serve gzipped Web UI (200 OK + Content-Encoding: gzip)
-    const char *ui_paths[2] = {"/files", "/factory"};
-    for (int up = 0; up < 2; up++) {
+    // GET /files, GET /factory, and GET /diag must all serve gzipped Web UI (200 OK + Content-Encoding: gzip)
+    const char *ui_paths[3] = {"/files", "/factory", "/diag"};
+    for (int up = 0; up < 3; up++) {
         g_cap_cnt = 0;
         uint16_t sp = (uint16_t)(51240u + up);
         uint32_t qs = 0x30000u + (uint32_t)up * 0x1000u;

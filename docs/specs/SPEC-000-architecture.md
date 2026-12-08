@@ -70,10 +70,10 @@ Measured post-MAP/PAR utilization for current SoC gateware (M0–M7 + M9–M11):
 | 10/100 MII Ethernet MAC (`u_eth_mac`) | — | — | 6 | — | — | `4 × 2 KB` RX ring + `2 × 2 KB` TX ring (`RAMB16_S9_S36`) |
 | Boot SRAM (`u_boot_sram`, 8 KB) | — | — | 4 | — | — | `PORTB_SHARED_RW=1` (saves `4 RAMB16` vs dual-port read duplication) |
 | Audio I2S TX + DMA CDC FIFO (`u_audio_i2s`) | — | — | 2 | — | — | `1024 × 32` (`4 KB`) async CDC BRAM (`dp_bram_1024x32_cdc`, `2 × RAMB16_S18_S18`) |
-| Optional Text-Only VGA (`u_vga`, `640×480` 4096-color) | — | — | 2 | — | — | `1` ping-pong row BRAM (`dp_bram_512x32_cdc`) + `1` writable `8×16` font BRAM (`dp_bram_8x32`) |
+| Optional VGA Text+Sprite (`u_vga`, `640×480` 4096-color + RGB565 sprite) | — | — | 2 | — | — | `1` shared ping-pong row/sprite BRAM (`dp_bram_512x32_cdc`) + `1` writable `8×16` font BRAM (`dp_bram_8x32`) |
 | LPDDR Controller/PHY + Clocks (`u_clk_rst`) + Bridge/GPIO/UART/SPI | — | — | 0 | — | 2 | `u_dcm_sys` (100/50/25 MHz) + `u_dcm_usb` (24 MHz) |
-| **Total Actual Used (M0–M7 + M9–M11)** | **5,864 (19%)** | **13,222 (44%)** | **36 (100%)** | **4 (11%)** | **2 (25%)** | **8,422 occupied slices (57%)**, **0 timing errors (`Score: 0`, 26.633 MHz max @ 25 MHz)** |
-| **Available Margin** | **23,640** | **16,282** | **0** | **32** | **6** | — |
+| **Total Actual Used (M0–M7 + M9–M12)** | **6,003 (20%)** | **13,573 (46%)** | **36 (100%)** | **4 (11%)** | **2 (25%)** | **8,662 occupied slices (58%)**, **0 timing errors (`Score: 0`, 27.692 MHz max @ 25 MHz)** |
+| **Available Margin** | **23,501** | **15,931** | **0** | **32** | **6** | — |
 
 ---
 
@@ -83,7 +83,7 @@ Measured post-MAP/PAR utilization for current SoC gateware (M0–M7 + M9–M11):
 | Offset Range | Size | Contents |
 | :--- | ---: | :--- |
 | `0x000000 – 0x0BFFFF` | 768 KB | XC3S1600E Bitstream (~746 KB uncompressed) |
-| `0x0C0000 – 0x0EFFFF` | 192 KB | LZ4-compressed core firmware + gzipped Web UI (`80,931 B` `net_app.ptfw` with `flac.pmod` & `mp3.pmod` broken out; only WAV/PCM internal) |
+| `0x0C0000 – 0x0EFFFF` | 192 KB | LZ4-compressed core firmware + gzipped Web UI (`83,448 B` `net_app.ptfw` with `flac.pmod`, `mp3.pmod`, & `opus.pmod` external; only WAV/PCM internal) |
 | `0x0F0000 – 0x0FFFFF` | 64 KB | Persistent configuration sector (network, presets, EQ, default protocol) |
 
 ### MT46H8M32LFB5-6 Mobile LPDDR (32 MB at `0x4000_0000`, uncached `0x6000_0000`)
@@ -96,6 +96,7 @@ Measured post-MAP/PAR utilization for current SoC gateware (M0–M7 + M9–M11):
 | `0x4040_0000 – 0x4043_FFFF` | 256 KB | Compressed streaming input ring (`stream_engine`) |
 | `0x4048_0000 – 0x40C7_FFFF` | 8 MB | Dynamic codec scratchpad & decoded sample/state arena (`codec_scratch`) |
 | `0x40F8_0000 – 0x40F8_7FFF` | 32 KB | Optional VGA `80×30` 4096-color double-buffered text framebuffer (`0x60F8_0000` uncached) |
+| `0x40FA_0000 – 0x40FB_FFFF` | 128 KB | Optional VGA `256×256` / `128×128` 2×2 RGB565 album art sprite buffer (`0x60FA_0000` uncached) |
 | `0x4100_0000 – 0x4100_FFFF` | 64 KB | Audio I2S DMA circular PCM buffer (uncached alias `0x6100_0000`) |
 | `0x41FF_C000 – 0x41FF_FFFF` | 16 KB | Netboot RX/TX scratch (`0x61FF_C000`) & `boot_info_t` handoff (`0x61FF_F000`) |
 

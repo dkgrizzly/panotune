@@ -47,6 +47,11 @@ int  vga_get_mode(void);
 int  vga_is_enabled(void);
 int  vga_is_ddc_detected(void);
 const char *vga_mode_name(int mode);
+void vga_render_default_art(void);
+int  vga_set_art_rgb565(const uint8_t *data, uint32_t len);
+void vga_set_spr_2x(int en2x);
+int  vga_is_spr_enabled(void);
+int  vga_is_spr_2x(void);
 void vga_render_ui(const vga_ui_state_t *st);
 
 #endif

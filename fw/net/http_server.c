@@ -383,7 +383,8 @@ static void dispatch_request(int idx, const uint8_t *body, uint32_t body_len)
     if (s_eq(c->method, "GET") &&
         (s_eq(c->path, "/") || s_eq(c->path, "/index.html") ||
          s_eq(c->path, "/files") || s_eq(c->path, "/network") ||
-         s_eq(c->path, "/streaming") || s_eq(c->path, "/factory"))) {
+         s_eq(c->path, "/streaming") || s_eq(c->path, "/factory") ||
+         s_eq(c->path, "/diag"))) {
         if (g_ops.index_gz && g_ops.index_gz_len > 0u) {
             send_http_reply(c->sock, 200, "text/html; charset=utf-8", "gzip",
                             g_ops.index_gz, g_ops.index_gz_len);

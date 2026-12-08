@@ -56,17 +56,25 @@ nav a.act{color:var(--fg);background:#1e293b;border-color:var(--bd)}
     <h2>Now Playing</h2>
     <div class="meta">
       <div><strong id="title">Idle</strong></div>
-      <div>State: <span id="state">-</span> | Proto: <span id="proto">-</span></div>
+      <div>State: <span id="state">-</span> | Protocol: <span id="proto">-</span></div>
       <div>Codec: <span id="codec">-</span> @ <span id="rate">0</span> Hz</div>
-      <div>Frames: <span id="frames">0</span> | Underruns: <span id="underruns">0</span></div>
     </div>
-    <div class="row"><span>L</span><div class="bar"><div id="vul" class="fill"></div></div></div>
-    <div class="row"><span>R</span><div class="bar"><div id="vur" class="fill"></div></div></div>
     <div class="row">
       <button class="pri" onclick="post('/api/transport',{action:'play'})">Play</button>
       <button onclick="post('/api/transport',{action:'pause'})">Pause</button>
       <button onclick="post('/api/transport',{action:'stop'})">Stop</button>
     </div>
+  </section>
+
+  <section id="c-diag" class="card hd">
+    <h2>Diagnostics</h2>
+    <div class="meta">
+      <div>State: <span id="d-state">-</span> | Protocol: <span id="d-proto">-</span></div>
+      <div>Codec: <span id="d-codec">-</span> @ <span id="d-rate">0</span> Hz</div>
+      <div>Frames: <span id="frames">0</span> | Underruns: <span id="underruns">0</span> | RX Drops: <span id="rxdrops">0</span></div>
+    </div>
+    <div class="row"><span>L</span><div class="bar"><div id="vul" class="fill"></div></div><span id="vul_v" class="meta">0</span></div>
+    <div class="row"><span>R</span><div class="bar"><div id="vur" class="fill"></div></div><span id="vur_v" class="meta">0</span></div>
   </section>
 
   <section id="c-aud" class="card hd">
@@ -234,9 +242,13 @@ function applyStatus(s){
   g('title').textContent=s.title||'Idle';
   g('state').textContent=s.state;g('proto').textContent=s.proto;
   g('codec').textContent=s.codec;g('rate').textContent=s.rate;
+  g('d-state').textContent=s.state;g('d-proto').textContent=s.proto;
+  g('d-codec').textContent=s.codec;g('d-rate').textContent=s.rate;
   g('frames').textContent=s.frames;g('underruns').textContent=s.underruns;
+  g('rxdrops').textContent=s.rx_drops||0;
   g('vul').style.width=Math.min(100,Math.round((s.peak_l||0)*100/32767))+'%';
   g('vur').style.width=Math.min(100,Math.round((s.peak_r||0)*100/32767))+'%';
+  g('vul_v').textContent=s.peak_l||0;g('vur_v').textContent=s.peak_r||0;
   if(Date.now()>audHold){
     if(s.vol!==undefined){g('vol').value=s.vol;g('vol_v').textContent=s.vol;}
     if(s.bass!==undefined){g('bass').value=s.bass;g('bass_v').textContent=s.bass;}
@@ -443,6 +455,10 @@ fetch('/api/status').then(r=>r.json()).then(applyStatus).catch(()=>{});
 if(pg==='/factory'){
   show(['c-fac']);
   loadCfg();
+}else if(pg==='/diag'){
+  show(['c-diag']);
+  const es=new EventSource('/api/events');
+  es.onmessage=e=>{try{applyStatus(JSON.parse(e.data));}catch(_){}};
 }else if(pg==='/files'){
   g('nav-files').classList.add('act');
   show(['c-usb','c-now']);

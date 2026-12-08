@@ -37,6 +37,7 @@ Milestone 5b adds a clean-room bare-metal TCP/IP stack (`fw/net/net_stack.c`), a
 | `0x4040_0000 – 0x4043_FFFF` | — | 256 KB | Streaming compressed audio ring (`stream_engine`) |
 | `0x4048_0000 – 0x40C7_FFFF` | — | 8 MB | Dynamic codec scratchpad & decoded sample/state arena (`codec_scratch`) |
 | `0x40F8_0000 – 0x40F8_7FFF` | `0x60F8_0000` | 32 KB | Optional VGA `80×30` 4096-color double-buffered text framebuffer (`vga_console`) |
+| `0x40FA_0000 – 0x40FB_FFFF` | `0x60FA_0000` | 128 KB | Optional VGA `256×256` / `128×128` 2×2 RGB565 album art sprite buffer (`vga_console`) |
 | `0x4100_0000 – 0x4100_FFFF` | `0x6100_0000` | 64 KB | Audio I2S DMA circular PCM buffer (`AUD_DMA`) |
 | `0x41FF_C000 – 0x41FF_FFFF` | `0x61FF_C000` | 16 KB | Boot/netboot scratch & `boot_info_t` |
 
@@ -55,9 +56,10 @@ Zero-wait scratchpad (`0x3000_0000`, 16 KB) is owned exclusively by the active c
 
 | Method & Path | Response / Effect |
 | :--- | :--- |
-| `GET /` | Gzip-compressed Web UI Player page (`Content-Encoding: gzip`, `text/html; charset=utf-8`): Now Playing + live VU meters and WM8750BL Audio/EQ controls (synced via `/api/status` & SSE with debounced `oninput` slider updates) |
+| `GET /` | Gzip-compressed Web UI Player page (`Content-Encoding: gzip`, `text/html; charset=utf-8`): Now Playing (`Protocol:`, Codec, Rate, Title) and WM8750BL Audio/EQ controls (synced via `/api/status` & SSE with debounced `oninput` slider updates) |
 | `GET /network` | Gzip-compressed Web UI Network & Modules page (`GET /streaming` alias, linked in header `<nav>`): Runtime `.pmod` upload/unload and dynamic Network Streaming panels (`.hd` hidden unless the matching `.pmod` proto is active in `/api/modules`) |
 | `GET /files` | Gzip-compressed Web UI USB Files page (linked in UI header): FAT32 directory browser & track playback + Now Playing controls |
+| `GET /diag` | Gzip-compressed Web UI Diagnostics page (unlisted URL): Live stereo VU meters (`peak_l`, `peak_r`), decoded `Frames`, `Underruns`, and `RX Drops` |
 | `GET /factory` | Gzip-compressed Web UI Factory Config page (unlisted URL): SPI Flash `PTCF` MAC/static-IP editor & Reboot |
 | `GET /api/status` | JSON telemetry: IP, MAC, state, protocol, codec, rate, title, url, vol, mute, bass, treble, route, 100 ms sampled & cleared VU peaks (`peak_l`, `peak_r`), underruns, `rx_drops`, bytes, frames |
 | `GET /api/events` | Server-Sent Events (`text/event-stream`), pushing status JSON on connect & every ~200 ms (capped at 2 concurrent SSE streams; oldest closes on overflow) |
@@ -73,8 +75,9 @@ Zero-wait scratchpad (`0x3000_0000`, 16 KB) is owned exclusively by the active c
 | `POST /api/modules/upload?name=...` | Raw binary `.pmod` ELF image up to 256 KB; verifies header/CRC, relocates into `0x4010_0000` arena, calls `pmod_init` |
 | `GET /ws/upload` | RFC 6455 WebSocket paced stop-and-wait file upload (`kind`: `"usb"` FAT32 or `"pmod"`) with server `ack` progress & audio-priority scheduling |
 | `POST /api/modules/unload` | JSON `{"name":"..."}` — unloads module cleanly |
-| `GET /api/vga` | JSON VGA status: `enabled`, `ddc`, `mode` (`auto`/`on`/`off`/`bars`), `overrun`, `frames` |
-| `POST /api/vga` | JSON `{"mode":"auto"\|"on"\|"off"\|"bars"}` — switch optional text-only VGA mode cleanly |
+| `GET /api/vga` | JSON VGA status: `enabled`, `ddc`, `mode` (`auto`/`on`/`off`/`bars`), `overrun`, `sprite`, `spr_2x`, `frames` |
+| `POST /api/vga` | JSON `{"mode":"auto"\|"on"\|"off"\|"bars"}` and/or `{"spr_2x":0\|1}` — switch optional VGA mode or `2×2` sprite scaling |
+| `POST /api/vga/art` | Raw RGB565 album art sprite upload (`32,768 B` for `128×128` 2×2 scaled, `131,072 B` for native `256×256`, or `0 B` empty body to restore procedural PanoTune artwork) |
 | `GET /api/config` | Current `PTCF` MAC/flags/static IP/mask/gw, valid CRC status, and SPI flash `res`/`rdid`/`rdsr` |
 | `POST /api/config/factory` | JSON `{"mac":"00:1C:02:BE:EF:99","flags":0,"ip":"...","mask":"...","gw":"..."}` (supports `?dry_run=1`) |
 | `POST /api/system/reboot` | Schedule clean SoC soft reset (`REG_SOFT_RESET`) after HTTP response completes |

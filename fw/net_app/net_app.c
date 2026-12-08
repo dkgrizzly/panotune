@@ -666,6 +666,10 @@ static int get_vga_json(char *out, uint32_t max_len)
     p = jstr(out, p, max_len, vga_mode_name(vga_get_mode()));
     p = jstr(out, p, max_len, "\",\"overrun\":");
     p = jstr(out, p, max_len, (st & VGA_STAT_DMA_OVERRUN) ? "true" : "false");
+    p = jstr(out, p, max_len, ",\"sprite\":");
+    p = jstr(out, p, max_len, vga_is_spr_enabled() ? "true" : "false");
+    p = jstr(out, p, max_len, ",\"spr_2x\":");
+    p = jstr(out, p, max_len, vga_is_spr_2x() ? "true" : "false");
     p = jstr(out, p, max_len, ",\"frames\":");
     p = ji32(out, p, max_len, (int32_t)((st >> 24) & 0xFFu));
     return (int)jstr(out, p, max_len, "}");
@@ -1149,22 +1153,41 @@ static int handle_api(const char *method, const char *path, const char *query,
 
     if (str_eq(method, "POST") && str_eq(path, "/api/vga")) {
         char m[16] = "";
-        if (http_json_get_str(jb, "mode", m, sizeof(m)) < 1) {
+        int32_t s2x = -1;
+        int has_m   = (http_json_get_str(jb, "mode", m, sizeof(m)) >= 1);
+        int has_s2x = (http_json_get_int(jb, "spr_2x", &s2x) == 0);
+        if (!has_m && !has_s2x) {
             *status_code_out = 400;
             return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"bad_mode\"}");
         }
-        int nm = -1;
-        if (str_eq(m, "auto"))      nm = VGA_MODE_AUTO;
-        else if (str_eq(m, "on"))   nm = VGA_MODE_ON;
-        else if (str_eq(m, "off"))  nm = VGA_MODE_OFF;
-        else if (str_eq(m, "bars")) nm = VGA_MODE_BARS;
-        if (nm < 0) {
-            *status_code_out = 400;
-            return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"bad_mode\"}");
+        if (has_m) {
+            int nm = -1;
+            if (str_eq(m, "auto"))      nm = VGA_MODE_AUTO;
+            else if (str_eq(m, "on"))   nm = VGA_MODE_ON;
+            else if (str_eq(m, "off"))  nm = VGA_MODE_OFF;
+            else if (str_eq(m, "bars")) nm = VGA_MODE_BARS;
+            if (nm < 0) {
+                *status_code_out = 400;
+                return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"bad_mode\"}");
+            }
+            vga_set_mode(nm);
         }
-        vga_set_mode(nm);
+        if (has_s2x)
+            vga_set_spr_2x(s2x != 0);
         update_vga_display(net_now_ms());
         return get_vga_json(json_out, max_json);
+    }
+
+    if (str_eq(method, "POST") && str_eq(path, "/api/vga/art")) {
+        if (vga_set_art_rgb565(body, body_len) != 0) {
+            *status_code_out = 400;
+            return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"bad_art_size\"}");
+        }
+        uint32_t p = jstr(json_out, 0u, max_json, "{\"ok\":true,\"bytes\":");
+        p = ji32(json_out, p, max_json, (int32_t)body_len);
+        p = jstr(json_out, p, max_json, ",\"spr_2x\":");
+        p = jstr(json_out, p, max_json, vga_is_spr_2x() ? "true" : "false");
+        return (int)jstr(json_out, p, max_json, "}");
     }
 
     if (str_eq(method, "POST") && str_eq(path, "/api/system/reboot")) {

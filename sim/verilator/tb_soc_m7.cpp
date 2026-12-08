@@ -265,7 +265,7 @@ int main(int argc, char **argv)
     std::string uart_log;
 
     enum Stage {
-        S_DHCP = 0, S_GET_SLEEP, S_POST_ON, S_WAIT_FRAME_ON,
+        S_DHCP = 0, S_GET_DIAG, S_GET_SLEEP, S_POST_ON, S_WAIT_FRAME_ON,
         S_GET_ON, S_POST_BARS, S_WAIT_BARS,
         S_POST_OFF, S_GET_OFF, S_DONE
     };
@@ -277,7 +277,7 @@ int main(int argc, char **argv)
     int prev_vsync = 0;
     uint64_t wait_target_cyc = 0;
 
-    bool sleep_ok = false, frame_ok = false, bars_ok = false, off_ok = false;
+    bool diag_ok = false, sleep_ok = false, frame_ok = false, bars_ok = false, off_ok = false;
 
     uint64_t cur_cyc = 0;
     auto send_http = [&](const std::string &req_str) {
@@ -440,7 +440,17 @@ int main(int argc, char **argv)
             http_cli.retransmit(phy, cyc);
 
         if (st == S_DHCP && uart_log.find("NET READY 192.0.2.199") != std::string::npos) {
-            std::printf("\n[TB_M7] DHCP OK @ cyc=%llu -> check headless sleep\n", (unsigned long long)cyc);
+            std::printf("\n[TB_M7] DHCP OK @ cyc=%llu -> check /diag route & headless sleep\n", (unsigned long long)cyc);
+            st = S_GET_DIAG;
+            send_http("GET /diag HTTP/1.0\r\n\r\n");
+        } else if (st == S_GET_DIAG && !http_cli.active && http_cli.peer_fin) {
+            std::string rb(http_cli.rx.begin(), http_cli.rx.end());
+            if (rb.find("200 OK") == std::string::npos ||
+                rb.find("Content-Encoding: gzip") == std::string::npos) {
+                std::fprintf(stderr, "FAIL GET /diag check!\n");
+                return 1;
+            }
+            diag_ok = true;
             st = S_GET_SLEEP;
             send_http("GET /api/vga HTTP/1.0\r\n\r\n");
         } else if (st == S_GET_SLEEP && !http_cli.active && http_cli.peer_fin) {
@@ -470,6 +480,7 @@ int main(int argc, char **argv)
         } else if (st == S_GET_ON && !http_cli.active && http_cli.peer_fin) {
             std::string rb(http_cli.rx.begin(), http_cli.rx.end());
             if (rb.find("\"enabled\":true") == std::string::npos ||
+                rb.find("\"sprite\":true") == std::string::npos ||
                 rb.find("\"overrun\":false") == std::string::npos) {
                 std::fprintf(stderr, "FAIL GET /api/vga active status: %s\n", rb.c_str());
                 return 1;
@@ -485,7 +496,7 @@ int main(int argc, char **argv)
             std::fwrite(frame_rgb.data(), 1, frame_rgb.size(), ppm);
             std::fclose(ppm);
 
-            std::set<uint32_t> uniq_colors;
+            std::set<uint32_t> uniq_colors, spr_colors;
             for (uint32_t y = 0; y < 480u; y++) {
                 for (uint32_t x = 0; x < 640u; x++) {
                     size_t idx = (y * 640u + x) * 3u;
@@ -502,12 +513,16 @@ int main(int argc, char **argv)
                     }
                     uint32_t rgb = ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
                     uniq_colors.insert(rgb);
+                    if (x >= 24u && x < 280u && y >= 80u && y < 336u)
+                        spr_colors.insert(rgb);
                 }
             }
             std::printf("[TB_M7] Safe border verified (x<16 || x>=624 || y<16 || y>=464 == #001122)\n");
-            std::printf("[TB_M7] Captured 640x480 PPM (%zu unique RGB colors) -> test bars\n", uniq_colors.size());
-            if (uniq_colors.size() < 8u) {
-                std::fprintf(stderr, "FAIL insufficient color diversity (%zu)\n", uniq_colors.size());
+            std::printf("[TB_M7] Captured 640x480 PPM (%zu total colors, %zu sprite colors) -> test bars\n",
+                        uniq_colors.size(), spr_colors.size());
+            if (uniq_colors.size() < 64u || spr_colors.size() < 64u) {
+                std::fprintf(stderr, "FAIL insufficient color diversity (total=%zu spr=%zu)\n",
+                             uniq_colors.size(), spr_colors.size());
                 return 1;
             }
             frame_ok = true;
@@ -542,14 +557,14 @@ int main(int argc, char **argv)
 
     delete top;
 
-    if (st != S_DONE || !sleep_ok || !frame_ok || !bars_ok || !off_ok) {
-        std::fprintf(stderr, "FAIL M7 Verilator st=%d sleep=%d frame=%d bars=%d off=%d\n",
-                     (int)st, sleep_ok, frame_ok, bars_ok, off_ok);
+    if (st != S_DONE || !diag_ok || !sleep_ok || !frame_ok || !bars_ok || !off_ok) {
+        std::fprintf(stderr, "FAIL M7 Verilator st=%d diag=%d sleep=%d frame=%d bars=%d off=%d\n",
+                     (int)st, diag_ok, sleep_ok, frame_ok, bars_ok, off_ok);
         return 1;
     }
 
-    std::printf("[TB_M7] sleep=%d frame=%d bars=%d off=%d -> build/vga_m7_frame.ppm\n",
-                sleep_ok, frame_ok, bars_ok, off_ok);
+    std::printf("[TB_M7] diag=%d sleep=%d frame=%d bars=%d off=%d -> build/vga_m7_frame.ppm\n",
+                diag_ok, sleep_ok, frame_ok, bars_ok, off_ok);
     std::printf("ALL VERILATOR M7 VGA DISPLAY CHECKS PASSED\n");
     return 0;
 }
