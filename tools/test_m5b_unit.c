@@ -721,12 +721,124 @@ static void test_tcp_window_update(void)
     assert(net_tcp_avail(g_zw_sock) == (NET_TCP_RX_SIZE - 20000u + sizeof(seg)));
 }
 
+static void test_http_net_route_and_timeouts(void)
+{
+    uint32_t dip = net_ip4(192, 0, 2, 199);
+    uint32_t hip = net_ip4(192, 0, 2, 1);
+    uint32_t t_us = 1000000u;
+    net_test_set_time_us(t_us);
+    net_init(DUT_MAC, dip, net_ip4(255, 255, 255, 0), hip, hip);
+    http_app_ops_t ops = {
+        .get_status_json = mock_status_json,
+        .handle_api      = mock_handle_api,
+        .ws_on_open      = mock_ws_open,
+        .ws_on_frame     = mock_ws_frame,
+        .ws_on_close     = mock_ws_close,
+        .index_gz        = (const uint8_t *)TEST_GZ,
+        .index_gz_len    = 12u,
+        .ctx             = 0
+    };
+    http_server_init(&ops);
+
+    /* 1) Repeated GET /network requests without client FIN must not leak FIN_WAIT_2 sockets. */
+    for (uint16_t k = 0u; k < 14u; k++) {
+        uint16_t port = (uint16_t)(53000u + k);
+        uint32_t hseq = 0x50000u + (uint32_t)k * 0x1000u;
+        g_cap_cnt = 0;
+        send_host_tcp(hip, dip, port, 80u, hseq++, 0u, 0x02u, 0, 0u);
+        assert(g_cap_cnt == 1u && (g_cap[0][47] & 0x12u) == 0x12u);
+        uint32_t dseq = rd32be(g_cap[0] + 38);
+        const char *req = "GET /network HTTP/1.1\r\nHost: 192.0.2.199\r\n\r\n";
+        g_cap_cnt = 0;
+        send_host_tcp(hip, dip, port, 80u, hseq, dseq + 1u, 0x18u, req, (uint32_t)strlen(req));
+        hseq += (uint32_t)strlen(req);
+        g_cap_cnt = 0;
+        http_server_poll();
+        int saw_200 = 0;
+        uint32_t srv_end_seq = dseq + 1u;
+        for (uint32_t i = 0; i < g_cap_cnt; i++) {
+            uint32_t pay_off = 54u;
+            uint32_t plen = (g_cap_len[i] > pay_off) ? (g_cap_len[i] - pay_off) : 0u;
+            srv_end_seq = rd32be(g_cap[i] + 38) + plen + ((g_cap[i][47] & 0x01u) ? 1u : 0u);
+            if (plen >= 15u && memcmp(g_cap[i] + pay_off, "HTTP/1.0 200 OK", 15u) == 0)
+                saw_200 = 1;
+        }
+        assert(saw_200 == 1);
+        /* ACK HTTP payload -> server sends FIN+ACK (FIN_WAIT_1). */
+        g_cap_cnt = 0;
+        send_host_tcp(hip, dip, port, 80u, hseq, srv_end_seq, 0x10u, 0, 0u);
+        assert(g_cap_cnt == 1u && (g_cap[0][47] & 0x01u) != 0u);
+        /* ACK server FIN without sending client FIN -> puts socket in FIN_WAIT_2. */
+        send_host_tcp(hip, dip, port, 80u, hseq, srv_end_seq + 1u, 0x10u, 0, 0u);
+    }
+
+    /* Advance 2.5s so FIN_WAIT_2 timer expires and cleans remaining sockets cleanly. */
+    t_us += 2500000u;
+    net_test_set_time_us(t_us);
+    net_poll();
+    http_server_poll();
+
+    /* 2) Idle HCONN_RECV_HDR expires after > 5s and closes connection with FIN. */
+    g_cap_cnt = 0;
+    uint32_t iseq = 0x70000u;
+    send_host_tcp(hip, dip, 53900u, 80u, iseq++, 0u, 0x02u, 0, 0u);
+    assert(g_cap_cnt == 1u);
+    uint32_t idseq = rd32be(g_cap[0] + 38);
+    send_host_tcp(hip, dip, 53900u, 80u, iseq, idseq + 1u, 0x18u, "GET /", 5u);
+    http_server_poll();
+    g_cap_cnt = 0;
+    t_us += 5500000u;
+    net_test_set_time_us(t_us);
+    http_server_poll();
+    int saw_idle_fin = 0;
+    for (uint32_t i = 0; i < g_cap_cnt; i++) {
+        if (rd16be(g_cap[i] + 36) == 53900u && (g_cap[i][47] & 0x01u) != 0u)
+            saw_idle_fin = 1;
+    }
+    assert(saw_idle_fin == 1);
+
+    /* 3) Opening 3rd SSE stream evicts the oldest SSE connection. */
+    for (uint16_t k = 0u; k < 3u; k++) {
+        t_us += 20000u;
+        net_test_set_time_us(t_us);
+        uint16_t port = (uint16_t)(54000u + k);
+        uint32_t hseq = 0x80000u + (uint32_t)k * 0x1000u;
+        g_cap_cnt = 0;
+        send_host_tcp(hip, dip, port, 80u, hseq++, 0u, 0x02u, 0, 0u);
+        assert(g_cap_cnt == 1u);
+        uint32_t dseq = rd32be(g_cap[0] + 38);
+        const char *req = "GET /api/events HTTP/1.0\r\n\r\n";
+        send_host_tcp(hip, dip, port, 80u, hseq, dseq + 1u, 0x18u, req, (uint32_t)strlen(req));
+        hseq += (uint32_t)strlen(req);
+        g_cap_cnt = 0;
+        http_server_poll();
+        uint32_t sse_end = dseq + 1u;
+        int evicted_oldest = 0;
+        for (uint32_t i = 0; i < g_cap_cnt; i++) {
+            uint16_t dp = rd16be(g_cap[i] + 36);
+            if (dp == port) {
+                uint32_t plen = (g_cap_len[i] > 54u) ? (g_cap_len[i] - 54u) : 0u;
+                sse_end = rd32be(g_cap[i] + 38) + plen;
+            }
+            if (k == 2u && dp == 54000u && (g_cap[i][47] & 0x01u) != 0u)
+                evicted_oldest = 1;
+        }
+        if (k < 2u) {
+            send_host_tcp(hip, dip, port, 80u, hseq, sse_end, 0x10u, 0, 0u);
+        } else {
+            assert(evicted_oldest == 1);
+        }
+    }
+    net_test_set_time_us(0u);
+}
+
 int main(void)
 {
     test_mdns_icmp_apipa();
     test_http_tcp_and_sse();
     test_parsers_and_slimproto();
     test_tcp_window_update();
+    test_http_net_route_and_timeouts();
     test_fat32_delete();
     printf("PASS: test_m5b_unit verified APIPA, ARP, ICMP, mDNS panotune.local, TCP HTTP/WS, FAT32 R/W/Delete, M3U/PLS, and SlimProto.\n");
     return 0;

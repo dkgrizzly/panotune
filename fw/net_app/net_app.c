@@ -337,13 +337,13 @@ static void usb_hid_service(void)
     }
 }
 
+static uint16_t g_vu_l = 0u, g_vu_r = 0u;
+
 static int get_status_json(char *out, uint32_t max_len, void *ctx)
 {
     (void)ctx;
     uint8_t mac[6];
     net_get_mac(mac);
-    uint16_t pl = 0u, pr = 0u;
-    audio_dma_get_peaks(&pl, &pr, 0);
 
     uint32_t p = 0u;
     p = jstr(out, p, max_len, "{\"ip\":\""); p = jip(out, p, max_len, net_get_ip());
@@ -360,8 +360,8 @@ static int get_status_json(char *out, uint32_t max_len, void *ctx)
     p = jstr(out, p, max_len, ",\"bass\":"); p = ji32(out, p, max_len, g_bass);
     p = jstr(out, p, max_len, ",\"treble\":"); p = ji32(out, p, max_len, g_treble);
     p = jstr(out, p, max_len, ",\"route\":\""); p = jstr(out, p, max_len, g_route);
-    p = jstr(out, p, max_len, "\",\"peak_l\":"); p = ji32(out, p, max_len, pl);
-    p = jstr(out, p, max_len, ",\"peak_r\":"); p = ji32(out, p, max_len, pr);
+    p = jstr(out, p, max_len, "\",\"peak_l\":"); p = ji32(out, p, max_len, g_vu_l);
+    p = jstr(out, p, max_len, ",\"peak_r\":"); p = ji32(out, p, max_len, g_vu_r);
     p = jstr(out, p, max_len, ",\"frames\":"); p = ji32(out, p, max_len, (int32_t)stream_get_frames_decoded());
     p = jstr(out, p, max_len, ",\"bytes_in\":"); p = ji32(out, p, max_len, (int32_t)stream_get_bytes_in());
     p = jstr(out, p, max_len, ",\"underruns\":"); p = ji32(out, p, max_len, (int32_t)REG_AUD_UNDERRUNS);
@@ -1441,6 +1441,7 @@ void app_main(void)
     http_server_init(&hops);
 
     int announced_ip = 0;
+    uint32_t next_vu_ms = 0u;
     for (;;) {
         net_poll();
         if (!announced_ip && net_is_ready()) {
@@ -1460,6 +1461,12 @@ void app_main(void)
         usb_hid_service();
         stream_pump();
         upload_service_pump();
+
+        uint32_t ms_now = net_now_ms();
+        if ((int32_t)(ms_now - next_vu_ms) >= 0) {
+            audio_dma_get_peaks(&g_vu_l, &g_vu_r, 1);
+            next_vu_ms = ms_now + 100u;
+        }
 
         uint32_t now = REG_TIME_US_LO;
         uint32_t led = net_is_ready()

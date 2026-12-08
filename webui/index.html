@@ -45,6 +45,7 @@ nav a.act{color:var(--fg);background:#1e293b;border-color:var(--bd)}
     <h1>PanoTune</h1>
     <nav>
       <a id="nav-main" href="/">Player</a>
+      <a id="nav-net" href="/network">Network &amp; Modules</a>
       <a id="nav-files" href="/files">USB Files</a>
     </nav>
   </div>
@@ -71,13 +72,13 @@ nav a.act{color:var(--fg);background:#1e293b;border-color:var(--bd)}
   <section id="c-aud" class="card hd">
     <h2>Audio &amp; EQ (WM8750BL)</h2>
     <label>Volume: <span id="vol_v">85</span>%
-      <input id="vol" type="range" min="0" max="100" value="85" onchange="sendAudio()">
+      <input id="vol" type="range" min="0" max="100" value="85" oninput="onAudInput()" onchange="sendAudio()">
     </label>
     <label>Bass (-6..+6): <span id="bass_v">0</span>
-      <input id="bass" type="range" min="-6" max="6" value="0" onchange="sendAudio()">
+      <input id="bass" type="range" min="-6" max="6" value="0" oninput="onAudInput()" onchange="sendAudio()">
     </label>
     <label>Treble (-6..+6): <span id="treb_v">0</span>
-      <input id="treb" type="range" min="-6" max="6" value="0" onchange="sendAudio()">
+      <input id="treb" type="range" min="-6" max="6" value="0" oninput="onAudInput()" onchange="sendAudio()">
     </label>
     <div class="row">
       <select id="route" onchange="sendAudio()">
@@ -195,7 +196,7 @@ nav a.act{color:var(--fg);background:#1e293b;border-color:var(--bd)}
 </div>
 <script>
 const g=id=>document.getElementById(id);
-let muted=0,usbPath='/',delTarget=null,activeWs=null;
+let muted=0,usbPath='/',delTarget=null,activeWs=null,audTmr=null,audHold=0;
 const TRASH_SVG='<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4h6v2"/></svg>';
 function fmtSz(n){return n>=1048576?(n/1048576).toFixed(1)+' MB':n>=1024?(n/1024).toFixed(1)+' KB':n+' B';}
 function isAudio(n){return /\.(wav|flac|mp3)$/i.test(n);}
@@ -211,9 +212,24 @@ function applyStatus(s){
   g('frames').textContent=s.frames;g('underruns').textContent=s.underruns;
   g('vul').style.width=Math.min(100,Math.round((s.peak_l||0)*100/32767))+'%';
   g('vur').style.width=Math.min(100,Math.round((s.peak_r||0)*100/32767))+'%';
+  if(Date.now()>audHold){
+    if(s.vol!==undefined){g('vol').value=s.vol;g('vol_v').textContent=s.vol;}
+    if(s.bass!==undefined){g('bass').value=s.bass;g('bass_v').textContent=s.bass;}
+    if(s.treble!==undefined){g('treb').value=s.treble;g('treb_v').textContent=s.treble;}
+    if(s.route)g('route').value=s.route;
+  }
   muted=s.mute?1:0;g('mutebtn').textContent=muted?'Unmute':'Mute';
 }
+function onAudInput(){
+  audHold=Date.now()+600;
+  g('vol_v').textContent=g('vol').value;
+  g('bass_v').textContent=g('bass').value;
+  g('treb_v').textContent=g('treb').value;
+  clearTimeout(audTmr);
+  audTmr=setTimeout(sendAudio,80);
+}
 function sendAudio(){
+  clearTimeout(audTmr);audHold=Date.now()+600;
   const v=+g('vol').value,b=+g('bass').value,t=+g('treb').value;
   g('vol_v').textContent=v;g('bass_v').textContent=b;g('treb_v').textContent=t;
   post('/api/audio',{volume:v,bass:b,treble:t,mute:muted,route:g('route').value});
@@ -384,10 +400,13 @@ if(pg==='/factory'){
   loadUsb('/',0);
   const es=new EventSource('/api/events');
   es.onmessage=e=>{try{applyStatus(JSON.parse(e.data));}catch(_){}};
+}else if(pg==='/network'||pg==='/streaming'){
+  g('nav-net').classList.add('act');
+  show(['c-mod']);
+  loadMods();
 }else{
   g('nav-main').classList.add('act');
-  show(['c-now','c-aud','c-mod']);
-  loadMods();
+  show(['c-now','c-aud']);
   const es=new EventSource('/api/events');
   es.onmessage=e=>{try{applyStatus(JSON.parse(e.data));}catch(_){}};
 }

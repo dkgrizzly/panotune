@@ -938,7 +938,8 @@ static int tcp_alloc_sock(void)
     for (int i = 0; i < (int)NET_MAX_TCP_SOCKS; i++) {
         if (g_socks[i].state == TCP_CLOSED)
             return i;
-        if (g_socks[i].state == TCP_TIME_WAIT) {
+        if (g_socks[i].state == TCP_TIME_WAIT ||
+            g_socks[i].state == TCP_FIN_WAIT_2) {
             int32_t rem = (int32_t)(g_socks[i].tw_deadline_ms - now);
             if (tw_id < 0 || rem < oldest_tw) {
                 tw_id     = i;
@@ -1075,9 +1076,10 @@ static void tcp_rx(uint32_t src_ip, const uint8_t *seg, uint32_t len)
         } else if (adv > 0 && s->fin_sent && ack == s->snd_nxt) {
             s->snd_una         = ack;
             s->rtx_deadline_ms = 0u;
-            if (s->state == TCP_FIN_WAIT_1)
-                s->state = TCP_FIN_WAIT_2;
-            else if (s->state == TCP_LAST_ACK) {
+            if (s->state == TCP_FIN_WAIT_1) {
+                s->state          = TCP_FIN_WAIT_2;
+                s->tw_deadline_ms = net_now_ms() + 2000u;
+            } else if (s->state == TCP_LAST_ACK) {
                 tcp_free_sock(s);
                 return;
             }
@@ -1130,7 +1132,7 @@ static void tcp_timers(void)
         tcp_sock_t *s = &g_socks[i];
         if (s->state == TCP_CLOSED)
             continue;
-        if (s->state == TCP_TIME_WAIT) {
+        if (s->state == TCP_TIME_WAIT || s->state == TCP_FIN_WAIT_2) {
             if ((int32_t)(now - s->tw_deadline_ms) >= 0)
                 tcp_free_sock(s);
             continue;

@@ -382,7 +382,8 @@ static void dispatch_request(int idx, const uint8_t *body, uint32_t body_len)
 
     if (s_eq(c->method, "GET") &&
         (s_eq(c->path, "/") || s_eq(c->path, "/index.html") ||
-         s_eq(c->path, "/files") || s_eq(c->path, "/factory"))) {
+         s_eq(c->path, "/files") || s_eq(c->path, "/network") ||
+         s_eq(c->path, "/streaming") || s_eq(c->path, "/factory"))) {
         if (g_ops.index_gz && g_ops.index_gz_len > 0u) {
             send_http_reply(c->sock, 200, "text/html; charset=utf-8", "gzip",
                             g_ops.index_gz, g_ops.index_gz_len);
@@ -394,6 +395,18 @@ static void dispatch_request(int idx, const uint8_t *body, uint32_t body_len)
     }
 
     if (s_eq(c->method, "GET") && s_eq(c->path, "/api/events")) {
+        int sse_cnt = 0;
+        int oldest_sse = -1;
+        for (int k = 0; k < (int)HTTP_MAX_CONNS; k++) {
+            if (k != idx && g_conns[k].state == HCONN_SSE) {
+                sse_cnt++;
+                if (oldest_sse < 0 ||
+                    (int32_t)(g_conns[k].start_ms - g_conns[oldest_sse].start_ms) < 0)
+                    oldest_sse = k;
+            }
+        }
+        if (sse_cnt >= 2 && oldest_sse >= 0)
+            conn_close(oldest_sse);
         static const char sse_hdr[] =
             "HTTP/1.0 200 OK\r\nContent-Type: text/event-stream\r\n"
             "Cache-Control: no-cache\r\nAccess-Control-Allow-Origin: *\r\n\r\n";
@@ -584,6 +597,8 @@ void http_server_poll(void)
                 }
             } else if (c->hdr_len >= HTTP_HDR_BUF_SIZE - 1u || ts == TCP_CLOSE_WAIT) {
                 send_http_reply(c->sock, 400, "application/json", 0, "{\"error\":\"bad_hdr\"}", 19u);
+                conn_close(i);
+            } else if ((int32_t)(now - c->start_ms) > 5000) {
                 conn_close(i);
             }
         } else if (c->state == HCONN_RECV_BODY) {

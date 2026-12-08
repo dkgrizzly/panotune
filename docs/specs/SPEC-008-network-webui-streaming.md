@@ -53,11 +53,12 @@ Zero-wait scratchpad (`0x3000_0000`, 16 KB) holds MP3 decoder hot scratch tables
 
 | Method & Path | Response / Effect |
 | :--- | :--- |
-| `GET /` | Gzip-compressed Web UI Player page (`Content-Encoding: gzip`, `text/html; charset=utf-8`): Now Playing, Audio/EQ, dynamic Network Streaming panels (`.hd` hidden unless the matching `.pmod` proto is active in `/api/modules`), and Runtime Modules |
+| `GET /` | Gzip-compressed Web UI Player page (`Content-Encoding: gzip`, `text/html; charset=utf-8`): Now Playing + live VU meters and WM8750BL Audio/EQ controls (synced via `/api/status` & SSE with debounced `oninput` slider updates) |
+| `GET /network` | Gzip-compressed Web UI Network & Modules page (`GET /streaming` alias, linked in header `<nav>`): Runtime `.pmod` upload/unload and dynamic Network Streaming panels (`.hd` hidden unless the matching `.pmod` proto is active in `/api/modules`) |
 | `GET /files` | Gzip-compressed Web UI USB Files page (linked in UI header): FAT32 directory browser & track playback + Now Playing controls |
 | `GET /factory` | Gzip-compressed Web UI Factory Config page (unlisted URL): SPI Flash `PTCF` MAC/static-IP editor & Reboot |
-| `GET /api/status` | JSON telemetry: IP, MAC, state, protocol, codec, rate, title, url, vol, mute, eq, route, VU peaks, underruns, `rx_drops`, bytes, frames |
-| `GET /api/events` | Server-Sent Events (`text/event-stream`), pushing status JSON on connect & every ~200 ms |
+| `GET /api/status` | JSON telemetry: IP, MAC, state, protocol, codec, rate, title, url, vol, mute, bass, treble, route, 100 ms sampled & cleared VU peaks (`peak_l`, `peak_r`), underruns, `rx_drops`, bytes, frames |
+| `GET /api/events` | Server-Sent Events (`text/event-stream`), pushing status JSON on connect & every ~200 ms (capped at 2 concurrent SSE streams; oldest closes on overflow) |
 | `POST /api/transport` | JSON `{"action":"play"|"pause"|"stop"}` |
 | `POST /api/audio` | JSON fields `volume` (`0..100`), `mute` (`0|1`), `bass` (`-6..+6`), `treble` (`-6..+6`), `route` (`both|hp|spk`) |
 | `GET /api/usb/files` | JSON directory listing (`?path=/...&rescan=1`) with `mounted`, `devs`, `blocks`, `vendor`, `entries`, and `files` |
@@ -72,6 +73,8 @@ Zero-wait scratchpad (`0x3000_0000`, 16 KB) holds MP3 decoder hot scratch tables
 | `GET /api/config` | Current `PTCF` MAC/flags/static IP/mask/gw, valid CRC status, and SPI flash `res`/`rdid`/`rdsr` |
 | `POST /api/config/factory` | JSON `{"mac":"00:1C:02:BE:EF:99","flags":0,"ip":"...","mask":"...","gw":"..."}` (supports `?dry_run=1`) |
 | `POST /api/system/reboot` | Schedule clean SoC soft reset (`REG_SOFT_RESET`) after HTTP response completes |
+
+Socket lifecycle protections: `net_stack.c` bounds `TCP_FIN_WAIT_2` sockets with a 2 s `tw_deadline_ms` expiry and reclaims them alongside `TCP_TIME_WAIT`, while `http_server.c` times out idle `HCONN_RECV_HDR` connections after 5 s and caps concurrent SSE connections at 2.
 
 ---
 

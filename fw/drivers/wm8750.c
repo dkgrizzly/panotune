@@ -86,10 +86,10 @@ static uint8_t eq_db_to_code(int8_t db)
 {
     if (db == 0)
         return 0x0Fu; // Bypass / flat
-    // Map +9..-6 dB in 1.5 dB steps to datasheet codes 1..14
-    int code = 7 - ((int)(db * 2) / 3);
-    if (code < 1) code = 1;
-    if (code > 14) code = 14;
+    // Map +9..-6 dB in 1.5 dB steps to datasheet linear codes 0..10
+    int code = 6 - ((int)(db * 2) / 3);
+    if (code < 0) code = 0;
+    if (code > 10) code = 10;
     return (uint8_t)code;
 }
 
@@ -102,7 +102,7 @@ int wm8750_init(uint32_t sample_rate_hz, int is_24bit)
 
     // Power VMID (50k) + VREF, then enable DACs & output route
     rc |= wm8750_write_reg(WM_R25_PWR1, 0x0C0u);
-    rc |= wm8750_write_reg(WM_R23_ADD1, 0x1C0u); // VSEL=3 (3.3V), TOEN=1
+    rc |= wm8750_write_reg(WM_R23_ADD1, 0x1C1u); // VSEL=3 (3.3V), TOEN=1
     rc |= wm8750_set_route(WM8750_ROUTE_BOTH);
     rc |= wm8750_set_rate(sample_rate_hz, is_24bit);
 
@@ -134,7 +134,7 @@ int wm8750_set_volume(uint8_t vol_pct)
     g_volume = vol_pct;
     // Map 0..100% -> 0 (mute) or 0x30..0x79 (-73 dB .. 0 dB)
     uint16_t code = (vol_pct == 0u) ? 0u : (uint16_t)(0x30u + (((uint32_t)vol_pct * (0x79u - 0x30u)) / 100u));
-    uint16_t regv = 0x180u | code; // Zero-cross + Volume Update
+    uint16_t regv = 0x100u | code; // Immediate Volume Update (no ZC stall when silent)
     int rc = wm8750_write_reg(WM_R2_LOUT1_VOL, regv);
     rc |= wm8750_write_reg(WM_R3_ROUT1_VOL, regv);
     rc |= wm8750_write_reg(WM_R40_LOUT2_VOL, regv);
