@@ -365,6 +365,7 @@ static int get_status_json(char *out, uint32_t max_len, void *ctx)
     p = jstr(out, p, max_len, ",\"frames\":"); p = ji32(out, p, max_len, (int32_t)stream_get_frames_decoded());
     p = jstr(out, p, max_len, ",\"bytes_in\":"); p = ji32(out, p, max_len, (int32_t)stream_get_bytes_in());
     p = jstr(out, p, max_len, ",\"underruns\":"); p = ji32(out, p, max_len, (int32_t)REG_AUD_UNDERRUNS);
+    p = jstr(out, p, max_len, ",\"rx_drops\":"); p = ji32(out, p, max_len, (int32_t)REG_ETH_RX_DROPS);
     p = jstr(out, p, max_len, "}");
     return (int)p;
 }

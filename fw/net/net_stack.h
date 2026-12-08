@@ -45,6 +45,7 @@ static inline uint32_t net_ip4(uint8_t a, uint8_t b, uint8_t c, uint8_t d)
 
 void     net_init(const uint8_t mac[6], uint32_t ip, uint32_t mask, uint32_t gw, uint32_t dns);
 void     net_poll(void);
+void     net_poll_rx(void);
 uint32_t net_now_ms(void);
 
 int      net_is_ready(void);

@@ -2,6 +2,7 @@
 // PanoTune Shared Streaming Codec + Circular LPDDR I2S DMA Engine
 
 #include "stream_engine.h"
+#include "net_stack.h"
 #include "panotune_regs.h"
 #include "idt_ics307.h"
 #include "wm8750.h"
@@ -156,12 +157,12 @@ static uint32_t dma_sync_queued(void)
     if (dt_us > 300000u || step >= g_dma_queued) {
         if (!g_eos || stream_in_avail() > 0u || g_skip_bytes > 0u) {
             uint32_t idx = rd >> 2;
-            for (uint32_t i = 0u; i < 256u; i++) {
+            for (uint32_t i = 0u; i < 1024u; i++) {
                 STREAM_DMA_UNCACHED[idx] = 0u;
                 idx = (idx + 1u) & (STREAM_DMA_FRAMES - 1u);
             }
             g_dma_wr_off = idx << 2;
-            g_dma_queued = 1024u;
+            g_dma_queued = 4096u;
         } else {
             g_dma_queued = 0u;
         }
@@ -177,6 +178,8 @@ static void write_dma_frames(const uint32_t *lr, uint32_t n_frames)
     for (uint32_t i = 0u; i < n_frames; i++) {
         STREAM_DMA_UNCACHED[wr_idx] = lr[i];
         wr_idx = (wr_idx + 1u) & (STREAM_DMA_FRAMES - 1u);
+        if ((i & 1023u) == 1023u)
+            net_poll_rx();
     }
     g_dma_wr_off  = wr_idx << 2;
     g_frames_dec += n_frames;
@@ -205,6 +208,7 @@ static void start_audio_hw(uint32_t sr)
 
 void stream_init(void)
 {
+    flac_set_yield_cb(net_poll_rx);
     stream_reset("idle", "");
 }
 
@@ -638,6 +642,8 @@ void stream_pump(void)
 
         if (produced == 0u)
             break;
+        if (produced >= 2048u)
+            net_poll_rx();
         write_dma_frames(g_pcm_tmp, produced);
         if (g_codec == STREAM_CODEC_FLAC || g_codec == STREAM_CODEC_MP3)
             break;

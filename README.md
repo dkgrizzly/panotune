@@ -7,14 +7,14 @@
 | Milestone | Scope | Status |
 | :--- | :--- | :--- |
 | **M0** | Toolchain, Pin Constraints, DirtyJTAG SRAM Smoke Test | Complete (Hardware Verified) |
-| **M1** | Hazard3 RV32IMC SoC, 8 KB I$/4 KB D$, 16 KB Scratchpad SRAM, SPI Bootloader | Complete (Hardware Verified) |
+| **M1** | Hazard3 RV32IMC SoC, 16 KB I$/8 KB D$, 16 KB Scratchpad SRAM, SPI Bootloader | Complete (Hardware Verified) |
 | **M2** | Clean-Room Verilog Mobile LPDDR Controller (32 MB `MT46H8M32LFB5-6`) | Complete (Hardware Verified) |
 | **M3** | Audio Subsystem (`IDT ICS307M`, `WM8750BL`, I2S DMA + VU/Slip) & WAV/FLAC/MP3 Codecs | Complete (Hardware Verified) |
 | **M4** | USB Host (`ISP1760` + `USB2513`), FAT32, HID Media Keys & `*.pmod` Module Loader | Complete (Hardware Verified) |
 | **M5a** | 10/100 MII Ethernet MAC (`KSZ8721BL`), MDIO, `PTCF` Config & UDP Netboot/Console | Complete (Hardware Verified) |
-| **M5b** | Bare-Metal TCP/IP, mDNS (`panotune.local`), Gzipped Web UI, REST/SSE, Icecast & SlimProto | Complete (Hardware Verified) |
-| **M6** | Loadable Streaming Protocol Modules (`snapcast.pmod`, `rtp_udp.pmod`) | Complete (Hardware Verified) |
-| **M7** | Optional Tile/Text VGA Display & Live VU Visualizer (`TI THS8135`) | Planned |
+| **M5b** | Bare-Metal TCP/IP, mDNS (`panotune.local`), Gzipped Web UI & REST/SSE API | Complete (Hardware Verified) |
+| **M6** | Loadable Streaming Protocol Modules (`icecast.pmod`, `slimproto.pmod`, `snapcast.pmod`, `rtp_udp.pmod`) | Complete (Hardware Verified) |
+| **M7** | Optional Text-Only 640×480 4096-Color VGA Display (`TI THS8135`, `<= 3 RAMB16` / 32 KB) | Planned |
 | **M8** | Unified SPI Flash Production Image, Full Integration & Final Release | Planned |
 | **M9** | Loadable Sendspin Synchronized Multi-Room Player Module (`sendspin.pmod`) | Planned |
 | **M10** | Loadable MPD Control Server Module (`mpd.pmod`, port 6600) | Complete (Hardware Verified) |
@@ -29,9 +29,8 @@ See [docs/specs/COMPLIANCE.md](docs/specs/COMPLIANCE.md) for per-requirement ver
 - **Audio Hardware**: Wolfson `WM8750BL` stereo codec clocked via `IDT ICS307M` (`11.2896 MHz` and `12.288 MHz` MCLKs for 44.1 / 48 / 88.2 / 96 kHz, 16/24-bit I2S DMA), master volume, bass/treble EQ, micro-slip clock sync, and headphone/speaker routing.
 - **Built-in Codecs**: Fixed-point **WAV/PCM** (16/24-bit), **FLAC** (16/24-bit lossless), and **MP3** running in real time `< 75%` CPU at 25 MHz.
 - **Network Streaming (`10/100` MII)**:
-  - Built-in **HTTP / Icecast / Shoutcast** (`ICY` metadata, `.m3u` / `.pls` playlists) and **SlimProto / Squeezelite** (Lyrion Music Server).
-  - Loadable **`*.pmod` streaming & control modules**: `snapcast.pmod` (Snapcast Binary Protocol v2 synchronized PCM/FLAC receiver with clock micro-slip), `rtp_udp.pmod` (RFC 3550 RTP audio & raw UDP PCM sink), and `mpd.pmod` (MPD control server on TCP port 6600 supporting `mpc`/MPD clients, queue management, `idle`, and USB library browsing).
-  - Gzip-compressed **Web UI** (`http://panotune.local/`), JSON REST API, live SSE telemetry, paced WebSocket `*.pmod` / USB file upload (`/ws/upload`), `/files` FAT32 file manager, and unlisted `/factory` `PTCF` configuration.
+  - Dynamic **Web UI** (`http://panotune.local/`, protocol panels shown automatically as matching `.pmod` plugins are loaded), JSON REST API, live SSE telemetry, paced WebSocket `*.pmod` / USB file upload (`/ws/upload`), `/files` FAT32 file manager, and unlisted `/factory` `PTCF` configuration.
+  - Loadable **`*.pmod` streaming & control modules**: `icecast.pmod` (**HTTP / Icecast / Shoutcast**, `ICY` metadata, chunked HTTP, `.m3u` / `.pls`), `slimproto.pmod` (**SlimProto / Squeezelite** for Lyrion Music Server), `snapcast.pmod` (Snapcast Binary Protocol v2 synchronized PCM/FLAC receiver with clock micro-slip), `rtp_udp.pmod` (RFC 3550 RTP audio & raw UDP PCM sink), and `mpd.pmod` (MPD control server on TCP port 6600 supporting `mpc`/MPD clients, queue management, `idle`, and USB library browsing).
 - **Standalone FAT32 USB Mode**: Local playback from USB flash drives (`ISP1760` + `USB2513`), runtime `*.pmod` module loading, Pano button + RGB LED controls, and USB HID keyboard media keys.
 
 ---
@@ -53,10 +52,10 @@ Install only the build and programming tools needed to build the FPGA image and 
 # 1. Build the XC3S1600E FPGA bitstream
 make soc-bit
 
-# 2. Build the network audio receiver firmware (Web UI, Icecast, SlimProto)
+# 2. Build the network audio receiver firmware (Web UI, REST/SSE, codec pipeline)
 make fw-net
 
-# 3. Optional: Build loadable *.pmod protocol/control modules (snapcast.pmod, rtp_udp.pmod, mpd.pmod)
+# 3. Build loadable *.pmod protocol/control modules (icecast.pmod, slimproto.pmod, snapcast.pmod, rtp_udp.pmod, mpd.pmod)
 make fw-modules
 
 # 4. Load the bitstream into Panologic G1 FPGA SRAM (does not modify SPI flash)

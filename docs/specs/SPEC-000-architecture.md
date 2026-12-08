@@ -45,7 +45,7 @@
 | :--- | :--- | :--- |
 | `REQ-NET-001` | Clean-room GPLv3 10/100 MII Ethernet MAC + MDIO + dual-port BRAM rings (`KSZ8721BL`) with BRAM DHCP/APIPA/ARP/ICMP netboot + two-way UDP console (`M5a`), extended with lwIP (DHCP, AutoIP, DNS, mDNS `panotune.local`) (`M5b`). | M5a–M5b |
 | `REQ-NET-002` | Built-in gzip-compressed Web UI + JSON REST/SSE API MUST expose transport, volume/EQ, output routing, USB browser, URL/radio presets, protocol switching, `.pmod` upload, and Factory Config `PTCF` SPI flash save (MAC address `0x0F0000`, with built-in fallback MAC). | M5a–M5b |
-| `REQ-NET-003` | Built-in streaming protocols MUST support **HTTP/Icecast/Shoutcast** (ICY metadata, M3U/PLS) and **SlimProto/Squeezelite** (Lyrion Music Server). | M5 |
+| `REQ-NET-003` | Loadable protocol modules MUST support **HTTP/Icecast/Shoutcast** (`icecast.pmod`: ICY metadata, M3U/PLS, chunked HTTP) and **SlimProto/Squeezelite** (`slimproto.pmod`: Lyrion Music Server). | M5 |
 | `REQ-NET-004` | Loadable protocol modules MUST provide **Snapcast client** (`snapcast.pmod`, PCM/FLAC time-synced) and **UDP/RTP PCM sink** (`rtp_udp.pmod`). | M6 |
 | `REQ-NET-005` | Loadable **Sendspin player module** (`sendspin.pmod`) MUST implement `player@v1` (plus optional `metadata@v1`/`controller@v1`) over WebSocket + mandatory Noise `KKpsk2`, `_sendspin._tcp` mDNS discovery, and 2D Kalman + hardware micro-slip sync passing `Sendspin/conformance`. | M9 |
 | `REQ-NET-006` | Loadable **MPD control server module** (`mpd.pmod`, TCP port 6600) MUST expose standard MPD client protocol control for playback, queue, library, and volume. | M10 |
@@ -53,23 +53,25 @@
 ### Optional VGA Display (`REQ-VGA`)
 | ID | Requirement | Target Milestone |
 | :--- | :--- | :--- |
-| `REQ-VGA-001` | Optional BRAM tile/text VGA controller (`640x480@60Hz` / `800x600@60Hz` on `THS8135`) MUST display Now Playing, network/protocol status, live VU/spectrum bars, and USB browser, sleeping cleanly when headless. | M7 |
+| `REQ-VGA-001` | Optional text-only VGA controller (`640x480@60Hz`, 4096-color RGB444 palette, up to 32 KB LPDDR-backed or `<= 3 RAMB16` BRAM budget on `THS8135`) MUST display Now Playing, network/protocol status, live VU/spectrum bars, and USB browser, sleeping cleanly when headless. | M7 |
 
 ---
 
-## 2. FPGA Resource Budget (`XC3S1600E-5FGG320C`)
+## 2. FPGA Resource Usage (`XC3S1600E-5FGG320C`)
 
-| Subsystem | LUT4 (of 29,504) | `RAMB16` (of 36) | `MULT18X18` (of 36) | `DCM_SP` (of 8) |
-| :--- | ---: | ---: | ---: | ---: |
-| Hazard3 RV32IMC + I$/D$ (4 KB + 4 KB) + AHB | ~3,400 | 6 | 4 | — |
-| Boot ROM/SRAM (8 KB) + SPI Flash Master | ~400 | 4 | — | — |
-| Clean Verilog LPDDR Controller (`MT46H8M32LFB5-6`) | ~1,500 | 1 | — | 1 |
-| Audio I2S TX + DMA FIFO + VU + IDT + I2C | ~1,000 | 2 | 0–4 | — |
-| 10/100 MII Ethernet MAC + MDIO + TX/RX DMA | ~1,800 | 4 | — | — |
-| USB `ISP1760` Bridge + Clock/Reset Gen | ~700 | — | — | 2 |
-| Optional VGA Tile/Text + Font + Palette + VU | ~1,200 | 5 | — | — |
-| GPIO / Timers / IRQ / Debug UART | ~400 | — | — | — |
-| **Total Planned** | **~10,400 (35%)** | **22 (61%)** | **4–8 (22%)** | **3 (38%)** |
+Measured post-MAP/PAR utilization for current SoC gateware (M0–M6 + M10):
+
+| Subsystem / Resource | Slice FF (of 29,504) | LUT4 (of 29,504) | `RAMB16` (of 36) | `MULT18X18` (of 36) | `DCM_SP` (of 8) | Notes |
+| :--- | ---: | ---: | ---: | ---: | ---: | :--- |
+| Hazard3 RV32IMC + `icache` (16 KB) + `dcache` (8 KB WT) | — | — | 14 | 4 | — | `u_icache=9` (`8` data + `1` tag), `u_dcache=5` (`4` data + `1` tag) |
+| Zero-Wait Scratchpad (`u_scratch_sram`, 16 KB) | — | — | 8 | — | — | `PORTB_SHARED_RW=0`; MP3 hot state + inner stack trampoline |
+| 10/100 MII Ethernet MAC (`u_eth_mac`) | — | — | 6 | — | — | `4 × 2 KB` RX ring + `2 × 2 KB` TX ring (`RAMB16_S9_S36`) |
+| Boot SRAM (`u_boot_sram`, 8 KB) | — | — | 4 | — | — | `PORTB_SHARED_RW=1` (saves `4 RAMB16` vs dual-port read duplication) |
+| Audio I2S TX + DMA CDC FIFO (`u_audio_i2s`) | — | — | 1 | — | — | `512 × 32` async CDC BRAM (`dp_bram_512x32_cdc`) |
+| LPDDR Controller/PHY + Clocks (`u_clk_rst`) + Bridge/GPIO/UART/SPI | — | — | 0 | — | 2 | `u_dcm_sys` (100/50/25 MHz) + `u_dcm_usb` (24 MHz) |
+| Optional Text-Only VGA (`640×480` 4096-color, M7 Planned) | TBD | TBD | <= 3 | — | — | Fits within the 3 free `RAMB16` (`6 KB`) and/or `32 KB` LPDDR |
+| **Total Actual Used (M0–M6 + M10)** | **5,555 (18%)** | **12,802 (43%)** | **33 (91%)** | **4 (11%)** | **2 (25%)** | **8,053 occupied slices (54%)**, **0 timing errors (`Score: 0`)** |
+| **Available Margin** | **23,949** | **16,702** | **3 (6 KB)** | **32** | **6** | — |
 
 ---
 
@@ -85,25 +87,28 @@
 ### MT46H8M32LFB5-6 Mobile LPDDR (32 MB at `0x4000_0000`, uncached `0x6000_0000`)
 | Address Range | Size | Purpose |
 | :--- | ---: | :--- |
-| `0x4000_0000 – 0x400F_FFFF` | 1 MB | Decompressed core firmware `.text`/`.rodata`/`.data`/`.bss` & heap |
-| `0x4010_0000 – 0x402F_FFFF` | 2 MB | Dynamically loaded `*.pmod` modules (USB or HTTP upload) |
-| `0x4030_0000 – 0x403F_FFFF` | 1 MB | Ethernet DMA descriptor rings & lwIP packet pools |
-| `0x4040_0000 – 0x40FF_FFFF` | 12 MB | Compressed stream ring buffer & FAT32 playlist index cache |
-| `0x4100_0000 – 0x41FF_FFFF` | 16 MB | Decoded PCM / Snapcast & SlimProto time-synchronized jitter buffer |
+| `0x4000_0000 – 0x400F_FFFF` | 1 MB | Decompressed core firmware `.text`/`.rodata`/`.data`/`.bss` & main downward stack (`__stack_top = 0x4010_0000`, `>650 KB` free) |
+| `0x4010_0000 – 0x402F_FFFF` | 2 MB | Dynamically loaded `*.pmod` modules (USB or WebSocket upload) |
+| `0x4030_0000 – 0x4037_7FFF` | 480 KB | Bare-metal TCP RX/TX socket rings (`10 × 48 KB`: `32 KB` RX + `16 KB` TX per socket) |
+| `0x4038_0000 – 0x403B_FFFF` | 256 KB | HTTP / WebSocket `.pmod` upload staging buffer |
+| `0x4040_0000 – 0x4043_FFFF` | 256 KB | Compressed streaming input ring (`stream_engine`) |
+| `0x4100_0000 – 0x4100_FFFF` | 64 KB | Audio I2S DMA circular PCM buffer (uncached alias `0x6100_0000`) |
+| `0x41FF_C000 – 0x41FF_FFFF` | 16 KB | Netboot RX/TX scratch (`0x61FF_C000`) & `boot_info_t` handoff (`0x61FF_F000`) |
 
 ### AHB-Lite SoC Address Map
 | Base Address | Size | Target |
 | :--- | :--- | :--- |
-| `0x0000_0000` | 8 KB | Internal Boot ROM / Tightly Coupled SRAM (`4x RAMB16`) |
+| `0x0000_0000` | 8 KB | Internal Boot ROM / Tightly Coupled SRAM (`4x RAMB16`, `PORTB_SHARED_RW=1`) |
 | `0x1000_0000` | 4 KB | System Control, 1 us Monotonic Sync Timer, IRQ Controller |
 | `0x1000_1000` | 4 KB | GPIO (Button, RGB LEDs, Resets) & Debug UART (115200-8N1) |
 | `0x1000_2000` | 4 KB | SPI Flash Master (`M25P80`) |
 | `0x1000_3000` | 4 KB | IDT ICS307M Controller + I2C Master (`WM8750BL` @ `0x34`, VGA DDC) |
 | `0x1000_4000` | 4 KB | Audio I2S TX, DMA Engine, Sample Counter, Hardware Peak/VU |
-| `0x1000_5000` | 4 KB | Ethernet 10/100 MII MAC, MDIO, TX/RX DMA |
-| `0x1000_6000` | 64 KB | Optional VGA Tile/Text Registers, Palette, Tilemap, Font RAM |
-| `0x2000_0000` | 512 KB | NXP `ISP1760` 16-bit Async Parallel Host Window |
-| `0x4000_0000` | 32 MB | Mobile LPDDR SDRAM (cached; uncached alias at `0x6000_0000`) |
+| `0x1000_5000` | 4 KB | Ethernet 10/100 MII MAC, MDIO, TX/RX BRAM Rings (`6x RAMB16`) |
+| `0x1000_6000` | 64 KB | Optional Text-Only VGA Controller (`640×480` 4096-color palette, M7 Planned) |
+| `0x2000_0000` | 512 KB | NXP `ISP1760` 16-bit Async Parallel Host Window + USB2513 Bridge |
+| `0x3000_0000` | 16 KB | Zero-Wait Scratchpad SRAM (`8x RAMB16`; MP3 hot state + `0x3000_4000` stack trampoline) |
+| `0x4000_0000` | 32 MB | Mobile LPDDR SDRAM (cached via `16 KB I$` / `8 KB WT D$`; uncached alias at `0x6000_0000`) |
 
 ---
 

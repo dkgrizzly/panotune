@@ -9,6 +9,8 @@
 
 #define ARP_TABLE_SIZE  16u
 #define TCP_MSS         1460u
+/* Hardware MAC has 4 RX BRAM slots; cap advertised window to 2 MSS so bursts + control fit cleanly. */
+#define TCP_MAX_ADV_WND (2u * TCP_MSS)
 #define TCP_RTX_BASE_MS 250u
 #define TCP_MAX_RETRIES 8u
 #define MDNS_IP         0xE00000FBu /* 224.0.0.251 */
@@ -53,6 +55,7 @@ typedef struct {
     uint32_t    snd_nxt;
     uint32_t    rcv_nxt;
     uint16_t    peer_wnd;
+    uint16_t    last_adv_wnd;
     uint8_t    *rx_buf;
     uint32_t    rx_head;
     uint32_t    rx_len;
@@ -823,6 +826,14 @@ static uint16_t alloc_ephem_port(void)
     return 49152u;
 }
 
+static uint16_t tcp_adv_wnd(const tcp_sock_t *s)
+{
+    uint32_t rfree = (NET_TCP_RX_SIZE > s->rx_len) ? (NET_TCP_RX_SIZE - s->rx_len) : 0u;
+    if (rfree > TCP_MAX_ADV_WND)
+        rfree = TCP_MAX_ADV_WND;
+    return (uint16_t)rfree;
+}
+
 static void tcp_send_seg(tcp_sock_t *s, uint8_t flags, uint32_t seq,
                          const uint8_t *payload, uint32_t pay_len)
 {
@@ -837,8 +848,9 @@ static void tcp_send_seg(tcp_sock_t *s, uint8_t flags, uint32_t seq,
     wr32be(seg + 8, (flags & TCP_ACK) ? s->rcv_nxt : 0u);
     seg[12] = (uint8_t)((hdr_len >> 2) << 4);
     seg[13] = flags;
-    uint32_t rfree = NET_TCP_RX_SIZE - s->rx_len;
-    wr16be(seg + 14, (rfree > 65535u) ? 65535u : (uint16_t)rfree);
+    uint16_t adv = tcp_adv_wnd(s);
+    s->last_adv_wnd = adv;
+    wr16be(seg + 14, adv);
     wr16be(seg + 16, 0u);
     wr16be(seg + 18, 0u);
     if (flags & TCP_SYN) {
@@ -1180,7 +1192,7 @@ static void icmp_rx(uint32_t src_ip, const uint8_t *icmp, uint32_t len)
     (void)ipv4_tx(src_ip, 1u, reply, len);
 }
 
-static void ipv4_rx(const uint8_t *f, uint32_t len)
+static void ipv4_rx(const uint8_t *f, uint32_t len, int allow_udp_cbs)
 {
     if (len < 34u)
         return;
@@ -1224,7 +1236,7 @@ static void ipv4_rx(const uint8_t *f, uint32_t len)
             mdns_rx(upay, up_len);
         } else if (dst_ip == g_ip && g_dns_pending && sport == DNS_PORT) {
             dns_rx(upay, up_len);
-        } else if (dst_ip == g_ip || dst_ip == 0xFFFFFFFFu) {
+        } else if ((dst_ip == g_ip || dst_ip == 0xFFFFFFFFu) && allow_udp_cbs) {
             for (uint32_t i = 0u; i < NET_MAX_UDP_BINDS; i++) {
                 if (g_udp_binds[i].active && g_udp_binds[i].port == dport && g_udp_binds[i].cb) {
                     g_udp_binds[i].cb(src_ip, sport, upay, up_len, g_udp_binds[i].ctx);
@@ -1279,17 +1291,27 @@ void net_init(const uint8_t mac[6], uint32_t ip, uint32_t mask, uint32_t gw, uin
     }
 }
 
-void net_poll(void)
+static void poll_rx_frames(int max_frames, int allow_udp_cbs)
 {
     uint32_t len = 0u;
-    int budget = 16;
+    int budget = max_frames;
     while (budget-- > 0 && ll_rx(g_rx_pkt, &len)) {
         uint16_t et = rd16be(g_rx_pkt + 12);
         if (et == 0x0806u)
             arp_rx(g_rx_pkt, len);
         else if (et == 0x0800u)
-            ipv4_rx(g_rx_pkt, len);
+            ipv4_rx(g_rx_pkt, len, allow_udp_cbs);
     }
+}
+
+void net_poll_rx(void)
+{
+    poll_rx_frames(8, 0);
+}
+
+void net_poll(void)
+{
+    poll_rx_frames(16, 1);
 
     uint32_t now = net_now_ms();
     if (g_dhcp_state != 0u && (int32_t)(now - g_dhcp_timer_ms) >= 0) {
@@ -1432,17 +1454,16 @@ int net_tcp_recv(int sock_id, void *out, uint32_t max_len)
     tcp_sock_t *s = get_sock(sock_id);
     if (!s || s->rx_len == 0u)
         return 0;
-    uint32_t old_free = NET_TCP_RX_SIZE - s->rx_len;
     uint32_t take = (s->rx_len < max_len) ? s->rx_len : max_len;
     uint8_t *dst  = (uint8_t *)out;
     for (uint32_t i = 0u; i < take; i++)
         dst[i] = s->rx_buf[(s->rx_head + i) % NET_TCP_RX_SIZE];
     s->rx_head = (s->rx_head + take) % NET_TCP_RX_SIZE;
     s->rx_len -= take;
-    uint32_t new_free = NET_TCP_RX_SIZE - s->rx_len;
+    uint16_t new_wnd = tcp_adv_wnd(s);
     if (s->state == TCP_ESTABLISHED &&
-        ((old_free < TCP_MSS && new_free >= TCP_MSS) ||
-         (old_free < (NET_TCP_RX_SIZE / 2u) && new_free >= (NET_TCP_RX_SIZE / 2u)))) {
+        ((s->last_adv_wnd < TCP_MSS && new_wnd >= TCP_MSS) ||
+         (new_wnd > s->last_adv_wnd && (uint32_t)(new_wnd - s->last_adv_wnd) >= TCP_MSS))) {
         tcp_send_seg(s, TCP_ACK, s->snd_nxt, 0, 0u);
     }
     return (int)take;

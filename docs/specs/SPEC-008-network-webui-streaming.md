@@ -20,9 +20,9 @@ Milestone 5b adds a clean-room bare-metal TCP/IP stack (`fw/net/net_stack.c`), a
   - **DNS** A-record resolver (dotted-quad fast path + UDP/53 query to gateway/DNS).
   - **mDNS Responder (`224.0.0.251:5353`)**: responds to A/ANY queries for `panotune.local` with a `TTL=120` DNS A-record carrying the active IPv4 address (example: `192.0.2.199`).
   - **Custom UDP bindings**: retains PanoTune UDP/5054 console alongside TCP services.
-- **RFC 793 TCP (`NET_MAX_TCP_SOCKS = 8`)**:
-  - Each socket has LPDDR-backed RX (`32 KB`) and TX (`16 KB`) rings at `0x4030_0000..0x4037_FFFF`.
-  - Supports passive listen, active connect, 12-byte pseudo-header checksum, MSS `1460`, sliding RX window advertisement (emitting proactive TCP Window Update ACKs in `net_tcp_recv()` across `TCP_MSS` / `NET_TCP_RX_SIZE/2` boundaries to prevent zero-window stalls), ACK piggybacking/generation, `250 ms` backoff retransmission, and FIN/RST/TIME_WAIT lifecycle.
+- **RFC 793 TCP (`NET_MAX_TCP_SOCKS = 10`)**:
+  - Each socket has LPDDR-backed RX (`32 KB`) and TX (`16 KB`) rings at `0x4030_0000..0x4037_7FFF` (`480 KB` total).
+  - Supports passive listen, active connect, 12-byte pseudo-header checksum, MSS `1460`, anti-burst advertised RX window capped at `TCP_MAX_ADV_WND = 2 * TCP_MSS` (`2,920 B`) matching the 4-slot hardware Ethernet MAC RX ring, proactive Window Update ACKs in `net_tcp_recv()` whenever freed RX space opens by `>= TCP_MSS`, reentrancy-safe `net_poll_rx()` cooperative draining, `250 ms` backoff retransmission, and FIN/RST/TIME_WAIT lifecycle.
 
 ---
 
@@ -32,7 +32,7 @@ Milestone 5b adds a clean-room bare-metal TCP/IP stack (`fw/net/net_stack.c`), a
 | :--- | :--- | ---: | :--- |
 | `0x4000_0000 – 0x400F_FFFF` | — | 1 MB | `net_app` `.text`/`.rodata`/`.data`/`.bss` & main downward stack (`__stack_top = 0x4010_0000`, `>650 KB` free above `__bss_end`) |
 | `0x4010_0000 – 0x402F_FFFF` | — | 2 MB | Runtime `*.pmod` arena (`pmod_loader.c`) |
-| `0x4030_0000 – 0x4037_FFFF` | — | 512 KB | TCP RX/TX socket rings (8 × 48 KB) |
+| `0x4030_0000 – 0x4037_7FFF` | — | 480 KB | TCP RX/TX socket rings (10 × 48 KB) |
 | `0x4038_0000 – 0x403B_FFFF` | — | 256 KB | HTTP POST `.pmod` upload staging buffer |
 | `0x4040_0000 – 0x4043_FFFF` | — | 256 KB | Streaming compressed audio ring (`stream_engine`) |
 | `0x4100_0000 – 0x4100_FFFF` | `0x6100_0000` | 64 KB | Audio I2S DMA circular PCM buffer (`AUD_DMA`) |
@@ -56,7 +56,7 @@ Zero-wait scratchpad (`0x3000_0000`, 16 KB) holds MP3 decoder hot scratch tables
 | `GET /` | Gzip-compressed Web UI Player page (`Content-Encoding: gzip`, `text/html; charset=utf-8`): Now Playing, Audio/EQ, dynamic Network Streaming panels (`.hd` hidden unless the matching `.pmod` proto is active in `/api/modules`), and Runtime Modules |
 | `GET /files` | Gzip-compressed Web UI USB Files page (linked in UI header): FAT32 directory browser & track playback + Now Playing controls |
 | `GET /factory` | Gzip-compressed Web UI Factory Config page (unlisted URL): SPI Flash `PTCF` MAC/static-IP editor & Reboot |
-| `GET /api/status` | JSON telemetry: IP, MAC, state, protocol, codec, rate, title, url, vol, mute, eq, route, VU peaks, underruns, bytes, frames |
+| `GET /api/status` | JSON telemetry: IP, MAC, state, protocol, codec, rate, title, url, vol, mute, eq, route, VU peaks, underruns, `rx_drops`, bytes, frames |
 | `GET /api/events` | Server-Sent Events (`text/event-stream`), pushing status JSON on connect & every ~200 ms |
 | `POST /api/transport` | JSON `{"action":"play"|"pause"|"stop"}` |
 | `POST /api/audio` | JSON fields `volume` (`0..100`), `mute` (`0|1`), `bass` (`-6..+6`), `treble` (`-6..+6`), `route` (`both|hp|spk`) |
@@ -78,7 +78,7 @@ Zero-wait scratchpad (`0x3000_0000`, 16 KB) holds MP3 decoder hot scratch tables
 ## 6. Streaming Protocols (`REQ-NET-003`) & Codec Engine (`stream_engine`)
 
 - **Shared `stream_engine` Pipeline (`fw/net/stream_engine.c`)**:
-  - Decodes in-place from the 256 KB ring (`g_in_buf + g_in_pos`) and compacts on 32-bit aligned words only when `g_in_pos >= 192 KB`; yields after one FLAC/MP3 frame per `stream_pump()` so `net_poll()` keeps draining Ethernet RX.
+  - Decodes in-place from the 256 KB ring (`g_in_buf + g_in_pos`) and compacts on 32-bit aligned words only when `g_in_pos >= 192 KB`; yields after one FLAC/MP3 frame per `stream_pump()`, cooperatively calls `net_poll_rx()` inside `codec_flac.c` (512-sample residual/LPC chunks and 4 KB CRC-16 chunks) and `write_dma_frames()` uncached LPDDR bursts so `eth_mac` RX keeps draining continuously during 44.1 kHz high-bitrate decoding.
   - Supports streaming discard (`g_skip_bytes`) for oversized ID3v2 tags or FLAC `PICTURE` metadata blocks exceeding the 256 KB buffer, incremental FLAC metadata parsing + RFC 9639 `sr_code` tracking (`codec_flac.c`), clean MP3 trailing ID3v1 EOS drain (`codec_mp3.c`), and circular DMA queue accounting (`dma_sync_queued`) to track EOS cleanly without underruns.
 - **HTTP / Icecast (`fw/modules/icecast_pmod.c` -> `icecast.pmod`)**:
   - Registers protocol `"icecast"`. Sends HTTP/1.0 `GET` with `Icy-MetaData: 1`, handles `HTTP/1.x 200`, `ICY 200 OK`, `Transfer-Encoding: chunked` (`fw/net/http_chunk.h`), up to 3 `301`/`302` `Location:` redirects, parses `.m3u` (`#EXTM3U`) and `.pls` (`[playlist]` / `File1=`) playlists, and de-interleaves `icy-metaint` metadata blocks to extract live `StreamTitle='...';`.

@@ -25,6 +25,9 @@ typedef struct {
     int32_t        ch1[FLAC_MAX_BLOCKSIZE];
 } flac_dec_t;
 
+typedef void (*flac_yield_cb_t)(void);
+void flac_set_yield_cb(flac_yield_cb_t cb);
+
 int  flac_init(flac_dec_t *d, const uint8_t *buf, uint32_t len);
 int  flac_decode_frame(flac_dec_t *d, int32_t *out_l, int32_t *out_r, uint32_t max_frames);
 int  flac_decode_frame_16b(flac_dec_t *d, uint32_t *out_lr16, uint32_t max_frames);

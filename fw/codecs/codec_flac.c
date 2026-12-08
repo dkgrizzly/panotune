@@ -3,6 +3,19 @@
 
 #include "codec_flac.h"
 
+static flac_yield_cb_t g_flac_yield_cb = 0;
+
+void flac_set_yield_cb(flac_yield_cb_t cb)
+{
+    g_flac_yield_cb = cb;
+}
+
+static inline void flac_yield(void)
+{
+    if (g_flac_yield_cb)
+        g_flac_yield_cb();
+}
+
 // -----------------------------------------------------------------------------
 // Bitstream Reader with Running CRC-16 Support
 // -----------------------------------------------------------------------------
@@ -271,6 +284,7 @@ static int decode_residual(bs_t *bs, int32_t *out, uint32_t blk_size, uint32_t o
     uint32_t byte_pos = bs->byte_pos;
     uint32_t bit_buf = bs->bit_buf;
     int bit_cnt = bs->bit_cnt;
+    uint32_t since_yield = 0u;
 
     for (uint32_t p = 0u; p < nparts; p++) {
         while (bit_cnt < param_bits && byte_pos < len) {
@@ -301,6 +315,11 @@ static int decode_residual(bs_t *bs, int32_t *out, uint32_t blk_size, uint32_t o
             byte_pos = bs->byte_pos;
             bit_buf = bs->bit_buf;
             bit_cnt = bs->bit_cnt;
+            since_yield += cnt;
+            if (since_yield >= 512u) {
+                since_yield = 0u;
+                flac_yield();
+            }
         } else if (param > 23u) {
             bs->byte_pos = byte_pos;
             bs->bit_buf = bit_buf;
@@ -315,53 +334,68 @@ static int decode_residual(bs_t *bs, int32_t *out, uint32_t blk_size, uint32_t o
             byte_pos = bs->byte_pos;
             bit_buf = bs->bit_buf;
             bit_cnt = bs->bit_cnt;
+            since_yield += cnt;
+            if (since_yield >= 512u) {
+                since_yield = 0u;
+                flac_yield();
+            }
         } else {
             uint32_t pmask = (1u << param) - 1u;
-            for (uint32_t i = 0u; i < cnt; i++) {
-                uint32_t q = 0u;
-                for (;;) {
-                    if (bit_cnt <= 23 && byte_pos < len) {
-                        while (bit_cnt <= 23 && byte_pos < len) {
-                            bit_buf = (bit_buf << 8) | buf[byte_pos++];
-                            bit_cnt += 8;
+            uint32_t rem_cnt = cnt;
+            while (rem_cnt > 0u) {
+                uint32_t step = (rem_cnt > 512u) ? 512u : rem_cnt;
+                for (uint32_t i = 0u; i < step; i++) {
+                    uint32_t q = 0u;
+                    for (;;) {
+                        if (bit_cnt <= 23 && byte_pos < len) {
+                            while (bit_cnt <= 23 && byte_pos < len) {
+                                bit_buf = (bit_buf << 8) | buf[byte_pos++];
+                                bit_cnt += 8;
+                            }
+                        } else if (bit_cnt == 0) {
+                            return -7;
                         }
-                    } else if (bit_cnt == 0) {
-                        return -7;
+                        if (bit_cnt >= 8) {
+                            uint32_t top8 = (bit_buf >> (bit_cnt - 8)) & 0xFFu;
+                            uint32_t lz = g_clz8[top8];
+                            if (lz < 8u) {
+                                q += lz;
+                                bit_cnt -= (int)(lz + 1u);
+                                break;
+                            }
+                            q += 8u;
+                            bit_cnt -= 8;
+                        } else {
+                            uint32_t top8 = (bit_buf << (8 - bit_cnt)) & 0xFFu;
+                            uint32_t lz = g_clz8[top8];
+                            if (lz < (uint32_t)bit_cnt) {
+                                q += lz;
+                                bit_cnt -= (int)(lz + 1u);
+                                break;
+                            }
+                            q += (uint32_t)bit_cnt;
+                            bit_cnt = 0;
+                        }
+                        if (q > 0x0FFFFFFFu)
+                            return -7;
                     }
-                    if (bit_cnt >= 8) {
-                        uint32_t top8 = (bit_buf >> (bit_cnt - 8)) & 0xFFu;
-                        uint32_t lz = g_clz8[top8];
-                        if (lz < 8u) {
-                            q += lz;
-                            bit_cnt -= (int)(lz + 1u);
-                            break;
-                        }
-                        q += 8u;
-                        bit_cnt -= 8;
-                    } else {
-                        uint32_t top8 = (bit_buf << (8 - bit_cnt)) & 0xFFu;
-                        uint32_t lz = g_clz8[top8];
-                        if (lz < (uint32_t)bit_cnt) {
-                            q += lz;
-                            bit_cnt -= (int)(lz + 1u);
-                            break;
-                        }
-                        q += (uint32_t)bit_cnt;
-                        bit_cnt = 0;
+                    while (bit_cnt < (int)param && byte_pos < len) {
+                        bit_buf = (bit_buf << 8) | buf[byte_pos++];
+                        bit_cnt += 8;
                     }
-                    if (q > 0x0FFFFFFFu)
+                    if (bit_cnt < (int)param)
                         return -7;
+                    bit_cnt -= (int)param;
+                    uint32_t rem = (bit_buf >> bit_cnt) & pmask;
+                    uint32_t u = (q << param) | rem;
+                    out[idx++] = (int32_t)((u >> 1) ^ (uint32_t)(-(int32_t)(u & 1u)));
                 }
-                while (bit_cnt < (int)param && byte_pos < len) {
-                    bit_buf = (bit_buf << 8) | buf[byte_pos++];
-                    bit_cnt += 8;
+                rem_cnt -= step;
+                since_yield += step;
+                if (since_yield >= 512u) {
+                    since_yield = 0u;
+                    flac_yield();
                 }
-                if (bit_cnt < (int)param)
-                    return -7;
-                bit_cnt -= (int)param;
-                uint32_t rem = (bit_buf >> bit_cnt) & pmask;
-                uint32_t u = (q << param) | rem;
-                out[idx++] = (int32_t)((u >> 1) ^ (uint32_t)(-(int32_t)(u & 1u)));
             }
         }
     }
@@ -445,29 +479,45 @@ static int decode_subframe(bs_t *bs, int32_t *out, uint32_t blk_size, int bps)
         if (decode_residual(bs, out, blk_size, order) < 0)
             return -14;
 
-        if ((bps <= 16 && prec <= 12 && order <= 16u) || (bps == 17 && prec <= 12 && order <= 12u)) {
-            for (uint32_t i = order; i < blk_size; i++) {
-                int32_t sum = 0;
-                uint32_t j = 0u;
-                while (j + 4u <= order) {
-                    sum += coef[j] * out[i - 1u - j]
-                         + coef[j + 1u] * out[i - 2u - j]
-                         + coef[j + 2u] * out[i - 3u - j]
-                         + coef[j + 3u] * out[i - 4u - j];
-                    j += 4u;
+        if ((bps <= 16 && prec <= 12 && order <= 16u) ||
+            (bps <= 16 && prec == 13 && order <= 8u) ||
+            (bps == 17 && prec <= 12 && order <= 15u)) {
+            for (uint32_t blk = order; blk < blk_size; ) {
+                uint32_t end = blk + 512u;
+                if (end > blk_size)
+                    end = blk_size;
+                for (uint32_t i = blk; i < end; i++) {
+                    int32_t sum = 0;
+                    uint32_t j = 0u;
+                    while (j + 4u <= order) {
+                        sum += coef[j] * out[i - 1u - j]
+                             + coef[j + 1u] * out[i - 2u - j]
+                             + coef[j + 2u] * out[i - 3u - j]
+                             + coef[j + 3u] * out[i - 4u - j];
+                        j += 4u;
+                    }
+                    while (j < order) {
+                        sum += coef[j] * out[i - 1u - j];
+                        j++;
+                    }
+                    out[i] += (sum >> shift);
                 }
-                while (j < order) {
-                    sum += coef[j] * out[i - 1u - j];
-                    j++;
-                }
-                out[i] += (sum >> shift);
+                flac_yield();
+                blk = end;
             }
         } else {
-            for (uint32_t i = order; i < blk_size; i++) {
-                int64_t sum = 0;
-                for (uint32_t j = 0u; j < order; j++)
-                    sum += (int64_t)coef[j] * (int64_t)out[i - 1u - j];
-                out[i] += (int32_t)(sum >> shift);
+            for (uint32_t blk = order; blk < blk_size; ) {
+                uint32_t end = blk + 512u;
+                if (end > blk_size)
+                    end = blk_size;
+                for (uint32_t i = blk; i < end; i++) {
+                    int64_t sum = 0;
+                    for (uint32_t j = 0u; j < order; j++)
+                        sum += (int64_t)coef[j] * (int64_t)out[i - 1u - j];
+                    out[i] += (int32_t)(sum >> shift);
+                }
+                flac_yield();
+                blk = end;
             }
         }
     } else {
@@ -567,6 +617,7 @@ static int flac_decode_subframes(flac_dec_t *d, uint32_t max_frames,
 
     if (decode_subframe(&bs, d->ch0, blk_size, ch0_bps) < 0)
         return -10;
+    flac_yield();
     if (ch_assign == 1u || (ch_assign >= 8u && ch_assign <= 10u)) {
         if (decode_subframe(&bs, d->ch1, blk_size, ch1_bps) < 0)
             return -11;
@@ -584,7 +635,14 @@ static int flac_decode_subframes(flac_dec_t *d, uint32_t max_frames,
     bs_init(&bs, d->buf, d->len, crc16_end);
     if (bs_read_u(&bs, 16, &foot_crc) < 0)
         return -13;
-    if (crc16_update(0u, d->buf + frame_start, crc16_end - frame_start) != (uint16_t)foot_crc)
+    uint16_t calc_crc = 0u;
+    uint32_t crc_tot  = crc16_end - frame_start;
+    for (uint32_t off = 0u; off < crc_tot; off += 4096u) {
+        uint32_t chunk = (crc_tot - off > 4096u) ? 4096u : (crc_tot - off);
+        calc_crc = crc16_update(calc_crc, d->buf + frame_start + off, chunk);
+        flac_yield();
+    }
+    if (calc_crc != (uint16_t)foot_crc)
         return -14;
     d->pos = crc16_end + 2u;
     *ch_assign_out = ch_assign;

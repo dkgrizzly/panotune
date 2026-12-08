@@ -222,9 +222,9 @@ static void test_mdns_icmp_apipa(void)
     assert(calc_csum(0u, g_cap[0] + 34, sizeof(ping)) == 0u);
 }
 
-static void send_host_tcp(uint32_t hip, uint32_t dip, uint16_t sport, uint16_t dport,
-                          uint32_t seq, uint32_t ack, uint8_t flags,
-                          const void *pay, uint32_t plen)
+static void send_host_tcp_ex(uint32_t hip, uint32_t dip, uint16_t sport, uint16_t dport,
+                             uint32_t seq, uint32_t ack, uint8_t flags,
+                             const void *pay, uint32_t plen, int rx_only)
 {
     uint8_t seg[1500];
     wr16be(seg + 0, sport);
@@ -241,7 +241,17 @@ static void send_host_tcp(uint32_t hip, uint32_t dip, uint16_t sport, uint16_t d
     uint8_t rx[1560];
     uint32_t rlen = build_eth_ip_l4(rx, HOST_MAC, DUT_MAC, hip, dip, 6u, seg, 20u + plen);
     net_test_inject_rx(rx, rlen);
-    net_poll();
+    if (rx_only)
+        net_poll_rx();
+    else
+        net_poll();
+}
+
+static void send_host_tcp(uint32_t hip, uint32_t dip, uint16_t sport, uint16_t dport,
+                          uint32_t seq, uint32_t ack, uint8_t flags,
+                          const void *pay, uint32_t plen)
+{
+    send_host_tcp_ex(hip, dip, sport, dport, seq, ack, flags, pay, plen, 0);
 }
 
 static void test_http_tcp_and_sse(void)
@@ -677,6 +687,7 @@ static void test_tcp_window_update(void)
     uint32_t hseq = 0x50000u;
     send_host_tcp(hip, dip, 55000u, 7777u, hseq++, 0u, 0x02u, 0, 0u);
     assert(g_cap_cnt == 1u);
+    assert(rd16be(g_cap[0] + 48) <= 2920u);
     uint32_t dseq = rd32be(g_cap[0] + 38);
     send_host_tcp(hip, dip, 55000u, 7777u, hseq, dseq + 1u, 0x10u, 0, 0u);
     assert(g_zw_sock >= 0);
@@ -688,6 +699,7 @@ static void test_tcp_window_update(void)
         send_host_tcp(hip, dip, 55000u, 7777u, hseq, dseq + 1u, 0x18u, seg, sizeof(seg));
         hseq += sizeof(seg);
         assert(g_cap_cnt == 1u);
+        assert(rd16be(g_cap[0] + 48) <= 2920u);
     }
     assert(rd16be(g_cap[0] + 48) == 0u);
 
@@ -697,7 +709,16 @@ static void test_tcp_window_update(void)
     assert(got == 20000);
     assert(g_cap_cnt == 1u);
     assert((g_cap[0][47] & 0x10u) != 0u);
-    assert(rd16be(g_cap[0] + 48) >= 16384u);
+    assert(rd16be(g_cap[0] + 48) == 2920u);
+
+    /* Verify net_poll_rx() absorbs a segment during codec yield and ACKs with wnd <= 2920. */
+    g_cap_cnt = 0;
+    send_host_tcp_ex(hip, dip, 55000u, 7777u, hseq, dseq + 1u, 0x18u, seg, sizeof(seg), 1);
+    hseq += sizeof(seg);
+    assert(g_cap_cnt == 1u);
+    assert((g_cap[0][47] & 0x10u) != 0u);
+    assert(rd16be(g_cap[0] + 48) <= 2920u);
+    assert(net_tcp_avail(g_zw_sock) == (NET_TCP_RX_SIZE - 20000u + sizeof(seg)));
 }
 
 int main(void)
