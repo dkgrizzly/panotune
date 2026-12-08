@@ -498,6 +498,27 @@ static int exec_single_cmd(mpd_client_t *c, int argc, char *argv[MPD_MAX_ARGS])
             tx_kv_str("plugin", decs[i]);
             tx_kv_str("suffix", decs[i]);
         }
+        if (g_api && g_api->api_size >= (uint32_t)(__builtin_offsetof(pmod_kernel_api_t, codec_list_exts) + sizeof(void *)) &&
+            g_api->codec_list_exts) {
+            char exts[256];
+            exts[0] = 0;
+            (void)g_api->codec_list_exts(exts, sizeof(exts));
+            const char *p = exts;
+            while (*p) {
+                while (*p == ',' || *p == ' ') p++;
+                if (!*p) break;
+                char tok[24];
+                uint32_t tl = 0u;
+                while (*p && *p != ',' && *p != ' ' && tl + 1u < sizeof(tok))
+                    tok[tl++] = *p++;
+                tok[tl] = 0;
+                if (tl && !s_eq(tok, "wav") && !s_eq(tok, "pcm") &&
+                    !s_eq(tok, "flac") && !s_eq(tok, "mp3")) {
+                    tx_kv_str("plugin", tok);
+                    tx_kv_str("suffix", tok);
+                }
+            }
+        }
         return 0;
     }
 

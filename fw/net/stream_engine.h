@@ -5,6 +5,7 @@
 #define STREAM_ENGINE_H
 
 #include <stdint.h>
+#include "pmod_loader.h"
 
 typedef enum {
     STREAM_IDLE = 0,
@@ -18,15 +19,20 @@ typedef enum {
     STREAM_CODEC_PCM,
     STREAM_CODEC_WAV,
     STREAM_CODEC_FLAC,
-    STREAM_CODEC_MP3
+    STREAM_CODEC_MP3,
+    STREAM_CODEC_DYNAMIC
 } stream_codec_t;
 
 void stream_init(void);
+void stream_bind_pmod(pmod_mgr_t *mgr);
+void stream_on_codec_unload(const pmod_codec_ops_t *ops);
 void stream_reset(const char *proto_name, const char *url);
 void stream_set_title(const char *title);
 void stream_set_eos(void);
 void stream_set_hint(stream_codec_t codec, uint32_t sample_rate,
                      uint8_t bits, uint8_t channels, uint8_t big_endian);
+void stream_set_hint_name(const char *codec_or_fourcc, uint32_t sample_rate,
+                          uint8_t bits, uint8_t channels, uint8_t big_endian);
 uint32_t stream_push_bytes(const uint8_t *data, uint32_t len);
 uint32_t stream_in_free(void);
 uint32_t stream_in_avail(void);

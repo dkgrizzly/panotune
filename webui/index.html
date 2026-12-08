@@ -179,6 +179,7 @@ nav a.act{color:var(--fg);background:#1e293b;border-color:var(--bd)}
     <div class="row"><div class="bar"><div id="modupbar" class="fill"></div></div></div>
     <div id="modupstat" class="meta"></div>
     <div id="p-mpd" class="hd meta">MPD server listening on TCP port 6600</div>
+    <div id="codecstat" class="meta"></div>
     <ul id="modlist"></ul>
   </section>
 
@@ -209,10 +210,10 @@ nav a.act{color:var(--fg);background:#1e293b;border-color:var(--bd)}
 </div>
 <script>
 const g=id=>document.getElementById(id);
-let muted=0,usbPath='/',delTarget=null,activeWs=null,audTmr=null,audHold=0;
+let muted=0,usbPath='/',delTarget=null,activeWs=null,audTmr=null,audHold=0,audioExts=['wav','pcm','flac','mp3'];
 const TRASH_SVG='<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4h6v2"/></svg>';
 function fmtSz(n){return n>=1048576?(n/1048576).toFixed(1)+' MB':n>=1024?(n/1024).toFixed(1)+' KB':n+' B';}
-function isAudio(n){return /\.(wav|flac|mp3)$/i.test(n);}
+function isAudio(n){const i=n.lastIndexOf('.');return i>0&&audioExts.includes(n.slice(i+1).toLowerCase());}
 async function post(u,obj){
   const r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(obj)});
   return r.json().catch(()=>({ok:false,error:'http_'+r.status}));
@@ -323,13 +324,23 @@ async function startSendspin(){
   const r=await post('/api/stream/sendspin',{host:g('sshost').value.trim(),port:+g('ssport').value,psk:g('sspsk').value.trim(),server_pk:g('sspk').value.trim()});
   g('protostat').textContent=r.ok?(g('sshost').value.trim()?'Sendspin connecting...':'Sendspin listening :'+g('ssport').value):'Sendspin: '+(r.error||'err');
 }
+async function refreshCodecs(){
+  try{
+    const d=await (await fetch('/api/modules')).json();
+    if(Array.isArray(d.exts)&&d.exts.length)audioExts=d.exts.map(x=>String(x).toLowerCase());
+    return d;
+  }catch(_){return null;}
+}
 async function loadMods(){
-  const d=await (await fetch('/api/modules')).json();
+  const d=await refreshCodecs();
+  if(!d)return;
   const pr=d.protos||[];
   const netProtos=['icecast','slimproto','snapcast','rtp_udp','sendspin'];
   for(const p of netProtos)g('p-'+p).classList.toggle('hd',!pr.includes(p));
   g('c-net').classList.toggle('hd',!netProtos.some(p=>pr.includes(p)));
   g('p-mpd').classList.toggle('hd',!pr.includes('mpd'));
+  const cs=d.codecs||[];
+  g('codecstat').textContent=cs.length?('Dynamic Codecs: '+cs.map(c=>c.name+' ('+(c.exts||'')+')').join(', ')):'';
   const ul=g('modlist');ul.innerHTML='';
   const mods=d.modules||[];
   if(!mods.length){ul.innerHTML='<li>None loaded</li>';return;}
@@ -414,7 +425,7 @@ if(pg==='/factory'){
 }else if(pg==='/files'){
   g('nav-files').classList.add('act');
   show(['c-usb','c-now']);
-  loadUsb('/',0);
+  refreshCodecs().finally(()=>loadUsb('/',0));
   const es=new EventSource('/api/events');
   es.onmessage=e=>{try{applyStatus(JSON.parse(e.data));}catch(_){}};
 }else if(pg==='/network'||pg==='/streaming'){

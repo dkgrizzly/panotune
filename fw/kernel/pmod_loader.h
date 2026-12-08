@@ -10,8 +10,12 @@
 #define PMOD_ABI_VER    1u
 #define PMOD_ARENA_BASE 0x40100000u
 #define PMOD_ARENA_SIZE (2u * 1024u * 1024u)
-#define PMOD_MAX_SLOTS  8u
+#define PMOD_MAX_SLOTS  16u
 #define PMOD_MAX_PROTOS 8u
+#define PMOD_MAX_CODECS 8u
+
+#define PMOD_CODEC_F_WHOLE_FILE (1u << 0)
+#define PMOD_CODEC_F_STREAMING  (1u << 1)
 
 typedef struct __attribute__((packed)) {
     uint32_t magic;
@@ -22,8 +26,29 @@ typedef struct __attribute__((packed)) {
 } pmod_header_t;
 
 typedef struct {
+    uint32_t sample_rate;
+    uint8_t  channels;
+    uint8_t  bits;
+    uint8_t  reserved;
+    uint8_t  is_eof;
+    uint32_t consumed;
+    uint32_t max_blk_frames;
+    char     title[64];
+} pmod_codec_info_t;
+
+typedef struct {
     const char *name;
     int (*probe)(const uint8_t *hdr, uint32_t len);
+    uint32_t    ops_size;
+    uint32_t    flags;
+    const char *exts;
+    const char *fourccs;
+    uint32_t    min_probe;
+    int  (*init)(uint32_t sample_rate_hint, uint8_t bits_hint, uint8_t ch_hint);
+    int  (*decode)(const uint8_t *in, uint32_t in_len, int eos,
+                   uint32_t *out_lr, uint32_t max_frames,
+                   pmod_codec_info_t *info_out);
+    void (*reset)(void);
 } pmod_codec_ops_t;
 
 typedef struct {
@@ -97,7 +122,20 @@ typedef struct {
     uint32_t (*stream_get_bytes_in)(void);
     uint32_t (*net_get_ip)(void);
     void     (*net_mdns_register_svc)(const char *svc_type, uint16_t port, const char *txt);
+    void     (*stream_set_hint_name)(const char *codec_or_fourcc, uint32_t sample_rate,
+                                     uint8_t bits, uint8_t channels, uint8_t big_endian);
+    int      (*codec_has)(const char *name_or_fourcc);
+    uint32_t (*codec_list_exts)(char *out, uint32_t max_len);
+    void     (*net_poll_rx)(void);
+    void    *codec_scratch;
+    uint32_t codec_scratch_size;
 } pmod_kernel_api_t;
+
+typedef struct {
+    uint8_t                 active;
+    uint8_t                 slot_idx;
+    const pmod_codec_ops_t *ops;
+} pmod_codec_entry_t;
 
 typedef struct {
     uint8_t                 active;
@@ -120,6 +158,8 @@ typedef struct {
     uint32_t           arena_next;
     pmod_slot_t        slots[PMOD_MAX_SLOTS];
     pmod_proto_entry_t protos[PMOD_MAX_PROTOS];
+    pmod_codec_entry_t codecs[PMOD_MAX_CODECS];
+    void               (*on_codec_unload)(const pmod_codec_ops_t *ops);
     char               codec_name[24];
     uint32_t           codec_overrides;
     char               proto_name[24];
@@ -128,11 +168,17 @@ typedef struct {
 
 void pmod_mgr_init(pmod_mgr_t *mgr, void (*log_puts_fn)(const char *s));
 void pmod_mgr_set_net_api(pmod_mgr_t *mgr, const pmod_kernel_api_t *net_api);
+void pmod_mgr_set_codec_unload_cb(pmod_mgr_t *mgr, void (*cb)(const pmod_codec_ops_t *ops));
 int  pmod_load(pmod_mgr_t *mgr, const char *name, const uint8_t *img, uint32_t img_len);
 int  pmod_unload(pmod_mgr_t *mgr, const char *name);
 int  pmod_proto_start(pmod_mgr_t *mgr, const char *proto_name, const char *arg);
 void pmod_proto_stop_all(pmod_mgr_t *mgr);
 void pmod_proto_poll_all(pmod_mgr_t *mgr);
 int  pmod_has_proto(const pmod_mgr_t *mgr, const char *proto_name);
+const pmod_codec_ops_t *pmod_codec_find_by_ext(const pmod_mgr_t *mgr, const char *path_or_ext);
+const pmod_codec_ops_t *pmod_codec_find_by_fourcc(const pmod_mgr_t *mgr, const char *fourcc);
+const pmod_codec_ops_t *pmod_codec_probe(const pmod_mgr_t *mgr, const uint8_t *hdr, uint32_t len, int eos);
+int  pmod_has_codec(const pmod_mgr_t *mgr, const char *name_or_fourcc);
+uint32_t pmod_codec_list_exts(const pmod_mgr_t *mgr, char *out, uint32_t max_len);
 
 #endif

@@ -94,6 +94,7 @@ Measured post-MAP/PAR utilization for current SoC gateware (M0–M6 + M10):
 | `0x4030_0000 – 0x4037_7FFF` | 480 KB | Bare-metal TCP RX/TX socket rings (`10 × 48 KB`: `32 KB` RX + `16 KB` TX per socket) |
 | `0x4038_0000 – 0x403B_FFFF` | 256 KB | HTTP / WebSocket `.pmod` upload staging buffer |
 | `0x4040_0000 – 0x4043_FFFF` | 256 KB | Compressed streaming input ring (`stream_engine`) |
+| `0x4048_0000 – 0x40C7_FFFF` | 8 MB | Dynamic codec scratchpad & decoded sample/state arena (`codec_scratch`) |
 | `0x4100_0000 – 0x4100_FFFF` | 64 KB | Audio I2S DMA circular PCM buffer (uncached alias `0x6100_0000`) |
 | `0x41FF_C000 – 0x41FF_FFFF` | 16 KB | Netboot RX/TX scratch (`0x61FF_C000`) & `boot_info_t` handoff (`0x61FF_F000`) |
 

@@ -75,10 +75,12 @@ typedef struct __attribute__((packed)) {
     int32_t  r_addend;
 } elf32_rela_t;
 
+#define PMOD_MAX_PCREL 4096u
+
 static pmod_mgr_t *g_active_mgr = 0;
 static int         g_loading_slot = -1;
-static uint32_t    g_pcrel_p[1024];
-static int32_t     g_pcrel_v[1024];
+static uint32_t    g_pcrel_p[PMOD_MAX_PCREL];
+static int32_t     g_pcrel_v[PMOD_MAX_PCREL];
 
 static void *k_memcpy(void *dst, const void *src, uint32_t n)
 {
@@ -141,9 +143,56 @@ static int str_eq(const char *a, const char *b)
     return (*a == 0 && *b == 0);
 }
 
+static int str_eq_ci(const char *a, const char *b)
+{
+    while (*a && *b) {
+        char ca = *a++, cb = *b++;
+        if (ca >= 'A' && ca <= 'Z') ca = (char)(ca + ('a' - 'A'));
+        if (cb >= 'A' && cb <= 'Z') cb = (char)(cb + ('a' - 'A'));
+        if (ca != cb)
+            return 0;
+    }
+    return (*a == 0 && *b == 0);
+}
+
+static int csv_has_ci(const char *csv, const char *tok)
+{
+    if (!csv || !tok || !tok[0])
+        return 0;
+    const char *p = csv;
+    while (*p) {
+        while (*p == ',' || *p == ' ' || *p == '\t')
+            p++;
+        if (!*p)
+            break;
+        const char *q = tok;
+        int match = 1;
+        while (*p && *p != ',' && *p != ' ' && *p != '\t') {
+            char ca = *p++;
+            char cb = *q;
+            if (ca >= 'A' && ca <= 'Z') ca = (char)(ca + ('a' - 'A'));
+            if (cb >= 'A' && cb <= 'Z') cb = (char)(cb + ('a' - 'A'));
+            if (cb == 0 || ca != cb) {
+                match = 0;
+                while (*p && *p != ',' && *p != ' ' && *p != '\t')
+                    p++;
+                break;
+            }
+            q++;
+        }
+        if (match && *q == 0)
+            return 1;
+    }
+    return 0;
+}
+
 static uint32_t k_time_us(void)
 {
+#ifndef PMOD_HOST_TEST
     return REG_TIME_US_LO;
+#else
+    return 0u;
+#endif
 }
 
 static uint32_t k_crc32(const void *data, uint32_t len)
@@ -166,6 +215,29 @@ static int k_register_codec(const pmod_codec_ops_t *ops)
         return -1;
     copy_name(g_active_mgr->codec_name, ops->name, sizeof(g_active_mgr->codec_name));
     g_active_mgr->codec_overrides++;
+
+    /* Preserve backwards compatibility with minimal V1 codecs (name + probe only). */
+    if (ops->ops_size < (uint32_t)sizeof(pmod_codec_ops_t) || !ops->decode)
+        return 0;
+
+    int free_idx = -1;
+    for (int i = 0; i < (int)PMOD_MAX_CODECS; i++) {
+        pmod_codec_entry_t *ce = &g_active_mgr->codecs[i];
+        if (ce->active && ce->ops && ce->ops->name && str_eq_ci(ce->ops->name, ops->name)) {
+            if (g_active_mgr->on_codec_unload && ce->ops != ops)
+                g_active_mgr->on_codec_unload(ce->ops);
+            ce->ops      = ops;
+            ce->slot_idx = (g_loading_slot >= 0) ? (uint8_t)g_loading_slot : 0xFFu;
+            return 0;
+        }
+        if (!ce->active && free_idx < 0)
+            free_idx = i;
+    }
+    if (free_idx < 0)
+        return -2;
+    g_active_mgr->codecs[free_idx].active   = 1u;
+    g_active_mgr->codecs[free_idx].slot_idx = (g_loading_slot >= 0) ? (uint8_t)g_loading_slot : 0xFFu;
+    g_active_mgr->codecs[free_idx].ops      = ops;
     return 0;
 }
 
@@ -286,6 +358,18 @@ void pmod_mgr_set_net_api(pmod_mgr_t *mgr, const pmod_kernel_api_t *net_api)
     mgr->api.stream_get_bytes_in    = net_api->stream_get_bytes_in;
     mgr->api.net_get_ip             = net_api->net_get_ip;
     mgr->api.net_mdns_register_svc  = net_api->net_mdns_register_svc;
+    mgr->api.stream_set_hint_name   = net_api->stream_set_hint_name;
+    mgr->api.codec_has              = net_api->codec_has;
+    mgr->api.codec_list_exts        = net_api->codec_list_exts;
+    mgr->api.net_poll_rx            = net_api->net_poll_rx;
+    mgr->api.codec_scratch          = net_api->codec_scratch;
+    mgr->api.codec_scratch_size     = net_api->codec_scratch_size;
+}
+
+void pmod_mgr_set_codec_unload_cb(pmod_mgr_t *mgr, void (*cb)(const pmod_codec_ops_t *ops))
+{
+    if (mgr)
+        mgr->on_codec_unload = cb;
 }
 
 static void patch_u(uint8_t *loc, uint32_t hi20)
@@ -394,7 +478,7 @@ int pmod_load(pmod_mgr_t *mgr, const char *name, const uint8_t *img, uint32_t im
         if ((cur + shdrs[i].sh_size) > (PMOD_ARENA_BASE + PMOD_ARENA_SIZE))
             return -9;
         sec_base[i] = cur;
-        uint8_t *dst = (uint8_t *)cur;
+        uint8_t *dst = (uint8_t *)(uintptr_t)cur;
         if (shdrs[i].sh_type == SHT_NOBITS) {
             for (uint32_t b = 0u; b < shdrs[i].sh_size; b++)
                 dst[b] = 0u;
@@ -455,7 +539,7 @@ int pmod_load(pmod_mgr_t *mgr, const char *name, const uint8_t *img, uint32_t im
                 return -12;
 
             uint32_t P = sec_base[target_sec] + rel[r].r_offset;
-            uint8_t *loc = (uint8_t *)P;
+            uint8_t *loc = (uint8_t *)(uintptr_t)P;
             uint32_t S = 0u;
             if (syms[symi].st_shndx != 0u && syms[symi].st_shndx < eh->e_shnum) {
                 S = sec_base[syms[symi].st_shndx] + syms[symi].st_value;
@@ -515,7 +599,7 @@ int pmod_load(pmod_mgr_t *mgr, const char *name, const uint8_t *img, uint32_t im
                     int32_t off = SA - (int32_t)P;
                     int32_t hi  = (off + 0x800) >> 12;
                     patch_u(loc, (uint32_t)hi);
-                    if (n_pcrel < 1024u) {
+                    if (n_pcrel < PMOD_MAX_PCREL) {
                         g_pcrel_p[n_pcrel] = P;
                         g_pcrel_v[n_pcrel] = off;
                         n_pcrel++;
@@ -574,8 +658,10 @@ int pmod_load(pmod_mgr_t *mgr, const char *name, const uint8_t *img, uint32_t im
         }
     }
 
+#ifndef PMOD_HOST_TEST
     REG_CACHE_CTRL = CACHE_FLUSH_I | CACHE_FLUSH_D;
     __asm__ volatile ("fence.i");
+#endif
 
     mgr->arena_next = cur;
     pmod_slot_t *sl = &mgr->slots[slot_idx];
@@ -583,8 +669,8 @@ int pmod_load(pmod_mgr_t *mgr, const char *name, const uint8_t *img, uint32_t im
     copy_name(sl->name, name, sizeof(sl->name));
     sl->base_addr = base;
     sl->mem_size  = cur - base;
-    sl->init_fn   = (int (*)(const pmod_kernel_api_t *))init_addr;
-    sl->exit_fn   = (void (*)(void))exit_addr;
+    sl->init_fn   = (int (*)(const pmod_kernel_api_t *))(uintptr_t)init_addr;
+    sl->exit_fn   = (void (*)(void))(uintptr_t)exit_addr;
 
     g_active_mgr   = mgr;
     g_loading_slot = slot_idx;
@@ -596,6 +682,14 @@ int pmod_load(pmod_mgr_t *mgr, const char *name, const uint8_t *img, uint32_t im
                 mgr->protos[i].active  = 0u;
                 mgr->protos[i].running = 0u;
                 mgr->protos[i].ops     = 0;
+            }
+        }
+        for (int c = 0; c < (int)PMOD_MAX_CODECS; c++) {
+            if (mgr->codecs[c].active && mgr->codecs[c].slot_idx == (uint8_t)slot_idx) {
+                if (mgr->on_codec_unload && mgr->codecs[c].ops)
+                    mgr->on_codec_unload(mgr->codecs[c].ops);
+                mgr->codecs[c].active = 0u;
+                mgr->codecs[c].ops    = 0;
             }
         }
         sl->active = 0u;
@@ -610,6 +704,15 @@ int pmod_unload(pmod_mgr_t *mgr, const char *name)
         return -1;
     for (int i = 0; i < (int)PMOD_MAX_SLOTS; i++) {
         if (mgr->slots[i].active && str_eq(mgr->slots[i].name, name)) {
+            for (int c = 0; c < (int)PMOD_MAX_CODECS; c++) {
+                pmod_codec_entry_t *ce = &mgr->codecs[c];
+                if (ce->active && ce->slot_idx == (uint8_t)i) {
+                    if (mgr->on_codec_unload && ce->ops)
+                        mgr->on_codec_unload(ce->ops);
+                    ce->active = 0u;
+                    ce->ops    = 0;
+                }
+            }
             for (int p = 0; p < (int)PMOD_MAX_PROTOS; p++) {
                 pmod_proto_entry_t *pe = &mgr->protos[p];
                 if (pe->active && pe->slot_idx == (uint8_t)i) {
@@ -691,4 +794,125 @@ int pmod_has_proto(const pmod_mgr_t *mgr, const char *proto_name)
             return 1;
     }
     return 0;
+}
+
+const pmod_codec_ops_t *pmod_codec_find_by_ext(const pmod_mgr_t *mgr, const char *path_or_ext)
+{
+    if (!mgr || !path_or_ext || !path_or_ext[0])
+        return 0;
+    const char *base = path_or_ext;
+    for (const char *q = path_or_ext; *q; q++) {
+        if (*q == '/' || *q == '\\')
+            base = q + 1;
+    }
+    const char *dot = 0;
+    for (const char *q = base; *q; q++) {
+        if (*q == '.')
+            dot = q + 1;
+    }
+    const char *ext = dot ? dot : base;
+    if (!ext[0])
+        return 0;
+    /* Strip trailing query string if path came from an HTTP URL. */
+    char clean_ext[24];
+    uint32_t cl = 0u;
+    while (ext[cl] && ext[cl] != '?' && ext[cl] != '#' && cl + 1u < sizeof(clean_ext)) {
+        clean_ext[cl] = ext[cl];
+        cl++;
+    }
+    clean_ext[cl] = 0;
+    if (!clean_ext[0])
+        return 0;
+
+    for (int i = 0; i < (int)PMOD_MAX_CODECS; i++) {
+        const pmod_codec_entry_t *ce = &mgr->codecs[i];
+        if (ce->active && ce->ops && ce->ops->exts && csv_has_ci(ce->ops->exts, clean_ext))
+            return ce->ops;
+    }
+    return 0;
+}
+
+const pmod_codec_ops_t *pmod_codec_find_by_fourcc(const pmod_mgr_t *mgr, const char *fourcc)
+{
+    if (!mgr || !fourcc || !fourcc[0])
+        return 0;
+    for (int i = 0; i < (int)PMOD_MAX_CODECS; i++) {
+        const pmod_codec_entry_t *ce = &mgr->codecs[i];
+        if (!ce->active || !ce->ops)
+            continue;
+        if (ce->ops->name && str_eq_ci(ce->ops->name, fourcc))
+            return ce->ops;
+        if (ce->ops->fourccs && csv_has_ci(ce->ops->fourccs, fourcc))
+            return ce->ops;
+    }
+    return 0;
+}
+
+const pmod_codec_ops_t *pmod_codec_probe(const pmod_mgr_t *mgr, const uint8_t *hdr, uint32_t len, int eos)
+{
+    if (!mgr || !hdr || len == 0u)
+        return 0;
+    const pmod_codec_ops_t *best = 0;
+    int best_score = 0;
+    for (int i = 0; i < (int)PMOD_MAX_CODECS; i++) {
+        const pmod_codec_entry_t *ce = &mgr->codecs[i];
+        if (!ce->active || !ce->ops || !ce->ops->probe)
+            continue;
+        if (!eos && ce->ops->min_probe > len)
+            continue;
+        int sc = ce->ops->probe(hdr, len);
+        if (sc > best_score) {
+            best_score = sc;
+            best = ce->ops;
+        }
+    }
+    return best;
+}
+
+int pmod_has_codec(const pmod_mgr_t *mgr, const char *name_or_fourcc)
+{
+    return pmod_codec_find_by_fourcc(mgr, name_or_fourcc) ? 1 : 0;
+}
+
+uint32_t pmod_codec_list_exts(const pmod_mgr_t *mgr, char *out, uint32_t max_len)
+{
+    if (!out || max_len == 0u)
+        return 0u;
+    uint32_t pos = 0u;
+    out[0] = 0;
+    if (!mgr)
+        return 0u;
+    for (int i = 0; i < (int)PMOD_MAX_CODECS; i++) {
+        const pmod_codec_entry_t *ce = &mgr->codecs[i];
+        if (!ce->active || !ce->ops || !ce->ops->exts)
+            continue;
+        const char *p = ce->ops->exts;
+        while (*p) {
+            while (*p == ',' || *p == ' ' || *p == '\t')
+                p++;
+            if (!*p)
+                break;
+            char tok[24];
+            uint32_t tl = 0u;
+            while (*p && *p != ',' && *p != ' ' && *p != '\t' && tl + 1u < sizeof(tok)) {
+                char c = *p++;
+                if (c >= 'A' && c <= 'Z') c = (char)(c + ('a' - 'A'));
+                tok[tl++] = c;
+            }
+            while (*p && *p != ',' && *p != ' ' && *p != '\t')
+                p++;
+            tok[tl] = 0;
+            if (!tl || csv_has_ci(out, tok))
+                continue;
+            uint32_t need = tl + (pos > 0u ? 1u : 0u);
+            if (pos + need + 1u > max_len)
+                return pos;
+            if (pos > 0u)
+                out[pos++] = ',';
+            for (uint32_t k = 0u; k < tl; k++)
+                out[pos++] = tok[k];
+            out[pos] = 0;
+        }
+    }
+    return pos;
 }

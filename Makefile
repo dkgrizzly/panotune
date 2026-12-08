@@ -84,13 +84,14 @@ LPDDR_SRCS     := \
         rv32-check fw-boot fw-audio fw-usb fw-net fw-modules test-m1-unit test-m1-boot test-m2-lpddr test-m2-boot \
         test-m3-rtl test-m3-codecs test-m3-audio test-m4-bridge test-m4-usb test-m5a-mac test-m5a-netboot \
         test-m5b-unit test-m5b-net test-m6-unit test-m6-verilator test-m10-unit test-m10-verilator \
+        test-m9-unit test-m9-verilator test-m11-unit test-m11-verilator \
         test-host-san soc-synth soc-bit soc-prog clean
 
 help:
 	@echo "PanoTune Build Targets (Users):"
 	@echo "  make soc-bit        - Build panotune_top.bit FPGA bitstream (Yosys + ISE 14.7)"
 	@echo "  make fw-net         - Build net_app.bin (TCP/IP, Web UI, Icecast, SlimProto)"
-	@echo "  make fw-modules     - Build loadable *.pmod modules (snapcast.pmod, rtp_udp.pmod, mpd.pmod)"
+	@echo "  make fw-modules     - Build loadable *.pmod modules (snapcast, rtp_udp, mpd, sendspin, maxmod)"
 	@echo "  make fw-audio       - Build audio_app.bin (Audio codecs & I2S test/playback)"
 	@echo "  make fw-usb         - Build usb_app.bin (Standalone USB host & FAT32 player)"
 	@echo "  make soc-prog       - Load panotune_top_jtag.bit into FPGA SRAM via DirtyJTAG"
@@ -116,6 +117,8 @@ help:
 	@echo "  make test-m6-verilator - Run Verilator full-SoC snapcast & rtp_udp module test"
 	@echo "  make test-m10-unit  - Run host M10 mpd.pmod TCP 6600 server unit tests"
 	@echo "  make test-m10-verilator - Run Verilator full-SoC mpd.pmod module test"
+	@echo "  make test-m11-unit  - Run host M11 Dynamic Codec ABI & maxmod.pmod unit tests"
+	@echo "  make test-m11-verilator - Run Verilator full-SoC maxmod.pmod tracker module test"
 	@echo "  make smoke-sim / smoke-synth / smoke-bit / smoke-prog - M0 bring-up targets"
 
 check-tools:
@@ -418,6 +421,12 @@ fw-modules: $(BUILD_DIR)
 		-fno-jump-tables -fno-asynchronous-unwind-tables -Ifw/kernel -Ifw/modules -c fw/modules/sendspin_pmod.c \
 		-o $(BUILD_DIR)/sendspin.o
 	$(PYTHON) tools/pack_pmod.py $(BUILD_DIR)/sendspin.o -o $(BUILD_DIR)/sendspin.pmod
+	$(RV_GCC) $(RV_ARCH) -std=gnu11 -Os -Wall -Werror -ffreestanding -nostdlib -fno-pic -mno-relax \
+		-fno-jump-tables -fno-asynchronous-unwind-tables -Ifw/kernel \
+		-Ifw/third_party/maxmod/include -Ifw/third_party/maxmod -Ifw/third_party/maxmod/mmutil \
+		-c fw/modules/maxmod_pmod.c -o $(BUILD_DIR)/maxmod.o
+	@test -z "$$($(RV_PREFIX)nm -u $(BUILD_DIR)/maxmod.o)" || (echo "ERROR: Undefined symbols in maxmod.o:" && $(RV_PREFIX)nm -u $(BUILD_DIR)/maxmod.o && exit 1)
+	$(PYTHON) tools/pack_pmod.py $(BUILD_DIR)/maxmod.o -o $(BUILD_DIR)/maxmod.pmod
 
 test-m6-unit: $(BUILD_DIR)
 	gcc -O2 -Wall -Werror $(HOST_SAN_FLAGS) -DPMOD_HOST_TEST -Ifw/kernel \
@@ -448,7 +457,25 @@ test-m9-unit: $(BUILD_DIR)
 		-o $(BUILD_DIR)/test_m9_unit
 	$(HOST_SAN_ENV) $(BUILD_DIR)/test_m9_unit
 
-test-host-san: test-m3-codecs test-m5b-unit test-m6-unit test-m9-unit test-m10-unit
+test-host-san: test-m3-codecs test-m5b-unit test-m6-unit test-m9-unit test-m10-unit test-m11-unit
+
+test-m11-unit: $(BUILD_DIR)
+	gcc -std=gnu11 -O2 -Wall -Werror $(HOST_SAN_FLAGS) -DPMOD_HOST_TEST -Ifw/kernel -Ifw/boot \
+		-Ifw/third_party/maxmod/include -Ifw/third_party/maxmod -Ifw/third_party/maxmod/mmutil \
+		tools/test_m11_unit.c fw/kernel/pmod_loader.c fw/modules/maxmod_pmod.c \
+		-lm -o $(BUILD_DIR)/test_m11_unit
+	$(HOST_SAN_ENV) $(BUILD_DIR)/test_m11_unit
+
+test-m11-verilator: fw-boot fw-modules fw-net
+	$(VERILATOR) --cc --exe --build -j 4 -Wall -Wno-fatal \
+		-DSIMULATION $(HAZARD3_INC) \
+		--top-module soc_sim_top \
+		-GFLASH_INIT_HEX=\"build/flash_sim_m5b.hex\" \
+		sim/verilator/soc_sim_top.v $(SOC_RTL_SRCS) $(LPDDR_SRCS) \
+		sim/models/lpddr_model.v sim/models/m25p80_model.v \
+		sim/verilator/tb_soc_m11.cpp \
+		--Mdir $(BUILD_DIR)/obj_m11 -o tb_soc_m11
+	$(BUILD_DIR)/obj_m11/tb_soc_m11
 
 test-m9-verilator: fw-boot fw-modules fw-net
 	$(VERILATOR) --cc --exe --build -j 4 -Wall -Wno-fatal \

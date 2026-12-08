@@ -61,7 +61,6 @@ static int             g_usb_inited  = 0;
 static fat32_file_t    g_usb_file;
 static int             g_usb_playing = 0;
 static uint8_t         g_usb_chunk[4096];
-static uint8_t         g_pmod_buf[32768];
 static uint32_t        g_reboot_at_ms = 0u;
 static uint32_t        g_hid_next_ms  = 0u;
 
@@ -247,10 +246,11 @@ static int usb_load_mods_cb(const fat32_dirent_t *ent, void *user)
         uint32_t p = jstr(mpath, 0u, sizeof(mpath), "/panotune/modules/");
         (void)jstr(mpath, p, sizeof(mpath), ent->name);
         fat32_file_t f;
-        if (fat32_open(&g_fs, mpath, &f) == 0 && f.size <= sizeof(g_pmod_buf)) {
-            int n = fat32_read(&g_fs, &f, g_pmod_buf, f.size);
+        if (fat32_open(&g_fs, mpath, &f) == 0 && f.size <= HTTP_MAX_BODY_SIZE) {
+            uint8_t *dst = (uint8_t *)HTTP_STAGING_ADDR;
+            int n = fat32_read(&g_fs, &f, dst, f.size);
             if (n > 0) {
-                int sl = pmod_load(&g_pmod, ent->name, g_pmod_buf, (uint32_t)n);
+                int sl = pmod_load(&g_pmod, ent->name, dst, (uint32_t)n);
                 app_log("PMOD ");
                 app_log(ent->name);
                 app_log(sl >= 0 ? " OK\n" : " ERR\n");
@@ -501,6 +501,19 @@ static int k_usb_list_dir(const char *path, void (*cb)(const char *name, uint32_
     return fat32_list_dir(&g_fs, (path && path[0]) ? path : "/", k_usb_dir_cb, &dc);
 }
 
+static int k_codec_has(const char *name_or_fourcc)
+{
+    return pmod_has_codec(&g_pmod, name_or_fourcc);
+}
+
+static uint32_t k_codec_list_exts(char *out, uint32_t max_len)
+{
+    return pmod_codec_list_exts(&g_pmod, out, max_len);
+}
+
+#define CODEC_SCRATCH_ADDR 0x40480000u
+#define CODEC_SCRATCH_SIZE (8u * 1024u * 1024u)
+
 static void init_pmod_net_api(void)
 {
     pmod_kernel_api_t ext;
@@ -546,6 +559,12 @@ static void init_pmod_net_api(void)
     ext.stream_get_bytes_in     = stream_get_bytes_in;
     ext.net_get_ip              = net_get_ip;
     ext.net_mdns_register_svc   = net_mdns_register_svc;
+    ext.stream_set_hint_name    = stream_set_hint_name;
+    ext.codec_has               = k_codec_has;
+    ext.codec_list_exts         = k_codec_list_exts;
+    ext.net_poll_rx             = net_poll_rx;
+    ext.codec_scratch           = (void *)CODEC_SCRATCH_ADDR;
+    ext.codec_scratch_size      = CODEC_SCRATCH_SIZE;
     pmod_mgr_set_net_api(&g_pmod, &ext);
 }
 
@@ -938,6 +957,39 @@ static int handle_api(const char *method, const char *path, const char *query,
             p = jesc(json_out, p, max_json, g_pmod.protos[i].ops->name);
             p = jstr(json_out, p, max_json, "\"");
             first = 0;
+        }
+        p = jstr(json_out, p, max_json, "],\"codecs\":[");
+        first = 1;
+        for (uint32_t i = 0u; i < PMOD_MAX_CODECS; i++) {
+            const pmod_codec_ops_t *co = g_pmod.codecs[i].ops;
+            if (!g_pmod.codecs[i].active || !co || !co->name) continue;
+            if (!first) p = jstr(json_out, p, max_json, ",");
+            p = jstr(json_out, p, max_json, "{\"name\":\"");
+            p = jesc(json_out, p, max_json, co->name);
+            p = jstr(json_out, p, max_json, "\",\"exts\":\"");
+            p = jesc(json_out, p, max_json, co->exts ? co->exts : "");
+            p = jstr(json_out, p, max_json, "\",\"fourccs\":\"");
+            p = jesc(json_out, p, max_json, co->fourccs ? co->fourccs : "");
+            p = jstr(json_out, p, max_json, "\"}");
+            first = 0;
+        }
+        p = jstr(json_out, p, max_json, "],\"exts\":[\"wav\",\"pcm\",\"flac\",\"mp3\"");
+        char ext_csv[256];
+        (void)pmod_codec_list_exts(&g_pmod, ext_csv, sizeof(ext_csv));
+        const char *ep = ext_csv;
+        while (*ep) {
+            while (*ep == ',' || *ep == ' ') ep++;
+            if (!*ep) break;
+            char et[24];
+            uint32_t el = 0u;
+            while (*ep && *ep != ',' && *ep != ' ' && el + 1u < sizeof(et))
+                et[el++] = *ep++;
+            et[el] = 0;
+            if (!el || str_eq(et, "wav") || str_eq(et, "pcm") || str_eq(et, "flac") || str_eq(et, "mp3"))
+                continue;
+            p = jstr(json_out, p, max_json, ",\"");
+            p = jesc(json_out, p, max_json, et);
+            p = jstr(json_out, p, max_json, "\"");
         }
         p = jstr(json_out, p, max_json, "],\"codec\":\"");
         p = jesc(json_out, p, max_json, g_pmod.codec_name);
@@ -1424,6 +1476,7 @@ void app_main(void)
         (void)wm8750_set_mute(0);
     }
     stream_init();
+    stream_bind_pmod(&g_pmod);
 
     static const uint8_t default_mac[6] = {0x00u, 0x1Cu, 0x02u, 0xBEu, 0xEFu, 0x99u};
     uint8_t mac[6];
