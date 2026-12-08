@@ -1,33 +1,95 @@
 # PanoTune
 
-**PanoTune** is a GNU GPLv3-licensed streaming and standalone USB music player built in clean-room Verilog gateware and RISC-V firmware for the unmodified **Panologic G1** zero client (`XC3S1600E-5FGG320C`).
+**PanoTune** is a GNU GPLv3-licensed network audio receiver and standalone USB music player implemented in clean-room Verilog gateware and RISC-V firmware for the unmodified **Panologic G1** zero client (`XC3S1600E-5FGG320C`).
 
-## Features (Target Architecture)
-- **Audio Hardware**: Wolfson `WM8750BL` stereo codec clocked via the onboard `IDT ICS307M` programmable synthesizer (bit-exact `11.2896 MHz` and `12.288 MHz` MCLKs for 44.1 / 48 / 88.2 / 96 kHz, 16/24-bit I2S DMA), hardware volume, bass/treble EQ, and headphone/speaker routing.
-- **Audio Formats (Built-in)**: WAV/PCM (16/24-bit), MP3 (fixed-point), FLAC (fixed-point lossless).
-- **Network Streaming (10/100 MII `KSZ8721BL`)**:
-  - Built-in: HTTP/Icecast/Shoutcast (ICY metadata, M3U/PLS), SlimProto/Squeezelite (Lyrion Music Server).
-  - Runtime-loadable `*.pmod` modules: Snapcast client (PCM/FLAC multi-room sync), MPD control server (port 6600), Raw UDP/RTP PCM sink.
-- **Standalone FAT32 USB Mode**: Local playback from USB flash drives (`ISP1760` + `USB2513`), runtime `*.pmod` module loading from `/panotune/modules/` (or uploaded over HTTP), Pano button + RGB LED controls, and optional USB HID keyboard media keys.
-- **Web UI & Optional VGA**: Headless-first gzip-compressed Web UI + JSON REST/SSE API, plus optional 640x480 / 800x600 VGA tile/text UI with live VU/spectrum bars on `TI THS8135`.
+## Milestone Status
 
-## Toolchain
-- **Simulation**: Icarus Verilog (`iverilog`), Verilator (`verilator`)
-- **Synthesis**: Yosys (`synth_xilinx -family xc3se -ise -flatten`)
-- **P&R / Bitstream**: Xilinx ISE 14.7 CLI (`/opt/Xilinx/14.7/ISE_DS`: `ngdbuild`, `map`, `par`, `trce`, `bitgen`)
-- **Firmware**: `riscv64-unknown-elf-gcc` (`-march=rv32imc -mabi=ilp32`) + `picolibc`
-- **Programmer**: `openFPGALoader` (`/home/grizzly/.local/bin/openFPGALoader`) with DirtyJTAG (`1209:c0ca`)
+| Milestone | Scope | Status |
+| :--- | :--- | :--- |
+| **M0** | Toolchain, Pin Constraints, DirtyJTAG SRAM Smoke Test | Complete (Hardware Verified) |
+| **M1** | Hazard3 RV32IMC SoC, 8 KB I$/4 KB D$, 16 KB Scratchpad SRAM, SPI Bootloader | Complete (Hardware Verified) |
+| **M2** | Clean-Room Verilog Mobile LPDDR Controller (32 MB `MT46H8M32LFB5-6`) | Complete (Hardware Verified) |
+| **M3** | Audio Subsystem (`IDT ICS307M`, `WM8750BL`, I2S DMA + VU/Slip) & WAV/FLAC/MP3 Codecs | Complete (Hardware Verified) |
+| **M4** | USB Host (`ISP1760` + `USB2513`), FAT32, HID Media Keys & `*.pmod` Module Loader | Complete (Hardware Verified) |
+| **M5a** | 10/100 MII Ethernet MAC (`KSZ8721BL`), MDIO, `PTCF` Config & UDP Netboot/Console | Complete (Hardware Verified) |
+| **M5b** | Bare-Metal TCP/IP, mDNS (`panotune.local`), Gzipped Web UI, REST/SSE, Icecast & SlimProto | Verification In Progress |
+| **M6** | Loadable Streaming Protocol Modules (`snapcast.pmod`, `mpd.pmod`, `rtp_udp.pmod`) | Planned |
+| **M7** | Optional Tile/Text VGA Display & Live VU Visualizer (`TI THS8135`) | Planned |
+| **M8** | Unified SPI Flash Production Image, Full Integration & Final Release | Planned |
 
-## Quick Start (Milestone 0)
+See [docs/specs/COMPLIANCE.md](docs/specs/COMPLIANCE.md) for per-requirement verification details.
+
+---
+
+## Features
+
+- **Audio Hardware**: Wolfson `WM8750BL` stereo codec clocked via `IDT ICS307M` (`11.2896 MHz` and `12.288 MHz` MCLKs for 44.1 / 48 / 88.2 / 96 kHz, 16/24-bit I2S DMA), master volume, bass/treble EQ, micro-slip clock sync, and headphone/speaker routing.
+- **Built-in Codecs**: Fixed-point **WAV/PCM** (16/24-bit), **FLAC** (16/24-bit lossless), and **MP3** running in real time `< 75%` CPU at 25 MHz.
+- **Network Streaming (`10/100` MII)**:
+  - Built-in **HTTP / Icecast / Shoutcast** (`ICY` metadata, `.m3u` / `.pls` playlists) and **SlimProto / Squeezelite** (Lyrion Music Server).
+  - Gzip-compressed **Web UI** (`http://panotune.local/`), JSON REST API, live SSE telemetry, HTTP `*.pmod` module upload, and `PTCF` SPI flash configuration.
+- **Standalone FAT32 USB Mode**: Local playback from USB flash drives (`ISP1760` + `USB2513`), runtime `*.pmod` module loading, Pano button + RGB LED controls, and USB HID keyboard media keys.
+
+---
+
+## Building & Running (Users)
+
+### Prerequisites
+
+Install only the build and programming tools needed to build the FPGA image and firmware:
+
+- **FPGA Synthesis & Place/Route**: `yosys` and Xilinx ISE 14.7 WebPACK CLI (`/opt/Xilinx/14.7/ISE_DS/settings64.sh`)
+- **RISC-V Firmware Compiler**: `riscv64-unknown-elf-gcc` (RV32IMC bare-metal toolchain)
+- **Utilities**: `python3`, GNU `make`
+- **JTAG Programmer**: `openFPGALoader` connected to a DirtyJTAG cable (`1209:c0ca`)
+
+### Build & Run
+
 ```sh
-make check-tools
-make check-licenses
-make smoke-sim
-make smoke-synth
-make smoke-bit
-make smoke-prog      # Loads SRAM only via DirtyJTAG (does not touch SPI flash)
-make rv32-check
+# 1. Build the XC3S1600E FPGA bitstream
+make soc-bit
+
+# 2. Build the network audio receiver firmware (Web UI, Icecast, SlimProto)
+make fw-net
+
+# 3. Load the bitstream into Panologic G1 FPGA SRAM (does not modify SPI flash)
+make soc-prog
+
+# 4. Discover the board on your LAN and netboot the firmware
+python3 tools/panotool.py discover
+python3 tools/panotool.py --host <BOARD_IP> boot build/net_app.bin
 ```
 
+Once booted, open `http://panotune.local/` (or `http://<BOARD_IP>/`) in your browser to control playback, EQ, streams, runtime modules, and network settings.
+
+Other standalone firmware images available:
+- `make fw-audio` -> builds `build/audio_app.bin` (audio codec & I2S test/playback firmware)
+- `make fw-usb` -> builds `build/usb_app.bin` (standalone FAT32 USB host & HID firmware)
+
+Run `make help` for a summary of build targets, or `make clean` to remove `build/`.
+
+---
+
+## Developers & Contributors
+
+Full developer toolchain setup, licensing/privacy rules, and the mandatory pre-PR / pre-issue verification suite live in [CONTRIBUTING.md](CONTRIBUTING.md).
+
+### Documentation Index
+
+- [CONTRIBUTING.md](CONTRIBUTING.md) — Developer environment setup, PR test checklist, and issue reporting guidelines
+- [docs/specs/COMPLIANCE.md](docs/specs/COMPLIANCE.md) — Automated and hardware compliance matrix
+- [docs/specs/SPEC-000-architecture.md](docs/specs/SPEC-000-architecture.md) — System architecture, requirements, resource budget, and roadmap
+- [docs/specs/SPEC-001-pinout-clocks.md](docs/specs/SPEC-001-pinout-clocks.md) — Pinout and clocking architecture
+- [docs/specs/SPEC-002-soc-bus-memory.md](docs/specs/SPEC-002-soc-bus-memory.md) — AHB-Lite bus, caches, and memory map
+- [docs/specs/SPEC-003-boot-flash-lz4.md](docs/specs/SPEC-003-boot-flash-lz4.md) — SPI flash partitioning and LZ4 bootloader
+- [docs/specs/SPEC-004-lpddr-controller.md](docs/specs/SPEC-004-lpddr-controller.md) — Clean-room Mobile LPDDR controller
+- [docs/specs/SPEC-005-ethernet-mac.md](docs/specs/SPEC-005-ethernet-mac.md) — 10/100 MII Ethernet MAC, `PTCF` config, and netboot protocol
+- [docs/specs/SPEC-006-usb-host-storage.md](docs/specs/SPEC-006-usb-host-storage.md) — `ISP1760` + `USB2513` USB host & FAT32 subsystem
+- [docs/specs/SPEC-007-audio-subsystem.md](docs/specs/SPEC-007-audio-subsystem.md) — `IDT ICS307M`, `WM8750BL`, and I2S DMA subsystem
+- [docs/specs/SPEC-008-network-webui-streaming.md](docs/specs/SPEC-008-network-webui-streaming.md) — Bare-metal TCP/IP, Web UI REST/SSE API, and streaming engines
+
+---
+
 ## License
+
 GNU General Public License v3.0 or later (`GPL-3.0-or-later`). See [LICENSE](LICENSE).

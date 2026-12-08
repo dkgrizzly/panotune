@@ -1,6 +1,6 @@
 # SPEC-000: PanoTune System Architecture & Requirements
 
-- **Status**: Active (Milestone 1)
+- **Status**: Active (Milestone 5b)
 - **Target Hardware**: Panologic G1 Zero Client (unmodified PCB) — Xilinx Spartan-3E `XC3S1600E-5FGG320C`
 - **License**: GNU General Public License v3.0 or later (`GPL-3.0-or-later`)
 
@@ -110,7 +110,7 @@
 - **Open Synthesis**: Yosys (`0.52`, `synth_xilinx -family xc3se -ise -flatten`)
 - **Place, Route, Static Timing & Bitstream**: Xilinx ISE 14.7 WebPACK CLI (`/opt/Xilinx/14.7/ISE_DS`: `ngdbuild`, `map`, `par`, `trce`, `bitgen`) targeting `xc3s1600e-5-fg320`
 - **Firmware Toolchain**: `riscv64-unknown-elf-gcc 14.2.0` (`-march=rv32imc -mabi=ilp32`) + `picolibc`
-- **JTAG Programmer**: Patched `openFPGALoader` (`/home/grizzly/.local/bin/openFPGALoader`) with DirtyJTAG (`1209:c0ca`)
+- **JTAG Programmer**: `openFPGALoader` with DirtyJTAG (`1209:c0ca`)
 
 ---
 
