@@ -415,6 +415,93 @@ static int k_wm8750_set_mute(int mute)
     return g_wm_ok ? wm8750_set_mute(g_mute) : 0;
 }
 
+static int k_player_get_info(pmod_player_info_t *out)
+{
+    if (!out)
+        return -1;
+    out->state         = (int)stream_get_state();
+    out->vol           = wm8750_get_volume();
+    out->mute          = (uint8_t)wm8750_get_mute();
+    out->usb_mounted   = (uint8_t)(g_fs.mounted ? 1u : 0u);
+    out->bits          = 16u;
+    out->channels      = 2u;
+    out->sample_rate   = stream_get_rate();
+    out->frames_played = stream_get_frames_decoded();
+    (void)jstr(out->title, 0u, sizeof(out->title), stream_get_title());
+    (void)jstr(out->url, 0u, sizeof(out->url), stream_get_url());
+    (void)jstr(out->proto, 0u, sizeof(out->proto), stream_get_proto());
+    return 0;
+}
+
+static int k_player_play_uri(const char *uri)
+{
+    if (!uri || !uri[0] || str_eq(uri, "builtin")) {
+        stop_active_streams();
+        return stream_play_clip("builtin");
+    }
+    if (str_starts(uri, "http://")) {
+        stop_active_streams();
+        return proto_http_start(uri);
+    }
+    if (!g_fs.mounted)
+        return -1;
+    char fpath[160];
+    uint32_t p = 0u;
+    if (uri[0] != '/')
+        p = jstr(fpath, 0u, sizeof(fpath), "/");
+    (void)jstr(fpath, p, sizeof(fpath), uri);
+    fat32_file_t nf;
+    if (fat32_open(&g_fs, fpath, &nf) < 0)
+        return -2;
+    stop_active_streams();
+    g_usb_file = nf;
+    stream_reset("usb", fpath);
+    stream_set_title(path_basename(fpath));
+    g_usb_playing = 1;
+    return 0;
+}
+
+static void k_player_pause(int pause)
+{
+    if (pause < 0) {
+        stream_state_t st = stream_get_state();
+        if (st == STREAM_PAUSED)
+            stream_pause(0);
+        else if (st == STREAM_PLAYING || st == STREAM_BUFFERING)
+            stream_pause(1);
+    } else {
+        stream_pause(pause != 0);
+    }
+}
+
+static void k_player_stop(void)
+{
+    stop_active_streams();
+}
+
+typedef struct {
+    void (*cb)(const char *name, uint32_t size, int is_dir, void *user);
+    void *user;
+} k_usb_dir_ctx_t;
+
+static int k_usb_dir_cb(const fat32_dirent_t *ent, void *user)
+{
+    k_usb_dir_ctx_t *dc = (k_usb_dir_ctx_t *)user;
+    if (str_eq(ent->name, ".") || str_eq(ent->name, ".."))
+        return 0;
+    if (dc && dc->cb)
+        dc->cb(ent->name, ent->size, (ent->attr & 0x10u) ? 1 : 0, dc->user);
+    return 0;
+}
+
+static int k_usb_list_dir(const char *path, void (*cb)(const char *name, uint32_t size, int is_dir, void *user), void *user)
+{
+    if (!g_fs.mounted || !cb)
+        return -1;
+    k_usb_dir_ctx_t dc = { .cb = cb, .user = user };
+    return fat32_list_dir(&g_fs, (path && path[0]) ? path : "/", k_usb_dir_cb, &dc);
+}
+
 static void init_pmod_net_api(void)
 {
     pmod_kernel_api_t ext;
@@ -449,6 +536,12 @@ static void init_pmod_net_api(void)
     ext.audio_dma_frames_played = audio_dma_frames_played;
     ext.wm8750_set_volume       = k_wm8750_set_volume;
     ext.wm8750_set_mute         = k_wm8750_set_mute;
+    ext.net_tcp_unlisten        = net_tcp_unlisten;
+    ext.player_get_info         = k_player_get_info;
+    ext.player_play_uri         = k_player_play_uri;
+    ext.player_pause            = k_player_pause;
+    ext.player_stop             = k_player_stop;
+    ext.usb_list_dir            = k_usb_list_dir;
     pmod_mgr_set_net_api(&g_pmod, &ext);
 }
 

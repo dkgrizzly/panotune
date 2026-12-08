@@ -17,7 +17,7 @@
 | **M7** | Optional Tile/Text VGA Display & Live VU Visualizer (`TI THS8135`) | Planned |
 | **M8** | Unified SPI Flash Production Image, Full Integration & Final Release | Planned |
 | **M9** | Loadable Sendspin Synchronized Multi-Room Player Module (`sendspin.pmod`) | Planned |
-| **M10** | Loadable MPD Control Server Module (`mpd.pmod`, port 6600) | Planned |
+| **M10** | Loadable MPD Control Server Module (`mpd.pmod`, port 6600) | Complete (Hardware Verified) |
 | **M11** | Loadable Maxmod Tracker Music Player Module (`maxmod.pmod`: `.MOD`, `.XM`, `.S3M`, `.IT`) | Planned |
 
 See [docs/specs/COMPLIANCE.md](docs/specs/COMPLIANCE.md) for per-requirement verification details.
@@ -30,7 +30,7 @@ See [docs/specs/COMPLIANCE.md](docs/specs/COMPLIANCE.md) for per-requirement ver
 - **Built-in Codecs**: Fixed-point **WAV/PCM** (16/24-bit), **FLAC** (16/24-bit lossless), and **MP3** running in real time `< 75%` CPU at 25 MHz.
 - **Network Streaming (`10/100` MII)**:
   - Built-in **HTTP / Icecast / Shoutcast** (`ICY` metadata, `.m3u` / `.pls` playlists) and **SlimProto / Squeezelite** (Lyrion Music Server).
-  - Loadable **`*.pmod` streaming modules**: `snapcast.pmod` (Snapcast Binary Protocol v2 synchronized PCM/FLAC receiver with clock micro-slip) and `rtp_udp.pmod` (RFC 3550 RTP audio & raw UDP PCM sink).
+  - Loadable **`*.pmod` streaming & control modules**: `snapcast.pmod` (Snapcast Binary Protocol v2 synchronized PCM/FLAC receiver with clock micro-slip), `rtp_udp.pmod` (RFC 3550 RTP audio & raw UDP PCM sink), and `mpd.pmod` (MPD control server on TCP port 6600 supporting `mpc`/MPD clients, queue management, `idle`, and USB library browsing).
   - Gzip-compressed **Web UI** (`http://panotune.local/`), JSON REST API, live SSE telemetry, paced WebSocket `*.pmod` / USB file upload (`/ws/upload`), `/files` FAT32 file manager, and unlisted `/factory` `PTCF` configuration.
 - **Standalone FAT32 USB Mode**: Local playback from USB flash drives (`ISP1760` + `USB2513`), runtime `*.pmod` module loading, Pano button + RGB LED controls, and USB HID keyboard media keys.
 
@@ -56,7 +56,7 @@ make soc-bit
 # 2. Build the network audio receiver firmware (Web UI, Icecast, SlimProto)
 make fw-net
 
-# 3. Optional: Build loadable *.pmod protocol modules (snapcast.pmod, rtp_udp.pmod)
+# 3. Optional: Build loadable *.pmod protocol/control modules (snapcast.pmod, rtp_udp.pmod, mpd.pmod)
 make fw-modules
 
 # 4. Load the bitstream into Panologic G1 FPGA SRAM (does not modify SPI flash)

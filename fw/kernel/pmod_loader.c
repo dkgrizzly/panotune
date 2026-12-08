@@ -77,6 +77,8 @@ typedef struct __attribute__((packed)) {
 
 static pmod_mgr_t *g_active_mgr = 0;
 static int         g_loading_slot = -1;
+static uint32_t    g_pcrel_p[1024];
+static int32_t     g_pcrel_v[1024];
 
 static void *k_memcpy(void *dst, const void *src, uint32_t n)
 {
@@ -182,7 +184,7 @@ static int k_register_proto(const pmod_proto_ops_t *ops)
                 pe->ops->stop();
             pe->ops      = ops;
             pe->slot_idx = (g_loading_slot >= 0) ? (uint8_t)g_loading_slot : 0xFFu;
-            pe->running  = 0u;
+            pe->running  = (ops->start == 0) ? 1u : 0u;
             return 0;
         }
         if (!pe->active && free_idx < 0)
@@ -192,7 +194,7 @@ static int k_register_proto(const pmod_proto_ops_t *ops)
         return -2;
     g_active_mgr->protos[free_idx].active   = 1u;
     g_active_mgr->protos[free_idx].slot_idx = (g_loading_slot >= 0) ? (uint8_t)g_loading_slot : 0xFFu;
-    g_active_mgr->protos[free_idx].running  = 0u;
+    g_active_mgr->protos[free_idx].running  = (ops->start == 0) ? 1u : 0u;
     g_active_mgr->protos[free_idx].ops      = ops;
     return 0;
 }
@@ -273,6 +275,12 @@ void pmod_mgr_set_net_api(pmod_mgr_t *mgr, const pmod_kernel_api_t *net_api)
     mgr->api.audio_dma_frames_played = net_api->audio_dma_frames_played;
     mgr->api.wm8750_set_volume      = net_api->wm8750_set_volume;
     mgr->api.wm8750_set_mute        = net_api->wm8750_set_mute;
+    mgr->api.net_tcp_unlisten       = net_api->net_tcp_unlisten;
+    mgr->api.player_get_info        = net_api->player_get_info;
+    mgr->api.player_play_uri        = net_api->player_play_uri;
+    mgr->api.player_pause           = net_api->player_pause;
+    mgr->api.player_stop            = net_api->player_stop;
+    mgr->api.usb_list_dir           = net_api->usb_list_dir;
 }
 
 static void patch_u(uint8_t *loc, uint32_t hi20)
@@ -422,8 +430,6 @@ int pmod_load(pmod_mgr_t *mgr, const char *name, const uint8_t *img, uint32_t im
     if (!init_addr)
         return -11;
 
-    uint32_t pcrel_p[256];
-    int32_t  pcrel_v[256];
     uint32_t n_pcrel = 0u;
 
     for (uint16_t i = 0u; i < eh->e_shnum; i++) {
@@ -504,9 +510,9 @@ int pmod_load(pmod_mgr_t *mgr, const char *name, const uint8_t *img, uint32_t im
                     int32_t off = SA - (int32_t)P;
                     int32_t hi  = (off + 0x800) >> 12;
                     patch_u(loc, (uint32_t)hi);
-                    if (n_pcrel < 256u) {
-                        pcrel_p[n_pcrel] = P;
-                        pcrel_v[n_pcrel] = off;
+                    if (n_pcrel < 1024u) {
+                        g_pcrel_p[n_pcrel] = P;
+                        g_pcrel_v[n_pcrel] = off;
                         n_pcrel++;
                     }
                     break;
@@ -516,8 +522,8 @@ int pmod_load(pmod_mgr_t *mgr, const char *name, const uint8_t *img, uint32_t im
                     int32_t found_off = 0;
                     int ok = 0;
                     for (uint32_t k = 0u; k < n_pcrel; k++) {
-                        if (pcrel_p[k] == S) {
-                            found_off = pcrel_v[k];
+                        if (g_pcrel_p[k] == S) {
+                            found_off = g_pcrel_v[k];
                             ok = 1;
                             break;
                         }
@@ -651,6 +657,8 @@ void pmod_proto_stop_all(pmod_mgr_t *mgr)
         return;
     for (int i = 0; i < (int)PMOD_MAX_PROTOS; i++) {
         pmod_proto_entry_t *pe = &mgr->protos[i];
+        if (pe->active && pe->ops && pe->ops->start == 0)
+            continue;
         if (pe->active && pe->running && pe->ops && pe->ops->stop)
             pe->ops->stop();
         pe->running = 0u;

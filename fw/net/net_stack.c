@@ -1364,6 +1364,17 @@ int net_tcp_listen(uint16_t port, net_tcp_accept_cb_t accept_cb, void *ctx)
     return -1;
 }
 
+void net_tcp_unlisten(uint16_t port)
+{
+    for (uint32_t i = 0u; i < NET_MAX_LISTENERS; i++) {
+        if (g_listeners[i].active && g_listeners[i].port == port) {
+            g_listeners[i].active    = 0u;
+            g_listeners[i].accept_cb = 0;
+            g_listeners[i].ctx       = 0;
+        }
+    }
+}
+
 int net_tcp_connect(uint32_t dst_ip, uint16_t dst_port)
 {
     if (g_ip == 0u || dst_ip == 0u || dst_port == 0u)

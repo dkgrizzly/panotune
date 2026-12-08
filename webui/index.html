@@ -156,6 +156,7 @@ nav a.act{color:var(--fg);background:#1e293b;border-color:var(--bd)}
     </div>
     <div class="row"><div class="bar"><div id="modupbar" class="fill"></div></div></div>
     <div id="modupstat" class="meta"></div>
+    <div id="mpdstat" class="meta"></div>
     <ul id="modlist"></ul>
   </section>
 
@@ -278,6 +279,7 @@ async function loadMods(){
   const pr=d.protos||[];
   g('snapbtn').textContent='Connect Snapcast'+(pr.includes('snapcast')?'':' (.pmod needed)');
   g('rtpbtn').textContent='Listen UDP/RTP'+(pr.includes('rtp_udp')?'':' (.pmod needed)');
+  g('mpdstat').textContent=pr.includes('mpd')?'MPD server listening on TCP port 6600':'';
   const ul=g('modlist');ul.innerHTML='';
   const mods=d.modules||[];
   if(!mods.length){ul.innerHTML='<li>None loaded</li>';return;}

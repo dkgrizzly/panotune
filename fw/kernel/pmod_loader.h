@@ -34,6 +34,20 @@ typedef struct {
 } pmod_proto_ops_t;
 
 typedef struct {
+    int      state;         // 0=idle, 1=buffering, 2=playing, 3=paused
+    uint8_t  vol;           // 0..100
+    uint8_t  mute;          // 0|1
+    uint8_t  usb_mounted;   // 0|1
+    uint8_t  bits;          // 16|24
+    uint8_t  channels;      // 1|2
+    uint32_t sample_rate;   // Hz
+    uint32_t frames_played; // decoded/played frames
+    char     title[128];
+    char     url[160];
+    char     proto[24];
+} pmod_player_info_t;
+
+typedef struct {
     uint32_t abi_ver;
     void     (*log_puts)(const char *s);
     uint32_t (*time_us)(void);
@@ -72,6 +86,12 @@ typedef struct {
     uint32_t (*audio_dma_frames_played)(void);
     int      (*wm8750_set_volume)(uint8_t pct);
     int      (*wm8750_set_mute)(int mute);
+    void     (*net_tcp_unlisten)(uint16_t port);
+    int      (*player_get_info)(pmod_player_info_t *out);
+    int      (*player_play_uri)(const char *uri);
+    void     (*player_pause)(int pause);
+    void     (*player_stop)(void);
+    int      (*usb_list_dir)(const char *path, void (*cb)(const char *name, uint32_t size, int is_dir, void *user), void *user);
 } pmod_kernel_api_t;
 
 typedef struct {

@@ -66,6 +66,7 @@ int      net_dns_resolve(const char *host, uint32_t *ip_out, uint32_t timeout_ms
 
 // RFC 793 TCP Socket API
 int         net_tcp_listen(uint16_t port, net_tcp_accept_cb_t accept_cb, void *ctx);
+void        net_tcp_unlisten(uint16_t port);
 int         net_tcp_connect(uint32_t dst_ip, uint16_t dst_port);
 int         net_tcp_send(int sock_id, const void *data, uint32_t len);
 int         net_tcp_recv(int sock_id, void *out, uint32_t max_len);
