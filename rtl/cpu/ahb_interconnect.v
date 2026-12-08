@@ -90,13 +90,19 @@ module ahb_interconnect (
     input  wire        usb_hreadyout,
     input  wire        usb_hresp,
 
-    // Zero-Wait-State Scratchpad SRAM Slave (0x3000_0000, 8 KB)
+    // Zero-Wait-State Scratchpad SRAM Slave (0x3000_0000, 16 KB)
     output wire        scratch_hsel,
     input  wire [31:0] scratch_hrdata,
     input  wire        scratch_hreadyout,
     input  wire        scratch_hresp,
 
-    // Audio DMA + Cache -> Memory Bus Arbitration
+    // Optional VGA Text Controller Slave (0x1000_6000, 8 KB)
+    output wire        vga_hsel,
+    input  wire [31:0] vga_hrdata,
+    input  wire        vga_hreadyout,
+    input  wire        vga_hresp,
+
+    // Audio DMA + VGA DMA + Cache -> Memory Bus Arbitration
     input  wire        aud_mem_req,
     input  wire        aud_mem_we,
     input  wire        aud_mem_burst,
@@ -106,6 +112,16 @@ module ahb_interconnect (
     output wire [31:0] aud_mem_rdata,
     output wire        aud_mem_rvalid,
     output wire        aud_mem_ready,
+
+    input  wire        vga_mem_req,
+    input  wire        vga_mem_we,
+    input  wire        vga_mem_burst,
+    input  wire [24:2] vga_mem_addr,
+    input  wire [31:0] vga_mem_wdata,
+    input  wire [3:0]  vga_mem_wstrb,
+    output wire [31:0] vga_mem_rdata,
+    output wire        vga_mem_rvalid,
+    output wire        vga_mem_ready,
 
     input  wire        ic_mem_req,
     input  wire        ic_mem_we,
@@ -214,7 +230,8 @@ module ahb_interconnect (
         DSEL_ERR      = 4'd8,
         DSEL_AUD_CTRL = 4'd9,
         DSEL_AUD_I2S  = 4'd10,
-        DSEL_SCRATCH  = 4'd11;
+        DSEL_SCRATCH  = 4'd11,
+        DSEL_VGA      = 4'd12;
 
     wire d_addr_boot     = (d_haddr[31:13] == 19'd0);               // 0x0000_0000 (8 KB)
     wire d_addr_tim      = (d_haddr[31:12] == 20'h1000_0);          // 0x1000_0000 (4 KB)
@@ -223,6 +240,7 @@ module ahb_interconnect (
     wire d_addr_aud_ctrl = (d_haddr[31:12] == 20'h1000_3);          // 0x1000_3000 (4 KB)
     wire d_addr_aud_i2s  = (d_haddr[31:12] == 20'h1000_4);          // 0x1000_4000 (4 KB)
     wire d_addr_eth      = (d_haddr[31:12] == 20'h1000_5);          // 0x1000_5000 (4 KB)
+    wire d_addr_vga      = (d_haddr[31:13] == 19'h0800_3);          // 0x1000_6000 (8 KB)
     wire d_addr_usb      = (d_haddr[31:19] == 13'h0400);            // 0x2000_0000 (512 KB)
     wire d_addr_scratch  = (d_haddr[31:14] == 18'h0C000);           // 0x3000_0000 (16 KB)
     // 0x4000_0000 (cached) and 0x6000_0000 (uncached)
@@ -235,6 +253,7 @@ module ahb_interconnect (
     assign aud_ctrl_hsel = d_htrans[1] && d_addr_aud_ctrl;
     assign aud_i2s_hsel  = d_htrans[1] && d_addr_aud_i2s;
     assign eth_hsel      = d_htrans[1] && d_addr_eth;
+    assign vga_hsel      = d_htrans[1] && d_addr_vga;
     assign usb_hsel      = d_htrans[1] && d_addr_usb;
     assign scratch_hsel  = d_htrans[1] && d_addr_scratch;
     assign dc_hsel       = d_htrans[1] && d_addr_dc;
@@ -260,6 +279,8 @@ module ahb_interconnect (
                 d_dph_sel <= DSEL_AUD_I2S;
             else if (d_addr_eth)
                 d_dph_sel <= DSEL_ETH;
+            else if (d_addr_vga)
+                d_dph_sel <= DSEL_VGA;
             else if (d_addr_usb)
                 d_dph_sel <= DSEL_USB;
             else if (d_addr_scratch)
@@ -310,6 +331,11 @@ module ahb_interconnect (
                 d_hready_mux = eth_hreadyout;
                 d_hresp_mux  = eth_hresp;
             end
+            DSEL_VGA: begin
+                d_hrdata     = vga_hrdata;
+                d_hready_mux = vga_hreadyout;
+                d_hresp_mux  = vga_hresp;
+            end
             DSEL_USB: begin
                 d_hrdata     = usb_hrdata;
                 d_hready_mux = usb_hreadyout;
@@ -341,22 +367,24 @@ module ahb_interconnect (
     assign d_hresp  = d_hresp_mux;
 
     // -------------------------------------------------------------------------
-    // Memory Bus Arbiter (Audio DMA > D-Cache > I-Cache; locks for full txn)
+    // Memory Bus Arbiter (Audio DMA > VGA DMA > D-Cache > I-Cache; locks full txn)
     // -------------------------------------------------------------------------
-    localparam [1:0]
-        ARB_IDLE = 2'd0,
-        ARB_DC   = 2'd1,
-        ARB_IC   = 2'd2,
-        ARB_AUD  = 2'd3;
+    localparam [2:0]
+        ARB_IDLE = 3'd0,
+        ARB_DC   = 3'd1,
+        ARB_IC   = 3'd2,
+        ARB_AUD  = 3'd3,
+        ARB_VGA  = 3'd4;
 
-    reg [1:0] arb_state = ARB_IDLE;
+    reg [2:0] arb_state = ARB_IDLE;
     reg       arb_wait_ack = 1'b0;
     reg [1:0] arb_beats_rem = 2'd0;
     reg       arb_is_write = 1'b0;
 
     wire aud_grant = (arb_state == ARB_AUD) || (arb_state == ARB_IDLE && aud_mem_req);
-    wire dc_grant  = (arb_state == ARB_DC)  || (arb_state == ARB_IDLE && !aud_mem_req && dc_mem_req);
-    wire ic_grant  = (arb_state == ARB_IC)  || (arb_state == ARB_IDLE && !aud_mem_req && !dc_mem_req && ic_mem_req);
+    wire vga_grant = (arb_state == ARB_VGA) || (arb_state == ARB_IDLE && !aud_mem_req && vga_mem_req);
+    wire dc_grant  = (arb_state == ARB_DC)  || (arb_state == ARB_IDLE && !aud_mem_req && !vga_mem_req && dc_mem_req);
+    wire ic_grant  = (arb_state == ARB_IC)  || (arb_state == ARB_IDLE && !aud_mem_req && !vga_mem_req && !dc_mem_req && ic_mem_req);
 
     always @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -377,6 +405,17 @@ module ahb_interconnect (
                         else if (!aud_mem_we && mem_rvalid && !aud_mem_burst)
                             arb_state <= ARB_IDLE;
                         else if (!aud_mem_we && mem_rvalid && aud_mem_burst)
+                            arb_beats_rem <= 2'd2;
+                    end else if (vga_mem_req) begin
+                        arb_state     <= ARB_VGA;
+                        arb_is_write  <= vga_mem_we;
+                        arb_wait_ack  <= !mem_ready;
+                        arb_beats_rem <= vga_mem_burst ? 2'd3 : 2'd0;
+                        if (vga_mem_we && mem_ready)
+                            arb_state <= ARB_IDLE;
+                        else if (!vga_mem_we && mem_rvalid && !vga_mem_burst)
+                            arb_state <= ARB_IDLE;
+                        else if (!vga_mem_we && mem_rvalid && vga_mem_burst)
                             arb_beats_rem <= 2'd2;
                     end else if (dc_mem_req) begin
                         if (dc_mem_we && mem_ready) begin
@@ -406,7 +445,7 @@ module ahb_interconnect (
                     end
                 end
 
-                ARB_AUD, ARB_DC, ARB_IC: begin
+                ARB_AUD, ARB_VGA, ARB_DC, ARB_IC: begin
                     if (arb_wait_ack && mem_ready)
                         arb_wait_ack <= 1'b0;
                     if (arb_is_write) begin
@@ -425,16 +464,20 @@ module ahb_interconnect (
         end
     end
 
-    assign mem_req   = aud_grant ? aud_mem_req   : (dc_grant ? dc_mem_req   : (ic_grant ? ic_mem_req   : 1'b0));
-    assign mem_we    = aud_grant ? aud_mem_we    : (dc_grant ? dc_mem_we    : 1'b0);
-    assign mem_burst = aud_grant ? aud_mem_burst : (dc_grant ? dc_mem_burst : (ic_grant ? ic_mem_burst : 1'b0));
-    assign mem_addr  = aud_grant ? aud_mem_addr  : (dc_grant ? dc_mem_addr  : ic_mem_addr);
-    assign mem_wdata = aud_grant ? aud_mem_wdata : (dc_grant ? dc_mem_wdata : 32'd0);
-    assign mem_wstrb = aud_grant ? aud_mem_wstrb : (dc_grant ? dc_mem_wstrb : 4'b0000);
+    assign mem_req   = aud_grant ? aud_mem_req   : (vga_grant ? vga_mem_req   : (dc_grant ? dc_mem_req   : (ic_grant ? ic_mem_req   : 1'b0)));
+    assign mem_we    = aud_grant ? aud_mem_we    : (vga_grant ? vga_mem_we    : (dc_grant ? dc_mem_we    : 1'b0));
+    assign mem_burst = aud_grant ? aud_mem_burst : (vga_grant ? vga_mem_burst : (dc_grant ? dc_mem_burst : (ic_grant ? ic_mem_burst : 1'b0)));
+    assign mem_addr  = aud_grant ? aud_mem_addr  : (vga_grant ? vga_mem_addr  : (dc_grant ? dc_mem_addr  : ic_mem_addr));
+    assign mem_wdata = aud_grant ? aud_mem_wdata : (vga_grant ? vga_mem_wdata : (dc_grant ? dc_mem_wdata : 32'd0));
+    assign mem_wstrb = aud_grant ? aud_mem_wstrb : (vga_grant ? vga_mem_wstrb : (dc_grant ? dc_mem_wstrb : 4'b0000));
 
     assign aud_mem_rdata  = mem_rdata;
     assign aud_mem_rvalid = (arb_state == ARB_AUD || (arb_state == ARB_IDLE && aud_grant)) && mem_rvalid;
     assign aud_mem_ready  = aud_grant && mem_ready;
+
+    assign vga_mem_rdata  = mem_rdata;
+    assign vga_mem_rvalid = (arb_state == ARB_VGA || (arb_state == ARB_IDLE && vga_grant)) && mem_rvalid;
+    assign vga_mem_ready  = vga_grant && mem_ready;
 
     assign dc_mem_rdata  = mem_rdata;
     assign dc_mem_rvalid = (arb_state == ARB_DC || (arb_state == ARB_IDLE && dc_grant)) && mem_rvalid;

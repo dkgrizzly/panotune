@@ -36,6 +36,7 @@ Milestone 5b adds a clean-room bare-metal TCP/IP stack (`fw/net/net_stack.c`), a
 | `0x4038_0000 – 0x403B_FFFF` | — | 256 KB | HTTP POST `.pmod` upload staging buffer |
 | `0x4040_0000 – 0x4043_FFFF` | — | 256 KB | Streaming compressed audio ring (`stream_engine`) |
 | `0x4048_0000 – 0x40C7_FFFF` | — | 8 MB | Dynamic codec scratchpad & decoded sample/state arena (`codec_scratch`) |
+| `0x40F8_0000 – 0x40F8_7FFF` | `0x60F8_0000` | 32 KB | Optional VGA `80×30` 4096-color double-buffered text framebuffer (`vga_console`) |
 | `0x4100_0000 – 0x4100_FFFF` | `0x6100_0000` | 64 KB | Audio I2S DMA circular PCM buffer (`AUD_DMA`) |
 | `0x41FF_C000 – 0x41FF_FFFF` | `0x61FF_C000` | 16 KB | Boot/netboot scratch & `boot_info_t` |
 
@@ -72,6 +73,8 @@ Zero-wait scratchpad (`0x3000_0000`, 16 KB) holds MP3 decoder hot scratch tables
 | `POST /api/modules/upload?name=...` | Raw binary `.pmod` ELF image up to 256 KB; verifies header/CRC, relocates into `0x4010_0000` arena, calls `pmod_init` |
 | `GET /ws/upload` | RFC 6455 WebSocket paced stop-and-wait file upload (`kind`: `"usb"` FAT32 or `"pmod"`) with server `ack` progress & audio-priority scheduling |
 | `POST /api/modules/unload` | JSON `{"name":"..."}` — unloads module cleanly |
+| `GET /api/vga` | JSON VGA status: `enabled`, `ddc`, `mode` (`auto`/`on`/`off`/`bars`), `overrun`, `frames` |
+| `POST /api/vga` | JSON `{"mode":"auto"\|"on"\|"off"\|"bars"}` — switch optional text-only VGA mode cleanly |
 | `GET /api/config` | Current `PTCF` MAC/flags/static IP/mask/gw, valid CRC status, and SPI flash `res`/`rdid`/`rdsr` |
 | `POST /api/config/factory` | JSON `{"mac":"00:1C:02:BE:EF:99","flags":0,"ip":"...","mask":"...","gw":"..."}` (supports `?dry_run=1`) |
 | `POST /api/system/reboot` | Schedule clean SoC soft reset (`REG_SOFT_RESET`) after HTTP response completes |

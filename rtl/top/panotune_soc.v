@@ -83,7 +83,17 @@ module panotune_soc #(
     inout  wire        audio_sda,
     output wire        audio_bclk,
     output wire        audio_daclrc,
-    output wire        audio_dacdat
+    output wire        audio_dacdat,
+
+    // Optional Text-Only VGA Out (TI THS8135 DAC + DDC)
+    output wire        vga_hsync,
+    output wire        vga_vsync,
+    output wire        vga_blank_n,
+    output wire [7:0]  vga_r,
+    output wire [7:0]  vga_g,
+    output wire [7:0]  vga_b,
+    inout  wire        vga_scl,
+    inout  wire        vga_sda
 `ifdef VERILATOR
     ,
     input  wire        sim_mdio_i,
@@ -99,7 +109,11 @@ module panotune_soc #(
     input  wire        sim_audio_scl_i,
     output wire        sim_audio_scl_oe_n,
     input  wire        sim_audio_sda_i,
-    output wire        sim_audio_sda_oe_n
+    output wire        sim_audio_sda_oe_n,
+    input  wire        sim_vga_scl_i,
+    output wire        sim_vga_scl_oe_n,
+    input  wire        sim_vga_sda_i,
+    output wire        sim_vga_sda_oe_n
 `endif
 );
 
@@ -141,12 +155,19 @@ module panotune_soc #(
     wire [31:0] usb_hrdata;
     wire        scratch_hsel, scratch_hreadyout, scratch_hresp;
     wire [31:0] scratch_hrdata;
+    wire        vga_hsel, vga_hreadyout, vga_hresp, vga_irq;
+    wire [31:0] vga_hrdata;
 
     // DMA / Cache <-> Arbiter Memory Bus
     wire        aud_mem_req, aud_mem_we, aud_mem_burst, aud_mem_rvalid, aud_mem_ready;
     wire [24:2] aud_mem_addr;
     wire [31:0] aud_mem_wdata, aud_mem_rdata;
     wire [3:0]  aud_mem_wstrb;
+
+    wire        vga_mem_req, vga_mem_we, vga_mem_burst, vga_mem_rvalid, vga_mem_ready;
+    wire [24:2] vga_mem_addr;
+    wire [31:0] vga_mem_wdata, vga_mem_rdata;
+    wire [3:0]  vga_mem_wstrb;
 
     wire        ic_mem_req, ic_mem_we, ic_mem_burst, ic_mem_rvalid, ic_mem_ready;
     wire [24:2] ic_mem_addr;
@@ -347,6 +368,11 @@ module panotune_soc #(
         .scratch_hreadyout (scratch_hreadyout),
         .scratch_hresp     (scratch_hresp),
 
+        .vga_hsel          (vga_hsel),
+        .vga_hrdata        (vga_hrdata),
+        .vga_hreadyout     (vga_hreadyout),
+        .vga_hresp         (vga_hresp),
+
         .aud_mem_req       (aud_mem_req),
         .aud_mem_we        (aud_mem_we),
         .aud_mem_burst     (aud_mem_burst),
@@ -356,6 +382,16 @@ module panotune_soc #(
         .aud_mem_rdata     (aud_mem_rdata),
         .aud_mem_rvalid    (aud_mem_rvalid),
         .aud_mem_ready     (aud_mem_ready),
+
+        .vga_mem_req       (vga_mem_req),
+        .vga_mem_we        (vga_mem_we),
+        .vga_mem_burst     (vga_mem_burst),
+        .vga_mem_addr      (vga_mem_addr),
+        .vga_mem_wdata     (vga_mem_wdata),
+        .vga_mem_wstrb     (vga_mem_wstrb),
+        .vga_mem_rdata     (vga_mem_rdata),
+        .vga_mem_rvalid    (vga_mem_rvalid),
+        .vga_mem_ready     (vga_mem_ready),
 
         .ic_mem_req        (ic_mem_req),
         .ic_mem_we         (ic_mem_we),
@@ -508,7 +544,7 @@ module panotune_soc #(
         .flush_d        (flush_d_reg),
         .soft_reset_req (soft_reset_req),
         .lpddr_rd_tap   (lpddr_rd_tap),
-        .irq_in         ({12'd0, aud_irq, usb_irq_out, eth_irq, gpio_btn_irq}),
+        .irq_in         ({11'd0, vga_irq, aud_irq, usb_irq_out, eth_irq, gpio_btn_irq}),
         .irq_out        (irq_to_cpu),
         .timer_irq_out  (timer_irq_to_cpu)
     );
@@ -679,6 +715,45 @@ module panotune_soc #(
         .audio_bclk     (audio_bclk),
         .audio_daclrc   (audio_daclrc),
         .audio_dacdat   (audio_dacdat)
+    );
+
+    vga_text_ctrl u_vga (
+        .clk            (clk),
+        .rst_n          (rst_n),
+        .hsel           (vga_hsel),
+        .htrans         (d_htrans),
+        .hwrite         (d_hwrite),
+        .haddr          (d_haddr),
+        .hwdata         (d_hwdata),
+        .hready_in      (d_hready),
+        .hrdata         (vga_hrdata),
+        .hreadyout      (vga_hreadyout),
+        .hresp          (vga_hresp),
+        .vga_mem_req    (vga_mem_req),
+        .vga_mem_we     (vga_mem_we),
+        .vga_mem_burst  (vga_mem_burst),
+        .vga_mem_addr   (vga_mem_addr),
+        .vga_mem_wdata  (vga_mem_wdata),
+        .vga_mem_wstrb  (vga_mem_wstrb),
+        .vga_mem_rdata  (vga_mem_rdata),
+        .vga_mem_rvalid (vga_mem_rvalid),
+        .vga_mem_ready  (vga_mem_ready),
+        .vga_irq        (vga_irq),
+        .vga_hsync      (vga_hsync),
+        .vga_vsync      (vga_vsync),
+        .vga_blank_n    (vga_blank_n),
+        .vga_r          (vga_r),
+        .vga_g          (vga_g),
+        .vga_b          (vga_b),
+        .vga_scl        (vga_scl),
+        .vga_sda        (vga_sda)
+`ifdef VERILATOR
+        ,
+        .sim_vga_scl_i    (sim_vga_scl_i),
+        .sim_vga_scl_oe_n (sim_vga_scl_oe_n),
+        .sim_vga_sda_i    (sim_vga_sda_i),
+        .sim_vga_sda_oe_n (sim_vga_sda_oe_n)
+`endif
     );
 
 endmodule

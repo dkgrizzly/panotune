@@ -14,6 +14,7 @@
 #include "fat32.h"
 #include "usb_hid.h"
 #include "pmod_loader.h"
+#include "vga_console.h"
 #include "net_stack.h"
 #include "http_server.h"
 #include "stream_engine.h"
@@ -658,6 +659,77 @@ static int api_start_host_port_proto(const char *jb, const char *pname, int32_t 
     return (int)jstr(json_out, 0u, max_json, "{\"ok\":true}");
 }
 
+static int get_vga_json(char *out, uint32_t max_len)
+{
+    uint32_t st = REG_VGA_STATUS;
+    uint32_t p = jstr(out, 0u, max_len, "{\"ok\":true,\"enabled\":");
+    p = jstr(out, p, max_len, vga_is_enabled() ? "true" : "false");
+    p = jstr(out, p, max_len, ",\"ddc\":");
+    p = jstr(out, p, max_len, vga_is_ddc_detected() ? "true" : "false");
+    p = jstr(out, p, max_len, ",\"mode\":\"");
+    p = jstr(out, p, max_len, vga_mode_name(vga_get_mode()));
+    p = jstr(out, p, max_len, "\",\"overrun\":");
+    p = jstr(out, p, max_len, (st & VGA_STAT_DMA_OVERRUN) ? "true" : "false");
+    p = jstr(out, p, max_len, ",\"frames\":");
+    p = ji32(out, p, max_len, (int32_t)((st >> 24) & 0xFFu));
+    return (int)jstr(out, p, max_len, "}");
+}
+
+static void update_vga_display(uint32_t ms_now)
+{
+    if (!vga_is_enabled() || vga_get_mode() == VGA_MODE_BARS)
+        return;
+    char ip_s[20], mac_s[20], mods_s[80], codecs_s[96], exts_s[96];
+    uint8_t mac[6];
+    net_get_mac(mac);
+    (void)jip(ip_s, 0u, sizeof(ip_s), net_get_ip());
+    (void)jmac(mac_s, 0u, sizeof(mac_s), mac);
+
+    uint32_t mp = 0u;
+    mods_s[0] = 0;
+    for (uint32_t i = 0u; i < PMOD_MAX_SLOTS; i++) {
+        if (!g_pmod.slots[i].active) continue;
+        if (mp > 0u) mp = jstr(mods_s, mp, sizeof(mods_s), " ");
+        mp = jstr(mods_s, mp, sizeof(mods_s), g_pmod.slots[i].name);
+    }
+
+    uint32_t cp = jstr(codecs_s, 0u, sizeof(codecs_s), "wav/flac/mp3");
+    for (uint32_t i = 0u; i < PMOD_MAX_CODECS; i++) {
+        const pmod_codec_ops_t *co = g_pmod.codecs[i].ops;
+        if (!g_pmod.codecs[i].active || !co || !co->name) continue;
+        cp = jstr(codecs_s, cp, sizeof(codecs_s), ", ");
+        cp = jstr(codecs_s, cp, sizeof(codecs_s), co->name);
+    }
+    (void)cp;
+    (void)pmod_codec_list_exts(&g_pmod, exts_s, sizeof(exts_s));
+
+    vga_ui_state_t vs;
+    vs.ip_str      = ip_s;
+    vs.mac_str     = mac_s;
+    vs.state_str   = stream_state_name();
+    vs.proto_str   = stream_get_proto();
+    vs.codec_str   = stream_codec_name();
+    vs.rate_hz     = stream_get_rate();
+    vs.title_str   = stream_get_title();
+    vs.url_str     = stream_get_url();
+    vs.vol         = (uint8_t)wm8750_get_volume();
+    vs.mute        = (uint8_t)wm8750_get_mute();
+    vs.bass        = (int8_t)g_bass;
+    vs.treble      = (int8_t)g_treble;
+    vs.route_str   = g_route;
+    vs.peak_l      = g_vu_l;
+    vs.peak_r      = g_vu_r;
+    vs.frames      = stream_get_frames_decoded();
+    vs.underruns   = REG_AUD_UNDERRUNS;
+    vs.rx_drops    = REG_ETH_RX_DROPS;
+    vs.modules_str = mods_s;
+    vs.codecs_str  = codecs_s;
+    vs.exts_str    = exts_s;
+    vs.usb_mounted = g_fs.mounted ? 1 : 0;
+    vs.uptime_s    = ms_now / 1000u;
+    vga_render_ui(&vs);
+}
+
 static int handle_api(const char *method, const char *path, const char *query,
                       const uint8_t *body, uint32_t body_len,
                       int *status_code_out, char *json_out, uint32_t max_json, void *ctx)
@@ -1094,6 +1166,29 @@ static int handle_api(const char *method, const char *path, const char *query,
         return (int)jstr(json_out, p, max_json, "}");
     }
 
+    if (str_eq(method, "GET") && str_eq(path, "/api/vga"))
+        return get_vga_json(json_out, max_json);
+
+    if (str_eq(method, "POST") && str_eq(path, "/api/vga")) {
+        char m[16] = "";
+        if (http_json_get_str(jb, "mode", m, sizeof(m)) < 1) {
+            *status_code_out = 400;
+            return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"bad_mode\"}");
+        }
+        int nm = -1;
+        if (str_eq(m, "auto"))      nm = VGA_MODE_AUTO;
+        else if (str_eq(m, "on"))   nm = VGA_MODE_ON;
+        else if (str_eq(m, "off"))  nm = VGA_MODE_OFF;
+        else if (str_eq(m, "bars")) nm = VGA_MODE_BARS;
+        if (nm < 0) {
+            *status_code_out = 400;
+            return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"bad_mode\"}");
+        }
+        vga_set_mode(nm);
+        update_vga_display(net_now_ms());
+        return get_vga_json(json_out, max_json);
+    }
+
     if (str_eq(method, "POST") && str_eq(path, "/api/system/reboot")) {
         uint32_t t = net_now_ms() + 200u;
         g_reboot_at_ms = t ? t : 1u;
@@ -1210,6 +1305,25 @@ static void on_udp_ctrl(uint32_t src_ip, uint16_t src_port,
                 stop_active_streams();
                 int rc = pmod_proto_start(&g_pmod, "rtp_udp", cbuf + 10);
                 tpay = jstr((char *)(rsp + 16), 0u, sizeof(rsp) - 16u, rc == 0 ? "RTP OK\n" : "RTP ERR\n");
+            } else if (str_eq(cbuf, "vga on")) {
+                vga_set_mode(VGA_MODE_ON);
+                update_vga_display(net_now_ms());
+                tpay = jstr((char *)(rsp + 16), 0u, sizeof(rsp) - 16u, "VGA ON\n");
+            } else if (str_eq(cbuf, "vga off")) {
+                vga_set_mode(VGA_MODE_OFF);
+                tpay = jstr((char *)(rsp + 16), 0u, sizeof(rsp) - 16u, "VGA SLEEP\n");
+            } else if (str_eq(cbuf, "vga bars")) {
+                vga_set_mode(VGA_MODE_BARS);
+                tpay = jstr((char *)(rsp + 16), 0u, sizeof(rsp) - 16u, "VGA BARS\n");
+            } else if (str_eq(cbuf, "vga auto") || str_eq(cbuf, "vga ddc")) {
+                vga_set_mode(VGA_MODE_AUTO);
+                update_vga_display(net_now_ms());
+                tpay = jstr((char *)(rsp + 16), 0u, sizeof(rsp) - 16u,
+                            vga_is_ddc_detected() ? "VGA DDC=OK ON\n" : "VGA DDC=NONE SLEEP\n");
+            } else if (str_eq(cbuf, "vga status")) {
+                int jl = get_vga_json((char *)(rsp + 16), sizeof(rsp) - 18u);
+                tpay = (jl > 0) ? (uint32_t)jl : 0u;
+                rsp[16u + tpay++] = '\n';
             } else {
                 tpay = jstr((char *)(rsp + 16), 0u, sizeof(rsp) - 16u, "ok\n");
             }
@@ -1536,6 +1650,7 @@ void app_main(void)
     };
     hops.index_gz_len = g_webui_index_gz_len;
     http_server_init(&hops);
+    vga_init();
 
     int announced_ip = 0;
     uint32_t next_vu_ms = 0u;
@@ -1562,6 +1677,7 @@ void app_main(void)
         uint32_t ms_now = net_now_ms();
         if ((int32_t)(ms_now - next_vu_ms) >= 0) {
             audio_dma_get_peaks(&g_vu_l, &g_vu_r, 1);
+            update_vga_display(ms_now);
             next_vu_ms = ms_now + 100u;
         }
 

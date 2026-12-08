@@ -1,0 +1,52 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// PanoTune Optional 80x30 4096-Color VGA Text Console & DDC Driver
+
+#ifndef VGA_CONSOLE_H
+#define VGA_CONSOLE_H
+
+#include <stdint.h>
+
+#define VGA_MODE_AUTO 0
+#define VGA_MODE_ON   1
+#define VGA_MODE_OFF  2
+#define VGA_MODE_BARS 3
+
+#define VGA_COLS 80u
+#define VGA_ROWS 30u
+
+typedef struct {
+    const char *ip_str;
+    const char *mac_str;
+    const char *state_str;
+    const char *proto_str;
+    const char *codec_str;
+    uint32_t    rate_hz;
+    const char *title_str;
+    const char *url_str;
+    uint8_t     vol;
+    uint8_t     mute;
+    int8_t      bass;
+    int8_t      treble;
+    const char *route_str;
+    uint16_t    peak_l;
+    uint16_t    peak_r;
+    uint32_t    frames;
+    uint32_t    underruns;
+    uint32_t    rx_drops;
+    const char *modules_str;
+    const char *codecs_str;
+    const char *exts_str;
+    int         usb_mounted;
+    uint32_t    uptime_s;
+} vga_ui_state_t;
+
+void vga_init(void);
+int  vga_ddc_detect(void);
+void vga_set_mode(int mode);
+int  vga_get_mode(void);
+int  vga_is_enabled(void);
+int  vga_is_ddc_detected(void);
+const char *vga_mode_name(int mode);
+void vga_render_ui(const vga_ui_state_t *st);
+
+#endif

@@ -1,0 +1,324 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Icarus Verilog Unit Testbench for PanoTune Optional Text-Only VGA Controller
+
+`timescale 1ns / 1ps
+
+module tb_vga_text;
+
+    reg clk = 1'b0;
+    always #20 clk = ~clk; // 25.000 MHz pixel/SoC clock
+
+    reg rst_n = 1'b0;
+
+    // AHB-Lite Master Signals
+    reg         hsel      = 1'b0;
+    reg  [1:0]  htrans    = 2'b00;
+    reg         hwrite    = 1'b0;
+    reg  [31:0] haddr     = 32'd0;
+    reg  [31:0] hwdata    = 32'd0;
+    wire        hreadyout;
+    wire        hresp;
+    wire [31:0] hrdata;
+
+    // Memory DMA Responder (32 KB backing RAM mapped at 0x00F8_0000 - 0x00F8_7FFF)
+    wire        vga_mem_req, vga_mem_we, vga_mem_burst;
+    wire [24:2] vga_mem_addr;
+    wire [31:0] vga_mem_wdata;
+    wire [3:0]  vga_mem_wstrb;
+    reg  [31:0] vga_mem_rdata  = 32'd0;
+    reg         vga_mem_rvalid = 1'b0;
+    reg         vga_mem_ready  = 1'b1;
+
+    wire        vga_irq;
+    wire        vga_hsync, vga_vsync, vga_blank_n;
+    wire [7:0]  vga_r, vga_g, vga_b;
+
+    tri1 vga_scl;
+    tri1 vga_sda;
+
+    vga_text_ctrl dut (
+        .clk            (clk),
+        .rst_n          (rst_n),
+        .hsel           (hsel),
+        .htrans         (htrans),
+        .hwrite         (hwrite),
+        .haddr          (haddr),
+        .hwdata         (hwdata),
+        .hready_in      (hreadyout),
+        .hrdata         (hrdata),
+        .hreadyout      (hreadyout),
+        .hresp          (hresp),
+        .vga_mem_req    (vga_mem_req),
+        .vga_mem_we     (vga_mem_we),
+        .vga_mem_burst  (vga_mem_burst),
+        .vga_mem_addr   (vga_mem_addr),
+        .vga_mem_wdata  (vga_mem_wdata),
+        .vga_mem_wstrb  (vga_mem_wstrb),
+        .vga_mem_rdata  (vga_mem_rdata),
+        .vga_mem_rvalid (vga_mem_rvalid),
+        .vga_mem_ready  (vga_mem_ready),
+        .vga_irq        (vga_irq),
+        .vga_hsync      (vga_hsync),
+        .vga_vsync      (vga_vsync),
+        .vga_blank_n    (vga_blank_n),
+        .vga_r          (vga_r),
+        .vga_g          (vga_g),
+        .vga_b          (vga_b),
+        .vga_scl        (vga_scl),
+        .vga_sda        (vga_sda)
+    );
+
+    // 8192 x 32-bit backing RAM (32 KB for Page 0 + Page 1)
+    reg [31:0] dram [0:8191];
+    integer    k;
+
+    reg [1:0]  mem_cnt  = 2'd0;
+    reg [2:0]  mem_wait = 3'd0;
+    reg        mem_act  = 1'b0;
+    reg [24:2] mem_base = 23'd0;
+
+    always @(posedge clk) begin
+        if (!rst_n) begin
+            vga_mem_rvalid <= 1'b0;
+            vga_mem_ready  <= 1'b1;
+            mem_act        <= 1'b0;
+            mem_cnt        <= 2'd0;
+            mem_wait       <= 3'd0;
+        end else begin
+            vga_mem_rvalid <= 1'b0;
+            if (!mem_act) begin
+                if (vga_mem_req && vga_mem_ready) begin
+                    mem_act       <= 1'b1;
+                    mem_base      <= vga_mem_addr;
+                    mem_cnt       <= 2'd0;
+                    mem_wait      <= 3'd2; // realistic LPDDR read latency
+                    vga_mem_ready <= 1'b0;
+                end
+            end else if (mem_wait != 3'd0) begin
+                mem_wait <= mem_wait - 3'd1;
+            end else begin
+                vga_mem_rvalid <= 1'b1;
+                vga_mem_rdata  <= dram[(mem_base - 23'h3E_0000) + {21'd0, mem_cnt}];
+                if (mem_cnt == 2'd3) begin
+                    mem_act       <= 1'b0;
+                    vga_mem_ready <= 1'b1;
+                end else begin
+                    mem_cnt <= mem_cnt + 2'd1;
+                end
+            end
+        end
+    end
+
+    task ahb_write;
+        input [31:0] addr;
+        input [31:0] data;
+        begin
+            @(negedge clk);
+            hsel   <= 1'b1;
+            htrans <= 2'b10;
+            hwrite <= 1'b1;
+            haddr  <= addr;
+            @(posedge clk);
+            @(negedge clk);
+            hsel   <= 1'b0;
+            htrans <= 2'b00;
+            hwdata <= data;
+            while (!hreadyout) @(posedge clk);
+            @(posedge clk);
+        end
+    endtask
+
+    task ahb_read;
+        input  [31:0] addr;
+        output [31:0] data;
+        begin
+            @(negedge clk);
+            hsel   <= 1'b1;
+            htrans <= 2'b10;
+            hwrite <= 1'b0;
+            haddr  <= addr;
+            @(posedge clk);
+            @(negedge clk);
+            hsel   <= 1'b0;
+            htrans <= 2'b00;
+            @(posedge clk);
+            while (!hreadyout) @(posedge clk);
+            data = hrdata;
+        end
+    endtask
+
+    function [31:0] make_cell;
+        input [11:0] bg;
+        input [11:0] fg;
+        input        inv;
+        input [6:0]  glyph;
+        begin
+            make_cell = {bg, fg, inv, glyph};
+        end
+    endfunction
+
+    reg [31:0] rd_val;
+    integer    cyc;
+    integer    hsync_low, vsync_low, active_px, active_lines;
+    integer    seen_bar_white, seen_bar_blue;
+    reg        prev_blank;
+    integer    x_px, y_px;
+    reg [23:0] corner00, corner79_0, corner0_29, corner79_29, page1_c00;
+
+    initial begin
+        for (k = 0; k < 8192; k = k + 1)
+            dram[k] = make_cell(12'h000, 12'h000, 1'b0, 7'h20);
+
+        // Page 0 corners (offset 0 words)
+        // (0,0): glyph 0x01 (top half solid 0xFF, bottom half 0x00), FG=0xF23, BG=0x111
+        dram[0]         = make_cell(12'h111, 12'hF23, 1'b0, 7'h01);
+        // (79,0): glyph 0x02 (all 0xFF), FG=0x4E5, BG=0x222
+        dram[79]        = make_cell(12'h222, 12'h4E5, 1'b0, 7'h02);
+        // (0,29): row 29 * 80 = 2320, glyph 0x02, FG=0x37F, BG=0x000
+        dram[29 * 80]   = make_cell(12'h000, 12'h37F, 1'b0, 7'h02);
+        // (79,29): row 29 * 80 + 79 = 2399, glyph 0x02, inv=1 -> BG=0xABC appears on pixel 1!
+        dram[2399]      = make_cell(12'hABC, 12'h123, 1'b1, 7'h02);
+
+        // Page 1 corner (offset 0x4000 bytes = 4096 words)
+        dram[4096]      = make_cell(12'h111, 12'h9A5, 1'b0, 7'h02);
+
+        rst_n = 1'b0;
+        repeat (5) @(posedge clk);
+        rst_n = 1'b1;
+        repeat (4) @(posedge clk);
+
+        // 1. Verify headless default sleep
+        if (vga_hsync !== 1'b0 || vga_vsync !== 1'b0 || vga_blank_n !== 1'b0 ||
+            vga_r !== 8'd0 || vga_g !== 8'd0 || vga_b !== 8'd0 || vga_mem_req !== 1'b0) begin
+            $display("FAIL: Headless sleep outputs not zero at reset");
+            $finish(1);
+        end
+
+        // 2. DDC open-drain check
+        ahb_read(32'h1000_6010, rd_val);
+        if (rd_val[9:8] !== 2'b11) begin
+            $display("FAIL: DDC pullup read expected 2'b11 got %b", rd_val[9:8]);
+            $finish(1);
+        end
+        ahb_write(32'h1000_6010, 32'h0000_0001); // SCL=1, SDA=0 (pull SDA low)
+        repeat (4) @(posedge clk);
+        ahb_read(32'h1000_6010, rd_val);
+        if (rd_val[9:8] !== 2'b01) begin
+            $display("FAIL: DDC SDA pull low failed got %b", rd_val[9:8]);
+            $finish(1);
+        end
+        ahb_write(32'h1000_6010, 32'h0000_0003); // Release both
+
+        // 3. Font BRAM R/W verification (glyph 0x01: 0xFFFFFFFF top rows, 0x02: all 0xFFFFFFFF)
+        ahb_write(32'h1000_7000 + 7'h01 * 16 + 0,  32'hFFFF_FFFF);
+        ahb_write(32'h1000_7000 + 7'h01 * 16 + 4,  32'h0000_0000);
+        ahb_write(32'h1000_7000 + 7'h02 * 16 + 0,  32'hFFFF_FFFF);
+        ahb_write(32'h1000_7000 + 7'h02 * 16 + 4,  32'hFFFF_FFFF);
+        ahb_write(32'h1000_7000 + 7'h02 * 16 + 8,  32'hFFFF_FFFF);
+        ahb_write(32'h1000_7000 + 7'h02 * 16 + 12, 32'hFFFF_FFFF);
+        ahb_read(32'h1000_7000 + 7'h01 * 16 + 0, rd_val);
+        if (rd_val !== 32'hFFFF_FFFF) begin
+            $display("FAIL: Font BRAM readback mismatch got 0x%08x", rd_val);
+            $finish(1);
+        end
+
+        // 4. Enable Color Bar Test Pattern + VSYNC IRQ and run 1 full frame
+        ahb_write(32'h1000_6000, 32'h0000_000D); // EN | TEST_PAT | VSYNC_IRQ_EN
+        hsync_low = 0; vsync_low = 0; active_px = 0; active_lines = 0;
+        seen_bar_white = 0; seen_bar_blue = 0;
+        prev_blank = 1'b0;
+        for (cyc = 0; cyc < 425000; cyc = cyc + 1) begin
+            @(posedge clk);
+            if (!vga_hsync) hsync_low = hsync_low + 1;
+            if (!vga_vsync) vsync_low = vsync_low + 1;
+            if (vga_blank_n) begin
+                active_px = active_px + 1;
+                if (vga_r == 8'hFF && vga_g == 8'hFF && vga_b == 8'hFF) seen_bar_white = 1;
+                if (vga_r == 8'h00 && vga_g == 8'h00 && vga_b == 8'hFF) seen_bar_blue  = 1;
+            end
+            if (prev_blank && !vga_blank_n) active_lines = active_lines + 1;
+            prev_blank = vga_blank_n;
+        end
+        // Verify VBLANK IRQ fired and clears on W1C
+        ahb_read(32'h1000_6004, rd_val);
+        if (!rd_val[0] || !vga_irq || rd_val[31:24] == 8'd0) begin
+            $display("FAIL: Color bar status/irq mismatch 0x%08x irq=%b", rd_val, vga_irq);
+            $finish(1);
+        end
+        ahb_write(32'h1000_6004, 32'h0000_0001);
+        @(posedge clk);
+        if (vga_irq !== 1'b0 || !seen_bar_white || !seen_bar_blue || active_lines < 480) begin
+            $display("FAIL: Color bar verification failed lines=%0d white=%0d blue=%0d",
+                     active_lines, seen_bar_white, seen_bar_blue);
+            $finish(1);
+        end
+        $display("[TB_VGA] Color-bar frame PASS lines=%0d hsync_low=%0d vsync_low=%0d px=%0d",
+                 active_lines, hsync_low, vsync_low, active_px);
+
+        // 5. Switch to Text Mode (Page 0) & measure corner RGB444 pixels
+        ahb_write(32'h1000_6000, 32'h0000_0000); // reset frame counter & counters cleanly
+        ahb_write(32'h1000_6008, 32'h00F8_0000); // Page 0
+        ahb_write(32'h1000_6000, 32'h0000_0001); // EN=1 (Text mode)
+
+        x_px = 0; y_px = 0; prev_blank = 1'b0;
+        corner00 = 24'd0; corner79_0 = 24'd0; corner0_29 = 24'd0; corner79_29 = 24'd0;
+        while (y_px < 480) begin
+            @(posedge clk);
+            if (vga_blank_n) begin
+                if (x_px == 0   && y_px == 0)   corner00    = {vga_r, vga_g, vga_b};
+                if (x_px == 632 && y_px == 0)   corner79_0  = {vga_r, vga_g, vga_b};
+                if (x_px == 0   && y_px == 464) corner0_29  = {vga_r, vga_g, vga_b};
+                if (x_px == 632 && y_px == 464) corner79_29 = {vga_r, vga_g, vga_b};
+                x_px = x_px + 1;
+            end else if (prev_blank) begin
+                x_px = 0;
+                y_px = y_px + 1;
+            end
+            prev_blank = vga_blank_n;
+        end
+        ahb_read(32'h1000_6004, rd_val);
+        $display("[TB_VGA] Text corners c00=%06x c79_0=%06x c0_29=%06x c79_29=%06x status=0x%08x",
+                 corner00, corner79_0, corner0_29, corner79_29, rd_val);
+        if (corner00    !== 24'hFF2233 ||
+            corner79_0  !== 24'h44EE55 ||
+            corner0_29  !== 24'h3377FF ||
+            corner79_29 !== 24'hAABBCC ||
+            rd_val[3]   !== 1'b0) begin
+            $display("FAIL: Text corner pixels or DMA overrun mismatch!");
+            $finish(1);
+        end
+
+        // 6. Test Double-Buffer Page Flip to Page 1 (0x00F8_4000)
+        ahb_write(32'h1000_6008, 32'h00F8_4000);
+        // Wait for next frame active start
+        repeat (525 * 800) @(posedge clk);
+        x_px = 0; y_px = 0; prev_blank = 1'b0; page1_c00 = 24'd0;
+        while (y_px < 1) begin
+            @(posedge clk);
+            if (vga_blank_n) begin
+                if (x_px == 0 && y_px == 0) page1_c00 = {vga_r, vga_g, vga_b};
+                x_px = x_px + 1;
+            end else if (prev_blank) begin
+                x_px = 0;
+                y_px = y_px + 1;
+            end
+            prev_blank = vga_blank_n;
+        end
+        if (page1_c00 !== 24'h99AA55) begin
+            $display("FAIL: Page 1 flip corner mismatch got %06x expected 99aa55", page1_c00);
+            $finish(1);
+        end
+
+        // 7. Disable back to headless sleep and verify zero outputs
+        ahb_write(32'h1000_6000, 32'h0000_0000);
+        repeat (4) @(posedge clk);
+        if (vga_hsync !== 1'b0 || vga_vsync !== 1'b0 || vga_blank_n !== 1'b0) begin
+            $display("FAIL: Disable did not return to sleep");
+            $finish(1);
+        end
+
+        $display("ALL M7 VGA TEXT CONTROLLER RTL CHECKS PASSED");
+        $finish(0);
+    end
+
+endmodule

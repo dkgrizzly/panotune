@@ -25,6 +25,7 @@
 | IDT + Audio I2C | `0x1000_3000` | 4 KB | `idt_i2c_ctrl` | `IDT ICS307M` 24-bit clock prog + `WM8750BL` I2C master (SPEC-007) |
 | Audio I2S + DMA | `0x1000_4000` | 4 KB | `audio_i2s_dma` | Philips I2S TX, 512x32 CDC BRAM FIFO, LPDDR burst DMA (`irq_in[3]`), VU & slip (SPEC-007) |
 | Ethernet 10/100 MII | `0x1000_5000` | 4 KB | `eth_mac` | `KSZ8721BL` MII MAC, MDIO (`irq_in[1]`), 4x RX + 2x TX BRAM rings (SPEC-005) |
+| Text-Only VGA (`THS8135`) | `0x1000_6000` | 8 KB | `vga_text_ctrl` | `640×480` 4096-color `80×30` text DMA (`ARB_VGA`), DDC I2C, `irq_in[4]`, `0x1000_7000` 2 KB font BRAM (`2x RAMB16`) |
 | USB Host (`ISP1760`+`USB2513`) | `0x2000_0000` | 512 KB | `isp1760_bridge` | 16-bit async `ISP1760BE` window (`0x2000_0000`) + bridge/I2C regs (`0x2004_0000`), `irq_in[2]` (SPEC-006) |
 | Scratchpad SRAM | `0x3000_0000` | 16 KB | `boot_sram` (`u_scratch_sram`, `PORTB_SHARED_RW=0`) | Zero-wait-state data BRAM scratchpad (`8x RAMB16`, MP3 decoder hot state + temporary `0x3000_4000` inner-loop stack trampoline; main stack lives in cached LPDDR `>650 KB`) |
 | LPDDR (Cached) | `0x4000_0000` | 32 MB | `icache` / `dcache` | I-bus -> `icache`, D-bus -> `dcache` |
@@ -69,6 +70,18 @@
 | `0x04` | `SPI_STATUS` | R | Bit 0: `busy`, Bit 1: `rx_valid` |
 | `0x08` | `SPI_TXRX` | RW | Write starts 8-bit MSB-first transfer (`wdata[7:0]`); Read returns last `rdata[7:0]` |
 | `0x0C` | `SPI_TXRX32` | RW | Write starts 32-bit MSB-first transfer (byte 3..0); Read returns last 32-bit word |
+
+### `0x1000_6000`: `vga_text_ctrl` (Optional 4096-Color Text VGA + `0x1000_7000` Font BRAM)
+Memory-bus arbiter priority is strict **`ARB_AUD > ARB_VGA > ARB_DC > ARB_IC`** so audio DMA is never delayed by video row prefetches.
+| Offset | Name | Access | Description |
+| :--- | :--- | :--- | :--- |
+| `0x00` | `VGA_CTRL` | RW | Bit 0: `EN` (0 = headless DPMS sleep), Bit 1: `BLANK`, Bit 2: `TEST_PAT` (color bars + RGB ramps), Bit 3: `VSYNC_IRQ_EN` |
+| `0x04` | `VGA_STATUS` | R/W1C | Bit 0: `VBLANK_IRQ` (W1C), Bit 1: `IN_VBLANK`, Bit 2: `DMA_BUSY`, Bit 3: `DMA_OVERRUN` (W1C), `[15:8]=80`, `[23:16]=30`, `[31:24]=frame_cnt` |
+| `0x08` | `VGA_FB_BASE` | RW | Physical LPDDR page offset (`[24:4]`, reset `0x00F8_0000`; latched cleanly on VBlank) |
+| `0x0C` | `VGA_CURSOR` | RW | `[6:0]` col, `[12:8]` row, Bit 16 `en` |
+| `0x10` | `VGA_DDC` | RW | Bit 0: `scl_oe_n`, Bit 1: `sda_oe_n`; Read `[9:8]`: synchronized `{sda_in, scl_in}` |
+| `0x14` | `VGA_HV_CNT` | R | `{6'd0, v_cnt[9:0], 6'd0, h_cnt[9:0]}` |
+| `0x1000..0x17FC` | `VGA_FONT` | RW | `512 × 32-bit` (`128 × 16 B`) writable `8×16` glyph bitmap (`dp_bram_8x32` Port B, 1 read wait state) |
 
 ---
 

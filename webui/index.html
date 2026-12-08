@@ -183,6 +183,17 @@ nav a.act{color:var(--fg);background:#1e293b;border-color:var(--bd)}
     <ul id="modlist"></ul>
   </section>
 
+  <section id="c-vga" class="card hd">
+    <h2>VGA Display (640x480 Text / 4096-Color)</h2>
+    <div class="row">
+      <button onclick="setVga('auto')">Auto (DDC)</button>
+      <button class="pri" onclick="setVga('on')">Force On</button>
+      <button onclick="setVga('bars')">Color Bars</button>
+      <button onclick="setVga('off')">Sleep</button>
+    </div>
+    <div id="vgastat" class="meta"></div>
+  </section>
+
   <section id="c-fac" class="card hd">
     <h2>Factory Config (SPI Flash PTCF)</h2>
     <label>MAC Address <input id="cfgmac" placeholder="00:1C:02:BE:EF:99"></label>
@@ -331,6 +342,16 @@ async function refreshCodecs(){
     return d;
   }catch(_){return null;}
 }
+async function loadVga(){
+  try{
+    const v=await (await fetch('/api/vga')).json();
+    g('vgastat').textContent='Mode: '+(v.mode||'auto')+' | '+(v.enabled?'ACTIVE 640x480':'SLEEP')+' | DDC: '+(v.ddc?'Detected':'None')+(v.overrun?' | OVERRUN':'');
+  }catch(_){}
+}
+async function setVga(m){
+  const v=await post('/api/vga',{mode:m});
+  if(v&&v.ok)g('vgastat').textContent='Mode: '+(v.mode||m)+' | '+(v.enabled?'ACTIVE 640x480':'SLEEP')+' | DDC: '+(v.ddc?'Detected':'None');
+}
 async function loadMods(){
   const d=await refreshCodecs();
   if(!d)return;
@@ -430,8 +451,9 @@ if(pg==='/factory'){
   es.onmessage=e=>{try{applyStatus(JSON.parse(e.data));}catch(_){}};
 }else if(pg==='/network'||pg==='/streaming'){
   g('nav-net').classList.add('act');
-  show(['c-mod']);
+  show(['c-mod','c-vga']);
   loadMods();
+  loadVga();
 }else{
   g('nav-main').classList.add('act');
   show(['c-now','c-aud']);

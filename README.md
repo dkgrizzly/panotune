@@ -14,11 +14,13 @@
 | **M5a** | 10/100 MII Ethernet MAC (`KSZ8721BL`), MDIO, `PTCF` Config & UDP Netboot/Console | Complete (Hardware Verified) |
 | **M5b** | Bare-Metal TCP/IP, mDNS (`panotune.local`), Gzipped Web UI & REST/SSE API | Complete (Hardware Verified) |
 | **M6** | Loadable Streaming Protocol Modules (`icecast.pmod`, `slimproto.pmod`, `snapcast.pmod`, `rtp_udp.pmod`) | Complete (Hardware Verified) |
-| **M7** | Optional Text-Only 640×480 4096-Color VGA Display (`TI THS8135`, `<= 3 RAMB16` / 32 KB) | Planned |
+| **M7** | Optional Text-Only 640×480 4096-Color VGA Display (`TI THS8135`, `2 RAMB16` / 32 KB LPDDR) | Complete (Hardware Verified) |
 | **M8** | Unified SPI Flash Production Image, Full Integration & Final Release | Planned |
-| **M9** | Loadable Sendspin Synchronized Multi-Room Player Module (`sendspin.pmod`) | Planned |
+| **M9** | Loadable Sendspin Synchronized Multi-Room Player Module (`sendspin.pmod`) | Complete (Hardware Verified) |
 | **M10** | Loadable MPD Control Server Module (`mpd.pmod`, port 6600) | Complete (Hardware Verified) |
-| **M11** | Loadable Maxmod Tracker Music Player Module (`maxmod.pmod`: `.MOD`, `.XM`, `.S3M`, `.IT`) | Planned |
+| **M11** | Dynamic Codec Plugin ABI (`exts`/`fourccs`) & Loadable Maxmod Tracker Player (`maxmod.pmod`: `.MOD`, `.XM`, `.S3M`, `.IT`) | Complete (Hardware Verified) |
+| **M12** | Breakout `flac.pmod` / `mp3.pmod` + Loadable Opus Codec Module (`opus.pmod`) | Planned |
+| **M13** | Loadable Ogg Vorbis Codec Module (`vorbis.pmod`) | Planned |
 
 See [docs/specs/COMPLIANCE.md](docs/specs/COMPLIANCE.md) for per-requirement verification details.
 
@@ -30,7 +32,8 @@ See [docs/specs/COMPLIANCE.md](docs/specs/COMPLIANCE.md) for per-requirement ver
 - **Built-in Codecs**: Fixed-point **WAV/PCM** (16/24-bit), **FLAC** (16/24-bit lossless), and **MP3** running in real time `< 75%` CPU at 25 MHz.
 - **Network Streaming (`10/100` MII)**:
   - Dynamic **Web UI** (`http://panotune.local/`, protocol panels shown automatically as matching `.pmod` plugins are loaded), JSON REST API, live SSE telemetry, paced WebSocket `*.pmod` / USB file upload (`/ws/upload`), `/files` FAT32 file manager, and unlisted `/factory` `PTCF` configuration.
-  - Loadable **`*.pmod` streaming & control modules**: `icecast.pmod` (**HTTP / Icecast / Shoutcast**, `ICY` metadata, chunked HTTP, `.m3u` / `.pls`), `slimproto.pmod` (**SlimProto / Squeezelite** for Lyrion Music Server), `snapcast.pmod` (Snapcast Binary Protocol v2 synchronized PCM/FLAC receiver with clock micro-slip), `rtp_udp.pmod` (RFC 3550 RTP audio & raw UDP PCM sink), and `mpd.pmod` (MPD control server on TCP port 6600 supporting `mpc`/MPD clients, queue management, `idle`, and USB library browsing).
+  - Loadable **`*.pmod` streaming, control & codec modules**: `icecast.pmod` (**HTTP / Icecast / Shoutcast**, `ICY` metadata, chunked HTTP, `.m3u` / `.pls`), `slimproto.pmod` (**SlimProto / Squeezelite** for Lyrion Music Server), `snapcast.pmod` (Snapcast Binary Protocol v2), `rtp_udp.pmod` (RFC 3550 RTP & raw UDP PCM), `sendspin.pmod` (Sendspin synchronized multi-room audio + `_sendspin._tcp` mDNS + 2D Kalman micro-slip), `mpd.pmod` (MPD control server on TCP port 6600), and `maxmod.pmod` (**Dynamic Codec Plugin ABI** tracker player for `.MOD`, `.XM`, `.S3M`, `.IT`, `.MAS`).
+- **Optional Text-Only VGA Console (`TI THS8135`)**: `640×480@60Hz` `80×30` 4096-color UI with live VU bars, Now Playing, network/codec status, EDID DDC auto-detect (sleeping cleanly when headless), and Web UI `/api/vga` controls (`2 RAMB16` + `32 KB` double-buffered LPDDR).
 - **Standalone FAT32 USB Mode**: Local playback from USB flash drives (`ISP1760` + `USB2513`), runtime `*.pmod` module loading, Pano button + RGB LED controls, and USB HID keyboard media keys.
 
 ---
@@ -55,7 +58,7 @@ make soc-bit
 # 2. Build the network audio receiver firmware (Web UI, REST/SSE, codec pipeline)
 make fw-net
 
-# 3. Build loadable *.pmod protocol/control modules (icecast.pmod, slimproto.pmod, snapcast.pmod, rtp_udp.pmod, mpd.pmod)
+# 3. Build loadable *.pmod protocol/control/codec modules (icecast, slimproto, snapcast, rtp_udp, mpd, sendspin, maxmod)
 make fw-modules
 
 # 4. Load the bitstream into Panologic G1 FPGA SRAM (does not modify SPI flash)

@@ -61,7 +61,7 @@
 
 ## 2. FPGA Resource Usage (`XC3S1600E-5FGG320C`)
 
-Measured post-MAP/PAR utilization for current SoC gateware (M0–M6 + M10):
+Measured post-MAP/PAR utilization for current SoC gateware (M0–M7 + M9–M11):
 
 | Subsystem / Resource | Slice FF (of 29,504) | LUT4 (of 29,504) | `RAMB16` (of 36) | `MULT18X18` (of 36) | `DCM_SP` (of 8) | Notes |
 | :--- | ---: | ---: | ---: | ---: | ---: | :--- |
@@ -70,10 +70,10 @@ Measured post-MAP/PAR utilization for current SoC gateware (M0–M6 + M10):
 | 10/100 MII Ethernet MAC (`u_eth_mac`) | — | — | 6 | — | — | `4 × 2 KB` RX ring + `2 × 2 KB` TX ring (`RAMB16_S9_S36`) |
 | Boot SRAM (`u_boot_sram`, 8 KB) | — | — | 4 | — | — | `PORTB_SHARED_RW=1` (saves `4 RAMB16` vs dual-port read duplication) |
 | Audio I2S TX + DMA CDC FIFO (`u_audio_i2s`) | — | — | 1 | — | — | `512 × 32` async CDC BRAM (`dp_bram_512x32_cdc`) |
+| Optional Text-Only VGA (`u_vga`, `640×480` 4096-color) | — | — | 2 | — | — | `1` ping-pong row BRAM (`dp_bram_512x32_cdc`) + `1` writable `8×16` font BRAM (`dp_bram_8x32`) |
 | LPDDR Controller/PHY + Clocks (`u_clk_rst`) + Bridge/GPIO/UART/SPI | — | — | 0 | — | 2 | `u_dcm_sys` (100/50/25 MHz) + `u_dcm_usb` (24 MHz) |
-| Optional Text-Only VGA (`640×480` 4096-color, M7 Planned) | TBD | TBD | <= 3 | — | — | Fits within the 3 free `RAMB16` (`6 KB`) and/or `32 KB` LPDDR |
-| **Total Actual Used (M0–M6 + M10)** | **5,555 (18%)** | **12,802 (43%)** | **33 (91%)** | **4 (11%)** | **2 (25%)** | **8,053 occupied slices (54%)**, **0 timing errors (`Score: 0`)** |
-| **Available Margin** | **23,949** | **16,702** | **3 (6 KB)** | **32** | **6** | — |
+| **Total Actual Used (M0–M7 + M9–M11)** | **5,856 (19%)** | **13,131 (44%)** | **35 (97%)** | **4 (11%)** | **2 (25%)** | **8,315 occupied slices (56%)**, **0 timing errors (`Score: 0`, 26.29 MHz max @ 25 MHz)** |
+| **Available Margin** | **23,648** | **16,373** | **1 (2 KB)** | **32** | **6** | — |
 
 ---
 
@@ -95,6 +95,7 @@ Measured post-MAP/PAR utilization for current SoC gateware (M0–M6 + M10):
 | `0x4038_0000 – 0x403B_FFFF` | 256 KB | HTTP / WebSocket `.pmod` upload staging buffer |
 | `0x4040_0000 – 0x4043_FFFF` | 256 KB | Compressed streaming input ring (`stream_engine`) |
 | `0x4048_0000 – 0x40C7_FFFF` | 8 MB | Dynamic codec scratchpad & decoded sample/state arena (`codec_scratch`) |
+| `0x40F8_0000 – 0x40F8_7FFF` | 32 KB | Optional VGA `80×30` 4096-color double-buffered text framebuffer (`0x60F8_0000` uncached) |
 | `0x4100_0000 – 0x4100_FFFF` | 64 KB | Audio I2S DMA circular PCM buffer (uncached alias `0x6100_0000`) |
 | `0x41FF_C000 – 0x41FF_FFFF` | 16 KB | Netboot RX/TX scratch (`0x61FF_C000`) & `boot_info_t` handoff (`0x61FF_F000`) |
 
@@ -108,7 +109,7 @@ Measured post-MAP/PAR utilization for current SoC gateware (M0–M6 + M10):
 | `0x1000_3000` | 4 KB | IDT ICS307M Controller + I2C Master (`WM8750BL` @ `0x34`, VGA DDC) |
 | `0x1000_4000` | 4 KB | Audio I2S TX, DMA Engine, Sample Counter, Hardware Peak/VU |
 | `0x1000_5000` | 4 KB | Ethernet 10/100 MII MAC, MDIO, TX/RX BRAM Rings (`6x RAMB16`) |
-| `0x1000_6000` | 64 KB | Optional Text-Only VGA Controller (`640×480` 4096-color palette, M7 Planned) |
+| `0x1000_6000` | 8 KB | Optional Text-Only VGA Controller (`640×480` 4096-color, `2x RAMB16`, `0x1000_7000` font BRAM, M7) |
 | `0x2000_0000` | 512 KB | NXP `ISP1760` 16-bit Async Parallel Host Window + USB2513 Bridge |
 | `0x3000_0000` | 16 KB | Zero-Wait Scratchpad SRAM (`8x RAMB16`; MP3 hot state + `0x3000_4000` stack trampoline) |
 | `0x4000_0000` | 32 MB | Mobile LPDDR SDRAM (cached via `16 KB I$` / `8 KB WT D$`; uncached alias at `0x6000_0000`) |

@@ -77,7 +77,18 @@ module panotune_top (
     input  wire        audio_adcdat,
     input  wire        audio_adclrc,
     inout  wire        audio_sda,
-    inout  wire        audio_scl
+    inout  wire        audio_scl,
+
+    // Optional Text-Only VGA Out (TI THS8135 Video DAC + DDC)
+    output wire        vga_clk,
+    output wire        vga_blank_n,
+    output wire        vga_vsync,
+    output wire        vga_hsync,
+    output wire [7:0]  vga_r,
+    output wire [7:0]  vga_g,
+    output wire [7:0]  vga_b,
+    inout  wire        vga_scl,
+    inout  wire        vga_sda
 );
 
     wire clk_100, clk_50, clk_25, clk_24;
@@ -165,6 +176,7 @@ module panotune_top (
     assign idt_iclk        = clk_24;
     assign audio_mclk_bufg = idt_clk1;
     assign audio_mclk      = idt_clk1;
+    assign vga_clk         = ~clk_25;
 `else
     wire idt_clk1_ibuf;
     IBUF u_ibuf_idt_clk1 (
@@ -239,6 +251,21 @@ module panotune_top (
         .R  (1'b0),
         .S  (1'b0)
     );
+
+    ODDR2 #(
+        .DDR_ALIGNMENT ("NONE"),
+        .INIT          (1'b0),
+        .SRTYPE        ("SYNC")
+    ) u_oddr_vga_clk (
+        .Q  (vga_clk),
+        .C0 (clk_25),
+        .C1 (~clk_25),
+        .CE (1'b1),
+        .D0 (1'b0),
+        .D1 (1'b1),
+        .R  (1'b0),
+        .S  (1'b0)
+    );
 `endif
 
     panotune_soc #(
@@ -305,7 +332,15 @@ module panotune_top (
         .audio_sda      (audio_sda),
         .audio_bclk     (audio_bclk),
         .audio_daclrc   (audio_daclrc),
-        .audio_dacdat   (audio_dacdat)
+        .audio_dacdat   (audio_dacdat),
+        .vga_hsync      (vga_hsync),
+        .vga_vsync      (vga_vsync),
+        .vga_blank_n    (vga_blank_n),
+        .vga_r          (vga_r),
+        .vga_g          (vga_g),
+        .vga_b          (vga_b),
+        .vga_scl        (vga_scl),
+        .vga_sda        (vga_sda)
     );
 
 endmodule

@@ -61,6 +61,9 @@ AUDIO_RTL_SRCS := \
 	rtl/audio/idt_i2c_ctrl.v \
 	rtl/audio/audio_i2s_dma.v
 
+VGA_RTL_SRCS   := \
+	rtl/vga/vga_text_ctrl.v
+
 SOC_RTL_SRCS   := \
 	$(HAZARD3_SRCS) \
 	rtl/cpu/icache.v \
@@ -74,6 +77,7 @@ SOC_RTL_SRCS   := \
 	$(NET_RTL_SRCS) \
 	$(USB_RTL_SRCS) \
 	$(AUDIO_RTL_SRCS) \
+	$(VGA_RTL_SRCS) \
 	rtl/top/panotune_soc.v
 
 LPDDR_SRCS     := \
@@ -83,8 +87,8 @@ LPDDR_SRCS     := \
 .PHONY: help check-tools check-licenses smoke-sim smoke-synth smoke-bit smoke-prog \
         rv32-check fw-boot fw-audio fw-usb fw-net fw-modules test-m1-unit test-m1-boot test-m2-lpddr test-m2-boot \
         test-m3-rtl test-m3-codecs test-m3-audio test-m4-bridge test-m4-usb test-m5a-mac test-m5a-netboot \
-        test-m5b-unit test-m5b-net test-m6-unit test-m6-verilator test-m10-unit test-m10-verilator \
-        test-m9-unit test-m9-verilator test-m11-unit test-m11-verilator \
+        test-m5b-unit test-m5b-net test-m6-unit test-m6-verilator test-m7-rtl test-m7-verilator \
+        test-m10-unit test-m10-verilator test-m9-unit test-m9-verilator test-m11-unit test-m11-verilator \
         test-host-san soc-synth soc-bit soc-prog clean
 
 help:
@@ -355,6 +359,7 @@ NET_FW_SRCS := \
 	fw/drivers/usb_msc.c \
 	fw/drivers/fat32.c \
 	fw/drivers/usb_hid.c \
+	fw/drivers/vga_console.c \
 	fw/kernel/pmod_loader.c \
 	fw/codecs/codec_wav.c \
 	fw/codecs/codec_flac.c \
@@ -499,6 +504,22 @@ test-m10-verilator: fw-boot fw-modules fw-net
 		--Mdir $(BUILD_DIR)/obj_m10 -o tb_soc_m10
 	$(BUILD_DIR)/obj_m10/tb_soc_m10
 
+test-m7-rtl: $(BUILD_DIR)
+	$(IVERILOG) -g2012 -DSIMULATION -Wall -o $(BUILD_DIR)/tb_vga_text.vvp \
+		$(VGA_RTL_SRCS) rtl/audio/dp_bram_512x32_cdc.v rtl/net/dp_bram_8x32.v sim/tb/tb_vga_text.v
+	$(VVP) $(BUILD_DIR)/tb_vga_text.vvp
+
+test-m7-verilator: fw-boot fw-modules fw-net
+	$(VERILATOR) --cc --exe --build -j 4 -Wall -Wno-fatal \
+		-DSIMULATION $(HAZARD3_INC) \
+		--top-module soc_sim_top \
+		-GFLASH_INIT_HEX=\"build/flash_sim_m5b.hex\" \
+		sim/verilator/soc_sim_top.v $(SOC_RTL_SRCS) $(LPDDR_SRCS) \
+		sim/models/lpddr_model.v sim/models/m25p80_model.v \
+		sim/verilator/tb_soc_m7.cpp \
+		--Mdir $(BUILD_DIR)/obj_m7 -o tb_soc_m7
+	$(BUILD_DIR)/obj_m7/tb_soc_m7
+
 soc-synth: fw-boot
 	$(YOSYS) -q -l $(BUILD_DIR)/soc_synth.log -p "\
 		verilog_defines -DHAZARD3_NO_ASSERTIONS -DHAZARD3_REGFILE_RAM_STYLE_DISTRIBUTED; \
@@ -514,7 +535,7 @@ soc-synth: fw-boot
 soc-bit: soc-synth
 	set -e; source "$(ISE_SETTINGS)" >/dev/null 2>&1; \
 	cd $(BUILD_DIR) && \
-	ngdbuild -p $(PART) -uc ../constraints/m3_audio_g1.ucf panotune_top.edif panotune_top.ngd && \
+	ngdbuild -p $(PART) -uc ../constraints/m7_vga_g1.ucf panotune_top.edif panotune_top.ngd && \
 	map -p $(PART) -pr b -w -o panotune_top_map.ncd panotune_top.ngd panotune_top.pcf && \
 	par -ol high -w panotune_top_map.ncd panotune_top.ncd panotune_top.pcf && \
 	trce -v 3 -s 5 -n 3 -fastpaths panotune_top.ncd panotune_top.pcf -o panotune_top.twr && \

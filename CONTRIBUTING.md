@@ -59,7 +59,10 @@ make test-m1-unit test-m2-lpddr test-m2-boot \
      test-m5a-mac test-m5a-netboot \
      test-m5b-unit test-m5b-net \
      test-m6-unit test-m6-verilator \
-     test-m10-unit test-m10-verilator
+     test-m7-rtl test-m7-verilator \
+     test-m9-unit test-m9-verilator \
+     test-m10-unit test-m10-verilator \
+     test-m11-unit test-m11-verilator
 ```
 
 If your PR modifies Verilog RTL, constraints (`constraints/*.ucf`), or clocking, you MUST also rebuild the FPGA bitstream and verify `0 timing errors`:
@@ -82,7 +85,10 @@ If your change adds or fulfills specification requirements, update [docs/specs/C
 | 10/100 MII Ethernet MAC / netboot | `make test-m5a-mac test-m5a-netboot` |
 | TCP/IP, Web UI, REST/SSE, streaming | `make test-m5b-unit test-m5b-net` |
 | Loadable streaming modules (`snapcast.pmod`, `rtp_udp.pmod`) | `make test-m6-unit test-m6-verilator` |
+| Optional text-only VGA (`vga_text_ctrl`, `vga_console`) | `make test-m7-rtl test-m7-verilator` |
+| Loadable Sendspin player (`sendspin.pmod`) | `make test-m9-unit test-m9-verilator` |
 | Loadable MPD control server (`mpd.pmod`, TCP 6600) | `make test-m10-unit test-m10-verilator` |
+| Dynamic Codec ABI & Maxmod (`maxmod.pmod`) | `make test-m11-unit test-m11-verilator` |
 
 ---
 
