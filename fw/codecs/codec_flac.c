@@ -476,7 +476,7 @@ static int decode_subframe(bs_t *bs, int32_t *out, uint32_t blk_size, int bps)
 
     if (wasted > 0u) {
         for (uint32_t i = 0u; i < blk_size; i++)
-            out[i] <<= wasted;
+            out[i] = (int32_t)((uint32_t)out[i] << wasted);
     }
     return 0;
 }
@@ -523,9 +523,24 @@ static int flac_decode_subframes(flac_dec_t *d, uint32_t max_frames,
     if (blk_size == 0u || blk_size > FLAC_MAX_BLOCKSIZE || blk_size > max_frames)
         return -6;
 
-    if (sr_code == 12u) { uint32_t v = 0u; if (bs_read_u(&bs, 8, &v) < 0) return -7; }
-    else if (sr_code == 13u || sr_code == 14u) { uint32_t v = 0u; if (bs_read_u(&bs, 16, &v) < 0) return -7; }
-    else if (sr_code == 15u) return -7;
+    static const uint32_t sr_tab[12] = {
+        0u, 88200u, 176400u, 192000u, 8000u, 16000u,
+        22050u, 24000u, 32000u, 44100u, 48000u, 96000u
+    };
+    uint32_t hdr_sr = 0u;
+    if (sr_code >= 1u && sr_code <= 11u) {
+        hdr_sr = sr_tab[sr_code];
+    } else if (sr_code == 12u) {
+        uint32_t v = 0u;
+        if (bs_read_u(&bs, 8, &v) < 0) return -7;
+        hdr_sr = v * 1000u;
+    } else if (sr_code == 13u || sr_code == 14u) {
+        uint32_t v = 0u;
+        if (bs_read_u(&bs, 16, &v) < 0) return -7;
+        hdr_sr = (sr_code == 13u) ? v : (v * 10u);
+    } else if (sr_code == 15u) {
+        return -7;
+    }
 
     uint32_t hdr_crc_end = bs_align_pos(&bs);
     uint32_t hdr_crc = 0u;
@@ -533,6 +548,8 @@ static int flac_decode_subframes(flac_dec_t *d, uint32_t max_frames,
         return -8;
     if (crc8_update(0u, d->buf + frame_start, hdr_crc_end - frame_start) != (uint8_t)hdr_crc)
         return -9;
+    if (hdr_sr != 0u)
+        d->sample_rate = hdr_sr;
 
     int bps = d->bits_per_sample;
     switch (bps_code) {
@@ -609,7 +626,7 @@ int flac_decode_frame(flac_dec_t *d, int32_t *out_l, int32_t *out_r, uint32_t ma
         for (uint32_t i = 0u; i < blk_size; i++) {
             int32_t mid  = d->ch0[i];
             int32_t side = d->ch1[i];
-            mid = (mid << 1) | (side & 1);
+            mid = (int32_t)(((uint32_t)mid << 1) | (uint32_t)(side & 1));
             out_l[i] = (mid + side) >> 1;
             out_r[i] = (mid - side) >> 1;
         }
@@ -658,7 +675,7 @@ int flac_decode_frame_16b(flac_dec_t *d, uint32_t *out_lr16, uint32_t max_frames
         for (uint32_t i = 0u; i < blk_size; i++) {
             int32_t mid  = d->ch0[i];
             int32_t side = d->ch1[i];
-            mid = (mid << 1) | (side & 1);
+            mid = (int32_t)(((uint32_t)mid << 1) | (uint32_t)(side & 1));
             uint16_t l = (uint16_t)(int16_t)(((mid + side) >> 1) >> sh);
             uint16_t rv = (uint16_t)(int16_t)(((mid - side) >> 1) >> sh);
             out_lr16[i] = (uint32_t)l | ((uint32_t)rv << 16);
@@ -681,7 +698,7 @@ void flac_pack_24b(const int32_t *l, const int32_t *r, uint32_t n, uint8_t bps, 
 {
     int sh = (bps < 24u) ? (int)(24u - bps) : 0;
     for (uint32_t i = 0u; i < n; i++) {
-        out_lr24[2u * i]      = ((uint32_t)(l[i] << sh)) & 0xFFFFFFu;
-        out_lr24[2u * i + 1u] = ((uint32_t)(r[i] << sh)) & 0xFFFFFFu;
+        out_lr24[2u * i]      = ((uint32_t)l[i] << sh) & 0xFFFFFFu;
+        out_lr24[2u * i + 1u] = ((uint32_t)r[i] << sh) & 0xFFFFFFu;
     }
 }

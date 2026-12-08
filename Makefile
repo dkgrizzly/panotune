@@ -19,6 +19,8 @@ RV_OBJDUMP     := $(RV_PREFIX)objdump
 RV_SIZE        := $(RV_PREFIX)size
 RV_ARCH        := -march=rv32imc_zicsr_zifencei -mabi=ilp32
 PYTHON         ?= python3
+HOST_SAN_FLAGS := -fsanitize=address,undefined -fno-omit-frame-pointer -g
+HOST_SAN_ENV   := ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1
 
 BUILD_DIR      := build
 
@@ -82,7 +84,7 @@ LPDDR_SRCS     := \
         rv32-check fw-boot fw-audio fw-usb fw-net fw-modules test-m1-unit test-m1-boot test-m2-lpddr test-m2-boot \
         test-m3-rtl test-m3-codecs test-m3-audio test-m4-bridge test-m4-usb test-m5a-mac test-m5a-netboot \
         test-m5b-unit test-m5b-net test-m6-unit test-m6-verilator test-m10-unit test-m10-verilator \
-        soc-synth soc-bit soc-prog clean
+        test-host-san soc-synth soc-bit soc-prog clean
 
 help:
 	@echo "PanoTune Build Targets (Users):"
@@ -356,9 +358,7 @@ NET_FW_SRCS := \
 	fw/codecs/codec_mp3.c \
 	fw/net/net_stack.c \
 	fw/net/http_server.c \
-	fw/net/stream_engine.c \
-	fw/net/proto_http_stream.c \
-	fw/net/proto_slimproto.c
+	fw/net/stream_engine.c
 
 fw-net: $(BUILD_DIR)
 	$(PYTHON) tools/mk_webui.py webui/index.html -o $(BUILD_DIR)/webui_assets.h
@@ -376,13 +376,13 @@ fw-net: $(BUILD_DIR)
 		--flash-hex $(BUILD_DIR)/flash_sim_m5b.hex
 
 test-m5b-unit: fw-usb
-	gcc -O2 -Wall -Werror -DNET_HOST_TEST -Ifw/net -Ifw/boot -Ifw/drivers \
+	gcc -O2 -Wall -Werror $(HOST_SAN_FLAGS) -DNET_HOST_TEST -DPMOD_HOST_TEST -Ifw/net -Ifw/boot -Ifw/drivers -Ifw/kernel \
 		tools/test_m5b_unit.c fw/net/net_stack.c fw/net/http_server.c \
-		fw/net/proto_http_stream.c fw/net/proto_slimproto.c fw/drivers/fat32.c \
+		fw/modules/icecast_pmod.c fw/modules/slimproto_pmod.c fw/drivers/fat32.c \
 		-o $(BUILD_DIR)/test_m5b_unit
-	$(BUILD_DIR)/test_m5b_unit
+	$(HOST_SAN_ENV) $(BUILD_DIR)/test_m5b_unit
 
-test-m5b-net: fw-boot fw-usb fw-net
+test-m5b-net: fw-boot fw-usb fw-modules fw-net
 	$(VERILATOR) --cc --exe --build -j 4 -Wall -Wno-fatal \
 		-DSIMULATION $(HAZARD3_INC) \
 		--top-module soc_sim_top \
@@ -394,6 +394,14 @@ test-m5b-net: fw-boot fw-usb fw-net
 	$(BUILD_DIR)/obj_m5b_net/tb_soc_net
 
 fw-modules: $(BUILD_DIR)
+	$(RV_GCC) $(RV_ARCH) -Os -Wall -Werror -ffreestanding -nostdlib -fno-pic -mno-relax \
+		-fno-jump-tables -fno-asynchronous-unwind-tables -Ifw/kernel -Ifw/net -c fw/modules/icecast_pmod.c \
+		-o $(BUILD_DIR)/icecast.o
+	$(PYTHON) tools/pack_pmod.py $(BUILD_DIR)/icecast.o -o $(BUILD_DIR)/icecast.pmod
+	$(RV_GCC) $(RV_ARCH) -Os -Wall -Werror -ffreestanding -nostdlib -fno-pic -mno-relax \
+		-fno-jump-tables -fno-asynchronous-unwind-tables -Ifw/kernel -Ifw/net -c fw/modules/slimproto_pmod.c \
+		-o $(BUILD_DIR)/slimproto.o
+	$(PYTHON) tools/pack_pmod.py $(BUILD_DIR)/slimproto.o -o $(BUILD_DIR)/slimproto.pmod
 	$(RV_GCC) $(RV_ARCH) -Os -Wall -Werror -ffreestanding -nostdlib -fno-pic -mno-relax \
 		-fno-jump-tables -fno-asynchronous-unwind-tables -Ifw/kernel -c fw/modules/snapcast_pmod.c \
 		-o $(BUILD_DIR)/snapcast.o
@@ -408,10 +416,10 @@ fw-modules: $(BUILD_DIR)
 	$(PYTHON) tools/pack_pmod.py $(BUILD_DIR)/mpd.o -o $(BUILD_DIR)/mpd.pmod
 
 test-m6-unit: $(BUILD_DIR)
-	gcc -O2 -Wall -Werror -DPMOD_HOST_TEST -Ifw/kernel \
+	gcc -O2 -Wall -Werror $(HOST_SAN_FLAGS) -DPMOD_HOST_TEST -Ifw/kernel \
 		tools/test_m6_unit.c fw/modules/snapcast_pmod.c fw/modules/rtp_udp_pmod.c \
 		-o $(BUILD_DIR)/test_m6_unit
-	$(BUILD_DIR)/test_m6_unit
+	$(HOST_SAN_ENV) $(BUILD_DIR)/test_m6_unit
 
 test-m6-verilator: fw-boot fw-modules fw-net
 	$(VERILATOR) --cc --exe --build -j 4 -Wall -Wno-fatal \
@@ -425,10 +433,12 @@ test-m6-verilator: fw-boot fw-modules fw-net
 	$(BUILD_DIR)/obj_m6/tb_soc_m6
 
 test-m10-unit: $(BUILD_DIR)
-	gcc -O2 -Wall -Werror -DPMOD_HOST_TEST -Ifw/kernel \
+	gcc -O2 -Wall -Werror $(HOST_SAN_FLAGS) -DPMOD_HOST_TEST -Ifw/kernel \
 		tools/test_m10_unit.c fw/modules/mpd_pmod.c \
 		-o $(BUILD_DIR)/test_m10_unit
-	$(BUILD_DIR)/test_m10_unit
+	$(HOST_SAN_ENV) $(BUILD_DIR)/test_m10_unit
+
+test-host-san: test-m3-codecs test-m5b-unit test-m6-unit test-m10-unit
 
 test-m10-verilator: fw-boot fw-modules fw-net
 	$(VERILATOR) --cc --exe --build -j 4 -Wall -Wno-fatal \

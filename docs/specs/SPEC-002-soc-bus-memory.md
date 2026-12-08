@@ -18,7 +18,7 @@
 
 | Region | Base | Size | Slave | Notes |
 | :--- | :--- | :--- | :--- | :--- |
-| Boot SRAM | `0x0000_0000` | 8 KB | `boot_sram` | Dual-port `4x RAMB16` (Port A = I-bus, Port B = D-bus), initialized from `build/boot.hex` |
+| Boot SRAM | `0x0000_0000` | 8 KB | `boot_sram` (`PORTB_SHARED_RW=1`) | Dual-port `4x RAMB16` (Port A = I-bus, Port B = shared R/W D-bus with 1-cycle write-to-read stall), initialized from `build/boot.hex` |
 | Timer / IRQ / Sys | `0x1000_0000` | 4 KB | `timer_irq` | `SYS_ID`, `CACHE_CTRL`, 64-bit 1 us `MTIME`, `MTIMECMP`, 16-bit IRQ controller |
 | GPIO & Debug UART | `0x1000_1000` | 4 KB | `gpio_ctrl` + `uart_dbg` | RGB LEDs, button, reset lines, 115200-8N1 UART |
 | SPI Flash Master | `0x1000_2000` | 4 KB | `spi_master` | `M25P80` SPI Mode 0 controller (8-bit & 32-bit transfers) |
@@ -26,7 +26,7 @@
 | Audio I2S + DMA | `0x1000_4000` | 4 KB | `audio_i2s_dma` | Philips I2S TX, 512x32 CDC BRAM FIFO, LPDDR burst DMA (`irq_in[3]`), VU & slip (SPEC-007) |
 | Ethernet 10/100 MII | `0x1000_5000` | 4 KB | `eth_mac` | `KSZ8721BL` MII MAC, MDIO (`irq_in[1]`), 4x RX + 2x TX BRAM rings (SPEC-005) |
 | USB Host (`ISP1760`+`USB2513`) | `0x2000_0000` | 512 KB | `isp1760_bridge` | 16-bit async `ISP1760BE` window (`0x2000_0000`) + bridge/I2C regs (`0x2004_0000`), `irq_in[2]` (SPEC-006) |
-| Scratchpad SRAM | `0x3000_0000` | 16 KB | `boot_sram` (`u_scratch_sram`) | Zero-wait-state data BRAM scratchpad (`8x RAMB16`, stack / hot state) |
+| Scratchpad SRAM | `0x3000_0000` | 16 KB | `boot_sram` (`u_scratch_sram`, `PORTB_SHARED_RW=0`) | Zero-wait-state data BRAM scratchpad (`8x RAMB16`, MP3 decoder hot state + temporary `0x3000_4000` inner-loop stack trampoline; main stack lives in cached LPDDR `>650 KB`) |
 | LPDDR (Cached) | `0x4000_0000` | 32 MB | `icache` / `dcache` | I-bus -> `icache`, D-bus -> `dcache` |
 | LPDDR (Uncached) | `0x6000_0000` | 32 MB | `dcache` (bypass) | Direct uncached access on `mem_*`; coherent with `dcache` lines on writes |
 
@@ -75,11 +75,13 @@
 ## 4. Cache & PanoTune Memory Bus (`mem_*`) Specification
 
 ### Cache Geometry
-- **I-Cache (`icache.v`)**: `8 KB` direct-mapped (`512` lines × `4` words/line = `16 B/line`).
-  - Address split (`HADDR[24:0]`): offset `[3:2]`, index `[12:4]` (9 bits), tag `[24:13]` (12 bits).
-  - Storage: `512 x 128` (or `2048 x 32` data in 4 `RAMB16`) + `512 x 12` tag (`1 RAMB16`) + `512`-bit FF valid array (single-cycle `flush_i`).
+- **I-Cache (`icache.v`)**: `16 KB` direct-mapped (`1024` lines × `4` words/line = `16 B/line`).
+  - Address split (`HADDR[24:0]`): offset `[3:2]`, index `[13:4]` (10 bits), tag `[24:14]` (11 bits).
+  - Storage: `4096 x 32` data in `8 RAMB16` (`RAMB16_S4_S4`) + `1024 x 11` tag (`1 RAMB16_S18_S18`) + `1024`-bit FF valid array (single-cycle `flush_i`; `9 RAMB16` total).
   - Line fill: 4-beat `mem_burst=1` read on `mem_*`.
-- **D-Cache (`dcache.v`)**: `4 KB` direct-mapped **write-through** (`256` lines × `16 B/line`).
+- **D-Cache (`dcache.v`)**: `8 KB` direct-mapped **write-through** (`512` lines × `16 B/line`).
+  - Address split (`HADDR[24:0]`): offset `[3:2]`, index `[12:4]` (9 bits), tag `[24:13]` (12 bits).
+  - Storage: `2048 x 32` data in `4 RAMB16` (`RAMB16_S9_S9`) + `512 x 12` tag (`1 RAMB16_S18_S18`) + `512`-bit FF valid array (`5 RAMB16` total; zero extra BRAMs over `4 KB`).
   - Cached range (`HADDR[29] == 0`, `0x4000_0000`–`0x41FF_FFFF`): reads hit in 1 cycle or trigger a 4-word line fill; writes update the cached word (via `mem_wstrb`) if the line is valid *and* write through to `mem_*`.
   - Uncached range (`HADDR[29] == 1`, `0x6000_0000`–`0x61FF_FFFF`): reads bypass cache directly to `mem_*`; writes forward to `mem_*` *and* invalidate any matching valid cache line so cached/uncached views stay coherent.
 

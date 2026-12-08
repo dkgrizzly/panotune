@@ -290,6 +290,7 @@ int main(int argc, char **argv)
         return std::vector<uint8_t>((std::istreambuf_iterator<char>(f)), {});
     };
     std::vector<uint8_t> mpd_pmod = load_bin("build/mpd.pmod");
+    std::vector<uint8_t> ice_pmod = load_bin("build/icecast.pmod");
 
     Vsoc_sim_top *top = new Vsoc_sim_top;
     VirtualPhy phy;
@@ -318,10 +319,10 @@ int main(int argc, char **argv)
     bool got_rst_after_unload = false;
 
     enum Stage {
-        S_DHCP, S_UP_MPD, S_GET_MODS,
+        S_DHCP, S_UP_MPD, S_UP_ICE, S_GET_MODS,
         S_MPD_CONNECT, S_MPD_PLAYLIST_PLAY, S_WAIT_AUDIO, S_GET_STATUS,
         S_MPD_CURR_PAUSE, S_MPD_IDLE, S_EXT_VOL, S_WAIT_IDLE_WAKE,
-        S_MPD_CLOSE, S_UNLOAD_MPD, S_GET_MODS_EMPTY, S_CHECK_RST, S_DONE
+        S_MPD_CLOSE, S_UNLOAD_MPD, S_UNLOAD_ICE, S_GET_MODS_EMPTY, S_CHECK_RST, S_DONE
     };
     Stage st = S_DHCP;
 
@@ -332,7 +333,7 @@ int main(int argc, char **argv)
         http_cli.start_client(phy, cli_port++, 80, std::move(p), cur_cyc);
     };
 
-    for (uint64_t cyc = 0; cyc < 34000000ULL && st != S_DONE; cyc++) {
+    for (uint64_t cyc = 0; cyc < 42000000ULL && st != S_DONE; cyc++) {
         cur_cyc = cyc;
         if (cyc == 10) top->rst_n = 1;
         for (uint32_t p = 0; p < 8u; p++) {
@@ -515,6 +516,12 @@ int main(int argc, char **argv)
         } else if (st == S_UP_MPD && !http_cli.active) {
             std::string r(http_cli.rx.begin(), http_cli.rx.end());
             if (r.find("\"ok\":true") == std::string::npos) { std::fprintf(stderr, "FAIL upload mpd: %s\n", r.c_str()); return 1; }
+            st = S_UP_ICE;
+            send_http_req("POST /api/modules/upload?name=icecast.pmod HTTP/1.0\r\nContent-Length: " +
+                          std::to_string(ice_pmod.size()) + "\r\n\r\n", &ice_pmod);
+        } else if (st == S_UP_ICE && !http_cli.active) {
+            std::string r(http_cli.rx.begin(), http_cli.rx.end());
+            if (r.find("\"ok\":true") == std::string::npos) { std::fprintf(stderr, "FAIL upload icecast: %s\n", r.c_str()); return 1; }
             st = S_GET_MODS;
             send_http_req("GET /api/modules HTTP/1.0\r\n\r\n");
         } else if (st == S_GET_MODS && !http_cli.active) {
@@ -590,6 +597,12 @@ int main(int argc, char **argv)
         } else if (st == S_UNLOAD_MPD && !http_cli.active) {
             std::string r(http_cli.rx.begin(), http_cli.rx.end());
             if (r.find("\"ok\":true") == std::string::npos) { std::fprintf(stderr, "FAIL unload mpd: %s\n", r.c_str()); return 1; }
+            st = S_UNLOAD_ICE;
+            std::string jb = "{\"name\":\"icecast.pmod\"}";
+            send_http_req("POST /api/modules/unload HTTP/1.0\r\nContent-Length: " + std::to_string(jb.size()) + "\r\n\r\n" + jb);
+        } else if (st == S_UNLOAD_ICE && !http_cli.active) {
+            std::string r(http_cli.rx.begin(), http_cli.rx.end());
+            if (r.find("\"ok\":true") == std::string::npos) { std::fprintf(stderr, "FAIL unload icecast: %s\n", r.c_str()); return 1; }
             st = S_GET_MODS_EMPTY;
             send_http_req("GET /api/modules HTTP/1.0\r\n\r\n");
         } else if (st == S_GET_MODS_EMPTY && !http_cli.active) {

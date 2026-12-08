@@ -122,8 +122,12 @@ int main(int argc, char **argv)
 """
 
 
-def run(cmd):
-    subprocess.run(cmd, check=True)
+def run(cmd, extra_env=None):
+    env = None
+    if extra_env:
+        env = os.environ.copy()
+        env.update(extra_env)
+    subprocess.run(cmd, check=True, env=env)
 
 
 def write_test_wav(path, sr, dur_s, bps, with_impulses=False):
@@ -253,8 +257,14 @@ def main() -> int:
     with open(harness_src, "w") as f:
         f.write(HARNESS_C)
 
+    san_env = {
+        "ASAN_OPTIONS": "detect_leaks=1",
+        "UBSAN_OPTIONS": "halt_on_error=1:print_stacktrace=1",
+    }
     run([
-        "gcc", "-O2", "-Wall", "-Werror", f"-I{CODEC_DIR}",
+        "gcc", "-O2", "-Wall", "-Werror",
+        "-fsanitize=address,undefined", "-fno-omit-frame-pointer", "-g",
+        f"-I{CODEC_DIR}",
         harness_src,
         os.path.join(CODEC_DIR, "codec_wav.c"),
         os.path.join(CODEC_DIR, "codec_flac.c"),
@@ -279,13 +289,13 @@ def main() -> int:
     wav16_ref = os.path.join(WORK_DIR, "ref_wav16.s16")
     wav16_dec = os.path.join(WORK_DIR, "dec_wav16.s16")
     run(["ffmpeg", "-y", "-v", "error", "-i", wav16_in, "-f", "s16le", wav16_ref])
-    run([harness_bin, "wav16", wav16_in, wav16_dec])
+    run([harness_bin, "wav16", wav16_in, wav16_dec], san_env)
     check_exact("WAV 16b 48kHz", *load_s16le(wav16_dec), *load_s16le(wav16_ref))
 
     wav24_ref = os.path.join(WORK_DIR, "ref_wav24.s24")
     wav24_dec = os.path.join(WORK_DIR, "dec_wav24.s32")
     run(["ffmpeg", "-y", "-v", "error", "-i", wav24_in, "-f", "s24le", wav24_ref])
-    run([harness_bin, "wav24", wav24_in, wav24_dec])
+    run([harness_bin, "wav24", wav24_in, wav24_dec], san_env)
     check_exact("WAV 24b 44.1kHz", *load_s32le_pair(wav24_dec), *load_s24le_from_s24(wav24_ref))
 
     # 3. FLAC 16b & 24b tests
@@ -294,7 +304,7 @@ def main() -> int:
     flac16_dec = os.path.join(WORK_DIR, "dec_flac16.s16")
     run(["ffmpeg", "-y", "-v", "error", "-i", flac16_wav, "-c:a", "flac", flac16_in])
     run(["ffmpeg", "-y", "-v", "error", "-i", flac16_in, "-f", "s16le", flac16_ref])
-    run([harness_bin, "flac16", flac16_in, flac16_dec])
+    run([harness_bin, "flac16", flac16_in, flac16_dec], san_env)
     check_exact("FLAC 16b 44.1kHz", *load_s16le(flac16_dec), *load_s16le(flac16_ref))
 
     flac24_in = os.path.join(WORK_DIR, "test_24b_48k.flac")
@@ -304,7 +314,7 @@ def main() -> int:
     flac24_dec = os.path.join(WORK_DIR, "dec_flac24.s32")
     run(["ffmpeg", "-y", "-v", "error", "-i", flac24_src, "-c:a", "flac", flac24_in])
     run(["ffmpeg", "-y", "-v", "error", "-i", flac24_in, "-f", "s24le", flac24_ref])
-    run([harness_bin, "flac24", flac24_in, flac24_dec])
+    run([harness_bin, "flac24", flac24_in, flac24_dec], san_env)
     check_exact("FLAC 24b 48kHz", *load_s32le_pair(flac24_dec), *load_s24le_from_s24(flac24_ref))
 
     # 4. MP3 128k 44.1kHz joint-stereo & 192k 48kHz stereo tests
@@ -318,7 +328,7 @@ def main() -> int:
         run(["ffmpeg", "-y", "-v", "error", "-i", src, "-c:a", "libmp3lame",
              "-b:a", br, "-joint_stereo", js, mp3_path])
         run(["ffmpeg", "-y", "-v", "error", "-i", mp3_path, "-f", "s16le", ref_path])
-        run([harness_bin, "mp3", mp3_path, dec_path])
+        run([harness_bin, "mp3", mp3_path, dec_path], san_env)
         dec_l, dec_r = load_s16le(dec_path)
         ref_l, ref_r = load_s16le(ref_path)
         lag = find_best_lag(dec_l, ref_l)

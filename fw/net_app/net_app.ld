@@ -17,7 +17,7 @@ SECTIONS
         . = ALIGN(4);
         __scratch_end = .;
     } > SCRATCH
-    ASSERT(__scratch_end <= 0x30002400, "SCRATCH overflow into stack")
+    ASSERT(__scratch_end <= 0x30003B00, "SCRATCH leaves < 1280B for MP3 scratch stack")
 
     .text : {
         *(.text.start)
@@ -41,5 +41,6 @@ SECTIONS
         __bss_end = .;
     } > RAM
 
-    __stack_top = 0x30004000;
+    __stack_top = ORIGIN(RAM) + LENGTH(RAM);
+    ASSERT(__bss_end + 65536 <= __stack_top, "RAM stack < 64KB")
 }

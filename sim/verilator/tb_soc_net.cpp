@@ -282,9 +282,14 @@ static inline void set_phase_clocks(Vsoc_sim_top *top, uint32_t p)
 int main(int argc, char **argv)
 {
     Verilated::commandArgs(argc, argv);
-    std::ifstream pf("build/sample_codec.pmod", std::ios::binary);
-    if (!pf) { std::fprintf(stderr, "ERROR: missing build/sample_codec.pmod\n"); return 1; }
-    std::vector<uint8_t> pmod_bytes((std::istreambuf_iterator<char>(pf)), {});
+    auto load_bin = [](const char *path) -> std::vector<uint8_t> {
+        std::ifstream f(path, std::ios::binary);
+        if (!f) { std::fprintf(stderr, "ERROR: missing %s\n", path); std::exit(1); }
+        return std::vector<uint8_t>((std::istreambuf_iterator<char>(f)), {});
+    };
+    std::vector<uint8_t> pmod_bytes = load_bin("build/sample_codec.pmod");
+    std::vector<uint8_t> ice_pmod   = load_bin("build/icecast.pmod");
+    std::vector<uint8_t> slim_pmod  = load_bin("build/slimproto.pmod");
 
     Vsoc_sim_top *top = new Vsoc_sim_top;
     VirtualPhy phy;
@@ -319,8 +324,8 @@ int main(int argc, char **argv)
     enum Stage {
         S_DHCP, S_MDNS, S_GET_ROOT, S_GET_SSE, S_POST_AUDIO,
         S_UPLOAD_PMOD, S_GET_MODS, S_POST_CFG, S_GET_CFG,
-        S_POST_ICECAST, S_WAIT_ICE_AUDIO, S_GET_ICE_STATUS,
-        S_POST_SLIM, S_WAIT_SLIM_AUDIO, S_GET_SLIM_STATUS, S_DONE
+        S_CHECK_UNLOADED_HTTP, S_UP_ICE, S_POST_ICECAST, S_WAIT_ICE_AUDIO, S_GET_ICE_STATUS,
+        S_UP_SLIM, S_POST_SLIM, S_WAIT_SLIM_AUDIO, S_GET_SLIM_STATUS, S_DONE
     };
     Stage st = S_DHCP;
 
@@ -330,7 +335,7 @@ int main(int argc, char **argv)
         http_cli.start_client(phy, cli_port++, 80, std::move(p));
     };
 
-    for (uint64_t cyc = 0; cyc < 34000000ULL && st != S_DONE; cyc++) {
+    for (uint64_t cyc = 0; cyc < 42000000ULL && st != S_DONE; cyc++) {
         if (cyc == 10) top->rst_n = 1;
         for (uint32_t p = 0; p < 8u; p++) {
             mclk_acc += mclk_inc;
@@ -640,6 +645,22 @@ int main(int argc, char **argv)
             if (r.find("\"valid\":true") == std::string::npos || r.find("00:1C:02:BE:EF:99") == std::string::npos) {
                 std::fprintf(stderr, "FAIL GET /api/config: %s\n", r.c_str()); delete top; return 1;
             }
+            st = S_CHECK_UNLOADED_HTTP;
+            std::string jb = "{\"url\":\"http://192.0.2.1:8000/radio.m3u\"}";
+            send_http_req("POST /api/stream/http HTTP/1.0\r\nContent-Length: " + std::to_string(jb.size()) + "\r\n\r\n" + jb);
+        } else if (st == S_CHECK_UNLOADED_HTTP && !http_cli.active) {
+            std::string r(http_cli.rx.begin(), http_cli.rx.end());
+            if (r.find("proto_not_loaded") == std::string::npos) {
+                std::fprintf(stderr, "FAIL unloaded /api/stream/http check: %s\n", r.c_str()); delete top; return 1;
+            }
+            st = S_UP_ICE;
+            send_http_req("POST /api/modules/upload?name=icecast.pmod HTTP/1.0\r\nContent-Length: " +
+                          std::to_string(ice_pmod.size()) + "\r\n\r\n", &ice_pmod);
+        } else if (st == S_UP_ICE && !http_cli.active) {
+            std::string r(http_cli.rx.begin(), http_cli.rx.end());
+            if (r.find("\"ok\":true") == std::string::npos) {
+                std::fprintf(stderr, "FAIL upload icecast.pmod: %s\n", r.c_str()); delete top; return 1;
+            }
             st = S_POST_ICECAST;
             std::string jb = "{\"url\":\"http://192.0.2.1:8000/radio.m3u\"}";
             send_http_req("POST /api/stream/http HTTP/1.0\r\nContent-Length: " + std::to_string(jb.size()) + "\r\n\r\n" + jb);
@@ -656,8 +677,16 @@ int main(int argc, char **argv)
             send_http_req("GET /api/status HTTP/1.0\r\n\r\n");
         } else if (st == S_GET_ICE_STATUS && !http_cli.active) {
             std::string r(http_cli.rx.begin(), http_cli.rx.end());
-            if (r.find("PanoTune Live") == std::string::npos || r.find("\"proto\":\"http\"") == std::string::npos) {
+            if (r.find("PanoTune Live") == std::string::npos || r.find("\"proto\":\"icecast\"") == std::string::npos) {
                 std::fprintf(stderr, "FAIL Icecast status: %s\n", r.c_str()); delete top; return 1;
+            }
+            st = S_UP_SLIM;
+            send_http_req("POST /api/modules/upload?name=slimproto.pmod HTTP/1.0\r\nContent-Length: " +
+                          std::to_string(slim_pmod.size()) + "\r\n\r\n", &slim_pmod);
+        } else if (st == S_UP_SLIM && !http_cli.active) {
+            std::string r(http_cli.rx.begin(), http_cli.rx.end());
+            if (r.find("\"ok\":true") == std::string::npos) {
+                std::fprintf(stderr, "FAIL upload slimproto.pmod: %s\n", r.c_str()); delete top; return 1;
             }
             st = S_POST_SLIM;
             std::string jb = "{\"host\":\"192.0.2.1\",\"port\":3483}";

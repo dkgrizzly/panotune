@@ -92,6 +92,9 @@ typedef struct {
     void     (*player_pause)(int pause);
     void     (*player_stop)(void);
     int      (*usb_list_dir)(const char *path, void (*cb)(const char *name, uint32_t size, int is_dir, void *user), void *user);
+    void     (*stream_set_eos)(void);
+    uint32_t (*stream_in_avail)(void);
+    uint32_t (*stream_get_bytes_in)(void);
 } pmod_kernel_api_t;
 
 typedef struct {

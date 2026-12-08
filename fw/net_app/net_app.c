@@ -17,8 +17,6 @@
 #include "net_stack.h"
 #include "http_server.h"
 #include "stream_engine.h"
-#include "proto_http_stream.h"
-#include "proto_slimproto.h"
 #include "webui_assets.h"
 
 void *memcpy(void *dst, const void *src, size_t n)
@@ -63,7 +61,7 @@ static int             g_usb_inited  = 0;
 static fat32_file_t    g_usb_file;
 static int             g_usb_playing = 0;
 static uint8_t         g_usb_chunk[4096];
-static uint8_t         g_pmod_buf[16384];
+static uint8_t         g_pmod_buf[32768];
 static uint32_t        g_reboot_at_ms = 0u;
 static uint32_t        g_hid_next_ms  = 0u;
 
@@ -374,8 +372,6 @@ static int get_status_json(char *out, uint32_t max_len, void *ctx)
 static void stop_active_streams(void)
 {
     g_usb_playing = 0;
-    proto_http_stop();
-    proto_slim_stop();
     pmod_proto_stop_all(&g_pmod);
     stream_stop();
 }
@@ -440,8 +436,10 @@ static int k_player_play_uri(const char *uri)
         return stream_play_clip("builtin");
     }
     if (str_starts(uri, "http://")) {
+        if (!pmod_has_proto(&g_pmod, "icecast"))
+            return -1;
         stop_active_streams();
-        return proto_http_start(uri);
+        return pmod_proto_start(&g_pmod, "icecast", uri);
     }
     if (!g_fs.mounted)
         return -1;
@@ -542,6 +540,9 @@ static void init_pmod_net_api(void)
     ext.player_pause            = k_player_pause;
     ext.player_stop             = k_player_stop;
     ext.usb_list_dir            = k_usb_list_dir;
+    ext.stream_set_eos          = stream_set_eos;
+    ext.stream_in_avail         = stream_in_avail;
+    ext.stream_get_bytes_in     = stream_get_bytes_in;
     pmod_mgr_set_net_api(&g_pmod, &ext);
 }
 
@@ -597,6 +598,42 @@ static int usb_json_list_cb(const fat32_dirent_t *ent, void *user)
         jc->first = 0;
     }
     return 0;
+}
+
+static int api_start_host_port_proto(const char *jb, const char *pname, int32_t def_port,
+                                     int *status_code_out, char *json_out, uint32_t max_json)
+{
+    char host[96] = "";
+    int32_t port = def_port;
+    if (http_json_get_str(jb, "host", host, sizeof(host)) < 1) {
+        *status_code_out = 400;
+        return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"bad_host\"}");
+    }
+    (void)http_json_get_int(jb, "port", &port);
+    if (port <= 0 || port > 65535) port = def_port;
+    if (!pmod_has_proto(&g_pmod, pname)) {
+        *status_code_out = 400;
+        return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"proto_not_loaded\"}");
+    }
+    char arg[112];
+    uint32_t ap = jstr(arg, 0u, sizeof(arg), host);
+    int has_colon = 0;
+    for (uint32_t i = 0u; host[i]; i++) {
+        if (host[i] == ':') { has_colon = 1; break; }
+    }
+    if (!has_colon) {
+        ap = jstr(arg, ap, sizeof(arg), ":");
+        (void)ji32(arg, ap, sizeof(arg), port);
+    }
+    stop_active_streams();
+    int rc = pmod_proto_start(&g_pmod, pname, arg);
+    if (rc != 0) {
+        *status_code_out = 400;
+        uint32_t p = jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"connect_failed\",\"rc\":");
+        p = ji32(json_out, p, max_json, rc);
+        return (int)jstr(json_out, p, max_json, "}");
+    }
+    return (int)jstr(json_out, 0u, max_json, "{\"ok\":true}");
 }
 
 static int handle_api(const char *method, const char *path, const char *query,
@@ -761,31 +798,25 @@ static int handle_api(const char *method, const char *path, const char *query,
         char url[160];
         if (http_json_get_str(jb, "url", url, sizeof(url)) < 8) {
             *status_code_out = 400;
-            return (int)jstr(json_out, 0u, max_json, "{\"error\":\"bad_url\"}");
+            return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"bad_url\"}");
+        }
+        if (!pmod_has_proto(&g_pmod, "icecast")) {
+            *status_code_out = 400;
+            return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"proto_not_loaded\"}");
         }
         stop_active_streams();
-        if (proto_http_start(url) != 0) {
+        int rc = pmod_proto_start(&g_pmod, "icecast", url);
+        if (rc != 0) {
             *status_code_out = 400;
-            return (int)jstr(json_out, 0u, max_json, "{\"error\":\"connect_failed\"}");
+            uint32_t p = jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"connect_failed\",\"rc\":");
+            p = ji32(json_out, p, max_json, rc);
+            return (int)jstr(json_out, p, max_json, "}");
         }
         return (int)jstr(json_out, 0u, max_json, "{\"ok\":true}");
     }
 
-    if (str_eq(method, "POST") && str_eq(path, "/api/stream/slim")) {
-        char host[96];
-        int32_t port = 3483;
-        if (http_json_get_str(jb, "host", host, sizeof(host)) < 1) {
-            *status_code_out = 400;
-            return (int)jstr(json_out, 0u, max_json, "{\"error\":\"bad_host\"}");
-        }
-        (void)http_json_get_int(jb, "port", &port);
-        stop_active_streams();
-        if (proto_slim_connect(host, (uint16_t)port) != 0) {
-            *status_code_out = 400;
-            return (int)jstr(json_out, 0u, max_json, "{\"error\":\"connect_failed\"}");
-        }
-        return (int)jstr(json_out, 0u, max_json, "{\"ok\":true}");
-    }
+    if (str_eq(method, "POST") && str_eq(path, "/api/stream/slim"))
+        return api_start_host_port_proto(jb, "slimproto", 3483, status_code_out, json_out, max_json);
 
     if (str_eq(method, "POST") && str_eq(path, "/api/stream/proto")) {
         char pname[24] = "";
@@ -810,39 +841,8 @@ static int handle_api(const char *method, const char *path, const char *query,
         return (int)jstr(json_out, 0u, max_json, "{\"ok\":true}");
     }
 
-    if (str_eq(method, "POST") && str_eq(path, "/api/stream/snapcast")) {
-        char host[96] = "";
-        int32_t port = 1704;
-        if (http_json_get_str(jb, "host", host, sizeof(host)) < 1) {
-            *status_code_out = 400;
-            return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"bad_host\"}");
-        }
-        (void)http_json_get_int(jb, "port", &port);
-        if (port <= 0 || port > 65535) port = 1704;
-        if (!pmod_has_proto(&g_pmod, "snapcast")) {
-            *status_code_out = 400;
-            return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"proto_not_loaded\"}");
-        }
-        char arg[112];
-        uint32_t ap = jstr(arg, 0u, sizeof(arg), host);
-        int has_colon = 0;
-        for (uint32_t i = 0u; host[i]; i++) {
-            if (host[i] == ':') { has_colon = 1; break; }
-        }
-        if (!has_colon) {
-            ap = jstr(arg, ap, sizeof(arg), ":");
-            (void)ji32(arg, ap, sizeof(arg), port);
-        }
-        stop_active_streams();
-        int rc = pmod_proto_start(&g_pmod, "snapcast", arg);
-        if (rc != 0) {
-            *status_code_out = 400;
-            uint32_t p = jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"connect_failed\",\"rc\":");
-            p = ji32(json_out, p, max_json, rc);
-            return (int)jstr(json_out, p, max_json, "}");
-        }
-        return (int)jstr(json_out, 0u, max_json, "{\"ok\":true}");
-    }
+    if (str_eq(method, "POST") && str_eq(path, "/api/stream/snapcast"))
+        return api_start_host_port_proto(jb, "snapcast", 1704, status_code_out, json_out, max_json);
 
     if (str_eq(method, "POST") && str_eq(path, "/api/stream/rtp")) {
         int32_t port = 5004, rate = 48000, bits = 16, raw = 0;
@@ -1426,23 +1426,24 @@ void app_main(void)
     net_init(mac, ip, mask, gw, gw);
     (void)net_udp_bind(5054u, on_udp_ctrl, 0);
 
-    http_app_ops_t hops = {
+    static http_app_ops_t hops = {
         .get_status_json = get_status_json,
         .handle_api      = handle_api,
         .ws_on_open      = ws_on_open,
         .ws_on_frame     = ws_on_frame,
         .ws_on_close     = ws_on_close,
         .index_gz        = g_webui_index_gz,
-        .index_gz_len    = g_webui_index_gz_len,
+        .index_gz_len    = 0u,
         .ctx             = 0
     };
+    hops.index_gz_len = g_webui_index_gz_len;
     http_server_init(&hops);
 
     int announced_ip = 0;
     for (;;) {
         net_poll();
         if (!announced_ip && net_is_ready()) {
-            char line[48];
+            static char line[48];
             uint32_t p = jstr(line, 0u, sizeof(line), "NET READY ");
             p = jip(line, p, sizeof(line), net_get_ip());
             (void)jstr(line, p, sizeof(line), "\n");
@@ -1453,8 +1454,6 @@ void app_main(void)
         if (g_reboot_at_ms != 0u && (int32_t)(net_now_ms() - g_reboot_at_ms) >= 0) {
             REG_SOFT_RESET = 0x52535401u;
         }
-        proto_http_poll();
-        proto_slim_poll();
         pmod_proto_poll_all(&g_pmod);
         usb_stream_pump();
         usb_hid_service();

@@ -1,12 +1,54 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// PanoTune HTTP / Icecast / Shoutcast / M3U / PLS Streaming Client
+// PanoTune Loadable HTTP / Icecast / Shoutcast / M3U / PLS Streaming Module (icecast.pmod)
 
-#include "proto_http_stream.h"
+#include "pmod_loader.h"
+#include "http_chunk.h"
 
-#ifndef NET_HOST_TEST
-#include "net_stack.h"
-#include "stream_engine.h"
+#ifdef PMOD_HOST_TEST
+#define PMOD_INIT_FN icecast_pmod_init
+#define PMOD_EXIT_FN icecast_pmod_exit
+#else
+#define PMOD_INIT_FN pmod_init
+#define PMOD_EXIT_FN pmod_exit
 #endif
+
+#define ICE_TCP_CLOSED      0
+#define ICE_TCP_ESTABLISHED 5
+#define ICE_TCP_CLOSE_WAIT  8
+
+typedef struct {
+    char     host[96];
+    uint16_t port;
+    char     path[160];
+} ice_url_t;
+
+typedef enum {
+    HSTR_IDLE = 0,
+    HSTR_CONNECTING,
+    HSTR_RECV_HDR,
+    HSTR_PLAYLIST,
+    HSTR_STREAMING
+} hstr_state_t;
+
+static const pmod_kernel_api_t *g_api = 0;
+
+static hstr_state_t     g_hs       = HSTR_IDLE;
+static int              g_sock     = -1;
+static ice_url_t        g_url_cur;
+static uint8_t          g_hops     = 0u;
+static char             g_hdr[2048];
+static uint32_t         g_hdr_len  = 0u;
+static uint32_t         g_metaint  = 0u;
+static uint32_t         g_icy_cnt  = 0u;
+static int              g_in_meta  = 0;
+static uint16_t         g_meta_rem = 0u;
+static char             g_meta_buf[4096];
+static uint32_t         g_meta_pos = 0u;
+static int              g_is_plist = 0;
+static char             g_pl_buf[2048];
+static uint32_t         g_pl_len   = 0u;
+static uint8_t          g_hchunk[2048];
+static http_chunk_dec_t g_hchk;
 
 static char lowc(char c)
 {
@@ -35,14 +77,15 @@ static int ci_contains(const char *hay, const char *ndl)
 static void scopy(char *dst, uint32_t max_len, const char *src)
 {
     uint32_t i = 0u;
-    while (src[i] && i + 1u < max_len) {
+    if (!max_len) return;
+    while (src && src[i] && i + 1u < max_len) {
         dst[i] = src[i];
         i++;
     }
     dst[i] = 0;
 }
 
-int proto_http_parse_url(const char *url, http_url_t *out)
+int icecast_parse_url(const char *url, ice_url_t *out)
 {
     if (!url || !out || !ci_starts(url, "http://"))
         return -1;
@@ -76,13 +119,12 @@ int proto_http_parse_url(const char *url, http_url_t *out)
     return 0;
 }
 
-int proto_http_extract_playlist_url(const char *text, uint32_t len, char *url_out, uint32_t max_out)
+int icecast_extract_playlist_url(const char *text, uint32_t len, char *url_out, uint32_t max_out)
 {
     if (!text || !url_out || max_out == 0u)
         return -1;
     uint32_t i = 0u;
     while (i < len) {
-        // Read one line
         uint32_t start = i;
         while (i < len && text[i] != '\n' && text[i] != '\r') i++;
         uint32_t end = i;
@@ -95,7 +137,6 @@ int proto_http_extract_playlist_url(const char *text, uint32_t len, char *url_ou
         const char *line = text + start;
         uint32_t llen    = end - start;
         if (llen > 7u && ci_starts(line, "File") && ci_contains(line, "http://")) {
-            // PLS File1=http://...
             uint32_t eq = 0u;
             while (eq < llen && line[eq] != '=') eq++;
             if (eq + 8u < llen && ci_starts(line + eq + 1u, "http://")) {
@@ -115,36 +156,10 @@ int proto_http_extract_playlist_url(const char *text, uint32_t len, char *url_ou
     return -1;
 }
 
-#ifndef NET_HOST_TEST
-
-typedef enum {
-    HSTR_IDLE = 0,
-    HSTR_CONNECTING,
-    HSTR_RECV_HDR,
-    HSTR_PLAYLIST,
-    HSTR_STREAMING
-} hstr_state_t;
-
-static hstr_state_t g_hs      = HSTR_IDLE;
-static int          g_sock    = -1;
-static http_url_t   g_url_cur;
-static char         g_url_str[192];
-static uint8_t      g_hops    = 0u;
-static char         g_hdr[2048];
-static uint32_t     g_hdr_len = 0u;
-static uint32_t     g_metaint = 0u;
-static uint32_t     g_icy_cnt = 0u;
-static int          g_in_meta = 0;
-static uint16_t     g_meta_rem = 0u;
-static char         g_meta_buf[4096];
-static uint32_t     g_meta_pos = 0u;
-static int          g_is_plist = 0;
-static char         g_pl_buf[2048];
-static uint32_t     g_pl_len   = 0u;
-static uint32_t     g_start_ms = 0u;
-
 static void parse_icy_metadata(const char *meta, uint32_t len)
 {
+    if (!g_api || !g_api->stream_set_title)
+        return;
     for (uint32_t i = 0u; i + 13u <= len; i++) {
         if (ci_starts(meta + i, "StreamTitle='")) {
             uint32_t s = i + 13u;
@@ -157,7 +172,7 @@ static void parse_icy_metadata(const char *meta, uint32_t len)
             }
             title[o] = 0;
             if (o > 0u)
-                stream_set_title(title);
+                g_api->stream_set_title(title);
             return;
         }
     }
@@ -165,8 +180,10 @@ static void parse_icy_metadata(const char *meta, uint32_t len)
 
 static void feed_audio_with_icy(const uint8_t *buf, uint32_t len)
 {
+    if (!g_api || !g_api->stream_push_bytes)
+        return;
     if (g_metaint == 0u) {
-        (void)stream_push_bytes(buf, len);
+        (void)g_api->stream_push_bytes(buf, len);
         return;
     }
     uint32_t i = 0u;
@@ -175,13 +192,13 @@ static void feed_audio_with_icy(const uint8_t *buf, uint32_t len)
             uint32_t until_meta = g_metaint - g_icy_cnt;
             uint32_t take = (len - i < until_meta) ? (len - i) : until_meta;
             if (take > 0u) {
-                (void)stream_push_bytes(buf + i, take);
+                (void)g_api->stream_push_bytes(buf + i, take);
                 g_icy_cnt += take;
                 i += take;
             }
             if (g_icy_cnt >= g_metaint && i < len) {
                 g_in_meta  = 1;
-                g_meta_rem = (uint8_t)(buf[i++] * 16u);
+                g_meta_rem = (uint16_t)((uint16_t)buf[i++] * 16u);
                 g_meta_pos = 0u;
                 g_icy_cnt  = 0u;
                 if (g_meta_rem == 0u)
@@ -203,20 +220,27 @@ static void feed_audio_with_icy(const uint8_t *buf, uint32_t len)
     }
 }
 
+static void http_chunk_sink(const uint8_t *data, uint32_t len, void *ctx)
+{
+    (void)ctx;
+    feed_audio_with_icy(data, len);
+}
+
 static int start_url_internal(const char *url, uint8_t hops)
 {
-    if (g_sock >= 0) {
-        net_tcp_close(g_sock);
+    if (!g_api || !g_api->net_dns_resolve || !g_api->net_tcp_connect)
+        return -1;
+    if (g_sock >= 0 && g_api->net_tcp_close) {
+        g_api->net_tcp_close(g_sock);
         g_sock = -1;
     }
-    if (hops > 3u || proto_http_parse_url(url, &g_url_cur) != 0)
+    if (hops > 3u || icecast_parse_url(url, &g_url_cur) != 0)
         return -1;
 
     uint32_t ip = 0u;
-    if (net_dns_resolve(g_url_cur.host, &ip, 2500u) != 0)
+    if (g_api->net_dns_resolve(g_url_cur.host, &ip, 2500u) != 0)
         return -1;
 
-    scopy(g_url_str, sizeof(g_url_str), url);
     g_hops     = hops;
     g_hdr_len  = 0u;
     g_metaint  = 0u;
@@ -225,35 +249,30 @@ static int start_url_internal(const char *url, uint8_t hops)
     g_meta_rem = 0u;
     g_is_plist = ci_contains(g_url_cur.path, ".m3u") || ci_contains(g_url_cur.path, ".pls");
     g_pl_len   = 0u;
-    g_start_ms = net_now_ms();
+    http_chunk_reset(&g_hchk, 0);
 
-    if (hops == 0u)
-        stream_reset("http", url);
+    if (hops == 0u && g_api->stream_reset)
+        g_api->stream_reset("icecast", url);
 
-    g_sock = net_tcp_connect(ip, g_url_cur.port);
+    g_sock = g_api->net_tcp_connect(ip, g_url_cur.port);
     if (g_sock < 0)
         return -1;
     g_hs = HSTR_CONNECTING;
     return 0;
 }
 
-int proto_http_start(const char *url)
+static int ice_start(const char *url)
 {
     return start_url_internal(url, 0u);
 }
 
-void proto_http_stop(void)
+static void ice_stop(void)
 {
-    if (g_sock >= 0) {
-        net_tcp_close(g_sock);
+    if (g_sock >= 0 && g_api && g_api->net_tcp_close) {
+        g_api->net_tcp_close(g_sock);
         g_sock = -1;
     }
     g_hs = HSTR_IDLE;
-}
-
-int proto_http_is_active(void)
-{
-    return g_hs != HSTR_IDLE;
 }
 
 static void send_http_get(void)
@@ -281,7 +300,7 @@ static void send_http_get(void)
     }
     a = "\r\nUser-Agent: PanoTune/1.0\r\nIcy-MetaData: 1\r\nConnection: close\r\n\r\n";
     while (*a && p < sizeof(req)) req[p++] = *a++;
-    (void)net_tcp_send(g_sock, req, p);
+    (void)g_api->net_tcp_send(g_sock, req, p);
 }
 
 static uint32_t parse_dec_u32(const char *s)
@@ -295,27 +314,28 @@ static uint32_t parse_dec_u32(const char *s)
     return v;
 }
 
-void proto_http_poll(void)
+static void ice_poll(void)
 {
-    if (g_hs == HSTR_IDLE || g_sock < 0)
+    if (!g_api || g_hs == HSTR_IDLE || g_sock < 0)
         return;
-    tcp_state_t ts = net_tcp_state(g_sock);
-    if (ts == TCP_CLOSED) {
+    int ts = g_api->net_tcp_state(g_sock);
+    if (ts == ICE_TCP_CLOSED) {
         if (g_hs == HSTR_PLAYLIST && g_pl_len > 0u) {
             char next_u[192];
-            if (proto_http_extract_playlist_url(g_pl_buf, g_pl_len, next_u, sizeof(next_u)) == 0) {
+            if (icecast_extract_playlist_url(g_pl_buf, g_pl_len, next_u, sizeof(next_u)) == 0) {
                 if (start_url_internal(next_u, (uint8_t)(g_hops + 1u)) == 0)
                     return;
             }
         }
-        stream_set_eos();
+        if (g_api->stream_set_eos)
+            g_api->stream_set_eos();
         g_hs   = HSTR_IDLE;
         g_sock = -1;
         return;
     }
 
     if (g_hs == HSTR_CONNECTING) {
-        if (ts == TCP_ESTABLISHED || ts == TCP_CLOSE_WAIT) {
+        if (ts == ICE_TCP_ESTABLISHED || ts == ICE_TCP_CLOSE_WAIT) {
             send_http_get();
             g_hs = HSTR_RECV_HDR;
         }
@@ -323,8 +343,8 @@ void proto_http_poll(void)
     }
 
     if (g_hs == HSTR_RECV_HDR) {
-        while (g_hdr_len + 1u < sizeof(g_hdr) && net_tcp_avail(g_sock) > 0u) {
-            int n = net_tcp_recv(g_sock, g_hdr + g_hdr_len, sizeof(g_hdr) - 1u - g_hdr_len);
+        while (g_hdr_len + 1u < sizeof(g_hdr) && g_api->net_tcp_avail(g_sock) > 0u) {
+            int n = g_api->net_tcp_recv(g_sock, g_hdr + g_hdr_len, sizeof(g_hdr) - 1u - g_hdr_len);
             if (n <= 0) break;
             g_hdr_len += (uint32_t)n;
             g_hdr[g_hdr_len] = 0;
@@ -338,12 +358,11 @@ void proto_http_poll(void)
             }
         }
         if (end == 0u) {
-            if (ts == TCP_CLOSE_WAIT)
-                proto_http_stop();
+            if (ts == ICE_TCP_CLOSE_WAIT)
+                ice_stop();
             return;
         }
 
-        // Parse status code & Icecast / Location / Content-Type headers
         int is_redir = 0;
         char loc[192];
         loc[0] = 0;
@@ -368,7 +387,8 @@ void proto_http_poll(void)
                         k++;
                     }
                     name[k] = 0;
-                    if (k > 0u) stream_set_title(name);
+                    if (k > 0u && g_api->stream_set_title)
+                        g_api->stream_set_title(name);
                 } else if (ci_starts(ln, "content-type:")) {
                     if (ci_contains(ln, "mpegurl") || ci_contains(ln, "scpls"))
                         g_is_plist = 1;
@@ -401,44 +421,80 @@ void proto_http_poll(void)
             }
         } else {
             g_hs = HSTR_STREAMING;
+            http_chunk_reset(&g_hchk, http_hdr_has_chunked(g_hdr, end));
             if (rem > 0u)
-                feed_audio_with_icy((const uint8_t *)(g_hdr + end), rem);
+                http_chunk_feed(&g_hchk, (const uint8_t *)(g_hdr + end), rem, http_chunk_sink, 0);
+            if (g_hchk.done) {
+                if (g_api->stream_set_eos)
+                    g_api->stream_set_eos();
+                g_api->net_tcp_close(g_sock);
+                g_sock = -1;
+                g_hs   = HSTR_IDLE;
+            }
         }
         return;
     }
 
     if (g_hs == HSTR_PLAYLIST) {
-        while (g_pl_len + 1u < sizeof(g_pl_buf) && net_tcp_avail(g_sock) > 0u) {
-            int n = net_tcp_recv(g_sock, g_pl_buf + g_pl_len, sizeof(g_pl_buf) - 1u - g_pl_len);
+        while (g_pl_len + 1u < sizeof(g_pl_buf) && g_api->net_tcp_avail(g_sock) > 0u) {
+            int n = g_api->net_tcp_recv(g_sock, g_pl_buf + g_pl_len, sizeof(g_pl_buf) - 1u - g_pl_len);
             if (n <= 0) break;
             g_pl_len += (uint32_t)n;
             g_pl_buf[g_pl_len] = 0;
         }
         char next_u[192];
-        if (proto_http_extract_playlist_url(g_pl_buf, g_pl_len, next_u, sizeof(next_u)) == 0) {
+        if (icecast_extract_playlist_url(g_pl_buf, g_pl_len, next_u, sizeof(next_u)) == 0) {
             (void)start_url_internal(next_u, (uint8_t)(g_hops + 1u));
             return;
         }
-        if (ts == TCP_CLOSE_WAIT)
-            proto_http_stop();
+        if (ts == ICE_TCP_CLOSE_WAIT)
+            ice_stop();
         return;
     }
 
     if (g_hs == HSTR_STREAMING) {
-        uint8_t chunk[2048];
-        while (stream_in_free() > 4096u && net_tcp_avail(g_sock) > 0u) {
-            uint32_t sp   = stream_in_free();
-            uint32_t want = (sp < sizeof(chunk)) ? sp : sizeof(chunk);
-            int n = net_tcp_recv(g_sock, chunk, want);
+        uint32_t sfree = g_api->stream_in_free ? g_api->stream_in_free() : 0u;
+        while (sfree > 4096u && g_api->net_tcp_avail(g_sock) > 0u && !g_hchk.done) {
+            uint32_t want = (sfree < sizeof(g_hchunk)) ? sfree : (uint32_t)sizeof(g_hchunk);
+            int n = g_api->net_tcp_recv(g_sock, g_hchunk, want);
             if (n <= 0) break;
-            feed_audio_with_icy(chunk, (uint32_t)n);
+            http_chunk_feed(&g_hchk, g_hchunk, (uint32_t)n, http_chunk_sink, 0);
+            sfree = g_api->stream_in_free ? g_api->stream_in_free() : 0u;
         }
-        if (ts == TCP_CLOSE_WAIT && net_tcp_avail(g_sock) == 0u) {
-            stream_set_eos();
-            net_tcp_close(g_sock);
+        if ((ts == ICE_TCP_CLOSE_WAIT && g_api->net_tcp_avail(g_sock) == 0u) || g_hchk.done) {
+            if (g_api->stream_set_eos)
+                g_api->stream_set_eos();
+            g_api->net_tcp_close(g_sock);
             g_sock = -1;
             g_hs   = HSTR_IDLE;
         }
     }
 }
-#endif
+
+static const pmod_proto_ops_t g_ice_proto = {
+    .name  = "icecast",
+    .start = ice_start,
+    .stop  = ice_stop,
+    .poll  = ice_poll
+};
+
+int PMOD_INIT_FN(const pmod_kernel_api_t *api)
+{
+    if (!api || api->abi_ver != PMOD_ABI_VER)
+        return -1;
+    if (api->api_size < sizeof(pmod_kernel_api_t) || !api->net_tcp_connect || !api->stream_push_bytes)
+        return -2;
+    g_api = api;
+    if (api->log_puts)
+        api->log_puts("ICECAST_PMOD INIT OK\n");
+    return api->register_proto(&g_ice_proto);
+}
+
+void PMOD_EXIT_FN(void)
+{
+    int was_active = (g_hs != HSTR_IDLE);
+    ice_stop();
+    if (was_active && g_api && g_api->stream_stop)
+        g_api->stream_stop();
+    g_api = 0;
+}

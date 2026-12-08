@@ -1432,12 +1432,19 @@ int net_tcp_recv(int sock_id, void *out, uint32_t max_len)
     tcp_sock_t *s = get_sock(sock_id);
     if (!s || s->rx_len == 0u)
         return 0;
+    uint32_t old_free = NET_TCP_RX_SIZE - s->rx_len;
     uint32_t take = (s->rx_len < max_len) ? s->rx_len : max_len;
     uint8_t *dst  = (uint8_t *)out;
     for (uint32_t i = 0u; i < take; i++)
         dst[i] = s->rx_buf[(s->rx_head + i) % NET_TCP_RX_SIZE];
     s->rx_head = (s->rx_head + take) % NET_TCP_RX_SIZE;
     s->rx_len -= take;
+    uint32_t new_free = NET_TCP_RX_SIZE - s->rx_len;
+    if (s->state == TCP_ESTABLISHED &&
+        ((old_free < TCP_MSS && new_free >= TCP_MSS) ||
+         (old_free < (NET_TCP_RX_SIZE / 2u) && new_free >= (NET_TCP_RX_SIZE / 2u)))) {
+        tcp_send_seg(s, TCP_ACK, s->snd_nxt, 0, 0u);
+    }
     return (int)take;
 }
 

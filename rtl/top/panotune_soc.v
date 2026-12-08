@@ -389,7 +389,8 @@ module panotune_soc #(
     );
 
     boot_sram #(
-        .INIT_HEX (BOOT_INIT_HEX)
+        .INIT_HEX        (BOOT_INIT_HEX),
+        .PORTB_SHARED_RW (1)
     ) u_boot_sram (
         .clk          (clk),
         .rst_n        (rst_n),
@@ -414,8 +415,9 @@ module panotune_soc #(
     );
 
     boot_sram #(
-        .INIT_HEX  (""),
-        .ADDR_BITS (12)
+        .INIT_HEX        (""),
+        .ADDR_BITS       (12),
+        .PORTB_SHARED_RW (0)
     ) u_scratch_sram (
         .clk          (clk),
         .rst_n        (rst_n),

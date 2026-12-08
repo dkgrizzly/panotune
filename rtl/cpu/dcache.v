@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// PanoTune 4 KB Direct-Mapped Write-Through Data Cache (256 lines x 16 B, 3x RAMB16)
+// PanoTune 8 KB Direct-Mapped Write-Through Data Cache (512 lines x 16 B, 5x RAMB16)
 // Supports cached region (0x4000_0000, addr[29]==0) and uncached alias (0x6000_0000, addr[29]==1)
 // with write-invalidate/update coherency.
 
@@ -44,9 +44,9 @@ module dcache (
         ST_UNC_WAIT  = 3'd4,
         ST_DONE      = 3'd5;
 
-    (* ram_style = "block" *) reg [31:0] data_mem [0:1023];
-    (* ram_style = "block" *) reg [12:0] tag_mem  [0:255];
-    reg [255:0] valid_vec = 256'd0;
+    (* ram_style = "block" *) reg [31:0] data_mem [0:2047];
+    (* ram_style = "block" *) reg [11:0] tag_mem  [0:511];
+    reg [511:0] valid_vec = 512'd0;
 
     reg [2:0]  state = ST_IDLE;
     reg        wb_active    = 1'b0;
@@ -71,14 +71,14 @@ module dcache (
         end
     endfunction
 
-    wire [7:0]  ahb_idx  = haddr[11:4];
-    wire [9:0]  ahb_didx = haddr[11:2];
-    wire [7:0]  req_idx  = req_addr[11:4];
-    wire [12:0] req_tag  = req_addr[24:12];
+    wire [8:0]  ahb_idx  = haddr[12:4];
+    wire [10:0] ahb_didx = haddr[12:2];
+    wire [8:0]  req_idx  = req_addr[12:4];
+    wire [11:0] req_tag  = req_addr[24:13];
     wire [1:0]  req_off  = req_addr[3:2];
 
     reg [31:0] data_ram_q = 32'd0;
-    reg [12:0] tag_ram_q  = 13'd0;
+    reg [11:0] tag_ram_q  = 12'd0;
 
     wire tag_match = valid_vec[req_idx] && (tag_ram_q == req_tag);
     wire rd_hit_now = (state == ST_IDLE) && dph_active && !dph_write && !dph_uncached
@@ -131,7 +131,7 @@ module dcache (
             req_wstrb    <= 4'b0000;
             beat_cnt     <= 2'd0;
             resp_word    <= 32'd0;
-            valid_vec    <= 256'd0;
+            valid_vec    <= 512'd0;
             mem_req      <= 1'b0;
             mem_we       <= 1'b0;
             mem_burst    <= 1'b0;
@@ -146,7 +146,7 @@ module dcache (
                 mem_we    <= 1'b0;
             end
             if (flush) begin
-                valid_vec <= 256'd0;
+                valid_vec <= 512'd0;
                 if (state != ST_IDLE)
                     flush_pend <= 1'b1;
             end

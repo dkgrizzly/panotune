@@ -9,9 +9,30 @@
 
 #include "net_stack.h"
 #include "http_server.h"
-#include "proto_http_stream.h"
-#include "proto_slimproto.h"
+#include "http_chunk.h"
+#include "pmod_loader.h"
 #include "fat32.h"
+
+typedef struct {
+    char     host[96];
+    uint16_t port;
+    char     path[160];
+} ice_url_t;
+
+int icecast_parse_url(const char *url, ice_url_t *out);
+int icecast_extract_playlist_url(const char *text, uint32_t len, char *url_out, uint32_t max_out);
+int icecast_pmod_init(const pmod_kernel_api_t *api);
+void icecast_pmod_exit(void);
+
+void slimproto_build_helo(const uint8_t mac[6], uint8_t *out_pkt, uint32_t *out_len);
+void slimproto_build_stat(const char ev[4], uint32_t buf_sz, uint32_t buf_full,
+                          uint64_t bytes_rx, uint32_t now_ms,
+                          uint32_t out_sz, uint32_t out_full,
+                          uint32_t elapsed_ms, uint32_t srv_ts,
+                          uint8_t *out_pkt, uint32_t *out_len);
+uint8_t slimproto_audg_to_vol(uint32_t gain_q16_l, uint32_t gain_q16_r);
+int slimproto_pmod_init(const pmod_kernel_api_t *api);
+void slimproto_pmod_exit(void);
 
 static uint8_t  g_cap[32][1600];
 static uint32_t g_cap_len[32];
@@ -436,38 +457,89 @@ static void test_http_tcp_and_sse(void)
     assert(g_ws_closed == 1);
 }
 
+static char g_mock_proto_names[4][24];
+static int  g_mock_proto_cnt = 0;
+
+static int mock_reg_proto(const pmod_proto_ops_t *ops)
+{
+    if (!ops || !ops->name || g_mock_proto_cnt >= 4)
+        return -1;
+    snprintf(g_mock_proto_names[g_mock_proto_cnt++], 24, "%s", ops->name);
+    return 0;
+}
+
+static void mock_log_puts(const char *s) { (void)s; }
+static uint32_t mock_push_noop(const uint8_t *d, uint32_t l) { (void)d; return l; }
+
+static uint8_t g_chk_out[64];
+static uint32_t g_chk_out_len = 0u;
+static void test_chk_sink(const uint8_t *data, uint32_t len, void *ctx)
+{
+    (void)ctx;
+    if (g_chk_out_len + len <= sizeof(g_chk_out)) {
+        memcpy(g_chk_out + g_chk_out_len, data, len);
+        g_chk_out_len += len;
+    }
+}
+
 static void test_parsers_and_slimproto(void)
 {
-    http_url_t u;
-    assert(proto_http_parse_url("http://stream.example.org:8000/live.mp3", &u) == 0);
+    ice_url_t u;
+    assert(icecast_parse_url("http://stream.example.org:8000/live.mp3", &u) == 0);
     assert(strcmp(u.host, "stream.example.org") == 0);
     assert(u.port == 8000u);
     assert(strcmp(u.path, "/live.mp3") == 0);
 
     char out[128];
     const char *m3u = "#EXTM3U\n#EXTINF:-1,Station\nhttp://192.0.2.1:8000/stream.mp3\n";
-    assert(proto_http_extract_playlist_url(m3u, (uint32_t)strlen(m3u), out, sizeof(out)) == 0);
+    assert(icecast_extract_playlist_url(m3u, (uint32_t)strlen(m3u), out, sizeof(out)) == 0);
     assert(strcmp(out, "http://192.0.2.1:8000/stream.mp3") == 0);
 
     const char *pls = "[playlist]\nNumberOfEntries=1\nFile1=http://192.0.2.1:8080/hi\n";
-    assert(proto_http_extract_playlist_url(pls, (uint32_t)strlen(pls), out, sizeof(out)) == 0);
+    assert(icecast_extract_playlist_url(pls, (uint32_t)strlen(pls), out, sizeof(out)) == 0);
     assert(strcmp(out, "http://192.0.2.1:8080/hi") == 0);
+
+    const char *hdr = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+    assert(http_hdr_has_chunked(hdr, (uint32_t)strlen(hdr)) == 1);
+    http_chunk_dec_t hc;
+    http_chunk_reset(&hc, 1);
+    g_chk_out_len = 0u;
+    const char *cdata = "5\r\nHELLO\r\n6\r\n_WORLD\r\n0\r\n\r\n";
+    http_chunk_feed(&hc, (const uint8_t *)cdata, (uint32_t)strlen(cdata), test_chk_sink, 0);
+    assert(hc.done == 1 && g_chk_out_len == 11u && memcmp(g_chk_out, "HELLO_WORLD", 11u) == 0);
 
     uint8_t helo[160];
     uint32_t hlen = 0;
-    proto_slim_build_helo(DUT_MAC, helo, &hlen);
+    slimproto_build_helo(DUT_MAC, helo, &hlen);
     assert(memcmp(helo, "HELO", 4) == 0 && hlen > 44u);
     assert(helo[8] == 12u && memcmp(helo + 10, DUT_MAC, 6) == 0);
     assert(strstr((const char *)(helo + 44), "Model=panotune") != 0);
 
     uint8_t stat[80];
     uint32_t slen = 0;
-    proto_slim_build_stat("STMt", 262144u, 4096u, 123456u, 5000u, 65536u, 16384u, 2500u, 99u, stat, &slen);
+    slimproto_build_stat("STMt", 262144u, 4096u, 123456u, 5000u, 65536u, 16384u, 2500u, 99u, stat, &slen);
     assert(memcmp(stat, "STAT", 4) == 0 && slen == 61u && memcmp(stat + 8, "STMt", 4) == 0);
 
-    assert(proto_slim_audg_to_vol(0u, 0u) == 0u);
-    assert(proto_slim_audg_to_vol(32768u, 0u) == 50u);
-    assert(proto_slim_audg_to_vol(65536u, 65536u) == 100u);
+    assert(slimproto_audg_to_vol(0u, 0u) == 0u);
+    assert(slimproto_audg_to_vol(32768u, 0u) == 50u);
+    assert(slimproto_audg_to_vol(65536u, 65536u) == 100u);
+
+    g_mock_proto_cnt = 0;
+    pmod_kernel_api_t kapi;
+    memset(&kapi, 0, sizeof(kapi));
+    kapi.abi_ver           = PMOD_ABI_VER;
+    kapi.api_size          = sizeof(kapi);
+    kapi.log_puts          = mock_log_puts;
+    kapi.register_proto    = mock_reg_proto;
+    kapi.net_tcp_connect   = net_tcp_connect;
+    kapi.stream_push_bytes = mock_push_noop;
+    assert(icecast_pmod_init(&kapi) == 0);
+    assert(slimproto_pmod_init(&kapi) == 0);
+    assert(g_mock_proto_cnt == 2);
+    assert(strcmp(g_mock_proto_names[0], "icecast") == 0);
+    assert(strcmp(g_mock_proto_names[1], "slimproto") == 0);
+    icecast_pmod_exit();
+    slimproto_pmod_exit();
 
     char qv[64];
     assert(http_query_get_param("foo=1&name=sample.pmod&dry_run=1", "name", qv, sizeof(qv)) > 0);
@@ -586,11 +658,54 @@ static void test_fat32_delete(void)
     free(disk.img);
 }
 
+static int g_zw_sock = -1;
+static void mock_zw_accept(int sock_id, void *ctx)
+{
+    (void)ctx;
+    g_zw_sock = sock_id;
+}
+
+static void test_tcp_window_update(void)
+{
+    uint32_t dip = net_ip4(192, 0, 2, 199);
+    uint32_t hip = net_ip4(192, 0, 2, 1);
+    net_init(DUT_MAC, dip, net_ip4(255, 255, 255, 0), hip, hip);
+    g_zw_sock = -1;
+    assert(net_tcp_listen(7777u, mock_zw_accept, 0) == 0);
+
+    g_cap_cnt = 0;
+    uint32_t hseq = 0x50000u;
+    send_host_tcp(hip, dip, 55000u, 7777u, hseq++, 0u, 0x02u, 0, 0u);
+    assert(g_cap_cnt == 1u);
+    uint32_t dseq = rd32be(g_cap[0] + 38);
+    send_host_tcp(hip, dip, 55000u, 7777u, hseq, dseq + 1u, 0x10u, 0, 0u);
+    assert(g_zw_sock >= 0);
+
+    uint8_t seg[1024];
+    memset(seg, 0xA5, sizeof(seg));
+    for (uint32_t sent = 0u; sent < NET_TCP_RX_SIZE; sent += sizeof(seg)) {
+        g_cap_cnt = 0;
+        send_host_tcp(hip, dip, 55000u, 7777u, hseq, dseq + 1u, 0x18u, seg, sizeof(seg));
+        hseq += sizeof(seg);
+        assert(g_cap_cnt == 1u);
+    }
+    assert(rd16be(g_cap[0] + 48) == 0u);
+
+    uint8_t drain[20000];
+    g_cap_cnt = 0;
+    int got = net_tcp_recv(g_zw_sock, drain, sizeof(drain));
+    assert(got == 20000);
+    assert(g_cap_cnt == 1u);
+    assert((g_cap[0][47] & 0x10u) != 0u);
+    assert(rd16be(g_cap[0] + 48) >= 16384u);
+}
+
 int main(void)
 {
     test_mdns_icmp_apipa();
     test_http_tcp_and_sse();
     test_parsers_and_slimproto();
+    test_tcp_window_update();
     test_fat32_delete();
     printf("PASS: test_m5b_unit verified APIPA, ARP, ICMP, mDNS panotune.local, TCP HTTP/WS, FAT32 R/W/Delete, M3U/PLS, and SlimProto.\n");
     return 0;

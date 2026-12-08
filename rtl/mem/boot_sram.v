@@ -7,7 +7,8 @@
 
 module boot_sram #(
     parameter INIT_HEX = "build/boot.hex",
-    parameter integer ADDR_BITS = 11
+    parameter integer ADDR_BITS = 11,
+    parameter integer PORTB_SHARED_RW = 0
 ) (
     input  wire        clk,
     input  wire        rst_n,
@@ -106,7 +107,7 @@ module boot_sram #(
                 db_dph_waddr <= db_haddr[ADDR_BITS+1:2];
                 db_dph_wstrb <= next_wstrb;
             end
-            if (db_req && !db_hwrite) begin
+            if (PORTB_SHARED_RW == 0 && db_req && !db_hwrite) begin
                 db_last_raddr <= raddr_next;
                 fwd_valid     <= do_write && (db_dph_waddr == raddr_next);
                 fwd_wstrb     <= db_dph_wstrb;
@@ -119,23 +120,59 @@ module boot_sram #(
 
     reg [31:0] db_rdata_raw = 32'd0;
 
-    always @(posedge clk) begin
-        if (do_write) begin
-            if (db_dph_wstrb[0]) mem[db_dph_waddr][7:0]   <= db_hwdata[7:0];
-            if (db_dph_wstrb[1]) mem[db_dph_waddr][15:8]  <= db_hwdata[15:8];
-            if (db_dph_wstrb[2]) mem[db_dph_waddr][23:16] <= db_hwdata[23:16];
-            if (db_dph_wstrb[3]) mem[db_dph_waddr][31:24] <= db_hwdata[31:24];
-        end
-        if (db_req && !db_hwrite) begin
-            db_rdata_raw <= mem[raddr_next];
-        end
-    end
+    generate
+        if (PORTB_SHARED_RW != 0) begin : gen_shared_portb
+            reg                 rd_pend      = 1'b0;
+            reg [ADDR_BITS-1:0] rd_pend_addr = {ADDR_BITS{1'b0}};
+            wire [ADDR_BITS-1:0] portb_addr = do_write ? db_dph_waddr
+                                                       : (rd_pend ? rd_pend_addr : raddr_next);
 
-    assign db_hrdata[7:0]   = (fwd_valid && fwd_wstrb[0]) ? fwd_wdata[7:0]   : db_rdata_raw[7:0];
-    assign db_hrdata[15:8]  = (fwd_valid && fwd_wstrb[1]) ? fwd_wdata[15:8]  : db_rdata_raw[15:8];
-    assign db_hrdata[23:16] = (fwd_valid && fwd_wstrb[2]) ? fwd_wdata[23:16] : db_rdata_raw[23:16];
-    assign db_hrdata[31:24] = (fwd_valid && fwd_wstrb[3]) ? fwd_wdata[31:24] : db_rdata_raw[31:24];
-    assign db_hreadyout     = 1'b1;
+            always @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    rd_pend      <= 1'b0;
+                    rd_pend_addr <= {ADDR_BITS{1'b0}};
+                end else if (rd_pend) begin
+                    rd_pend <= 1'b0;
+                end else if (do_write && db_req && !db_hwrite) begin
+                    rd_pend      <= 1'b1;
+                    rd_pend_addr <= raddr_next;
+                end
+            end
+
+            always @(posedge clk) begin
+                if (do_write) begin
+                    if (db_dph_wstrb[0]) mem[portb_addr][7:0]   <= db_hwdata[7:0];
+                    if (db_dph_wstrb[1]) mem[portb_addr][15:8]  <= db_hwdata[15:8];
+                    if (db_dph_wstrb[2]) mem[portb_addr][23:16] <= db_hwdata[23:16];
+                    if (db_dph_wstrb[3]) mem[portb_addr][31:24] <= db_hwdata[31:24];
+                end else if (rd_pend || (db_req && !db_hwrite)) begin
+                    db_rdata_raw <= mem[portb_addr];
+                end
+            end
+
+            assign db_hrdata    = db_rdata_raw;
+            assign db_hreadyout = !rd_pend;
+        end else begin : gen_split_portb
+            always @(posedge clk) begin
+                if (do_write) begin
+                    if (db_dph_wstrb[0]) mem[db_dph_waddr][7:0]   <= db_hwdata[7:0];
+                    if (db_dph_wstrb[1]) mem[db_dph_waddr][15:8]  <= db_hwdata[15:8];
+                    if (db_dph_wstrb[2]) mem[db_dph_waddr][23:16] <= db_hwdata[23:16];
+                    if (db_dph_wstrb[3]) mem[db_dph_waddr][31:24] <= db_hwdata[31:24];
+                end
+                if (db_req && !db_hwrite) begin
+                    db_rdata_raw <= mem[raddr_next];
+                end
+            end
+
+            assign db_hrdata[7:0]   = (fwd_valid && fwd_wstrb[0]) ? fwd_wdata[7:0]   : db_rdata_raw[7:0];
+            assign db_hrdata[15:8]  = (fwd_valid && fwd_wstrb[1]) ? fwd_wdata[15:8]  : db_rdata_raw[15:8];
+            assign db_hrdata[23:16] = (fwd_valid && fwd_wstrb[2]) ? fwd_wdata[23:16] : db_rdata_raw[23:16];
+            assign db_hrdata[31:24] = (fwd_valid && fwd_wstrb[3]) ? fwd_wdata[31:24] : db_rdata_raw[31:24];
+            assign db_hreadyout     = 1'b1;
+        end
+    endgenerate
+
     assign db_hresp         = 1'b0;
 
 endmodule

@@ -281,6 +281,9 @@ void pmod_mgr_set_net_api(pmod_mgr_t *mgr, const pmod_kernel_api_t *net_api)
     mgr->api.player_pause           = net_api->player_pause;
     mgr->api.player_stop            = net_api->player_stop;
     mgr->api.usb_list_dir           = net_api->usb_list_dir;
+    mgr->api.stream_set_eos         = net_api->stream_set_eos;
+    mgr->api.stream_in_avail        = net_api->stream_in_avail;
+    mgr->api.stream_get_bytes_in    = net_api->stream_get_bytes_in;
 }
 
 static void patch_u(uint8_t *loc, uint32_t hi20)

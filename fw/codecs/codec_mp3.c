@@ -29,6 +29,8 @@ static struct {
     int32_t wa1[9];             //   36 B: Q27 fused -win0 * inv_a (hi half)
     int32_t wb0[9];             //   36 B: Q27 fused win0 * inv_b (lo half)
     int32_t wb1[9];             //   36 B: Q27 fused win0 * inv_b (hi half)
+    int32_t xr[2][576];         // 4608 B: dequantized & IMDCT spectral samples
+    int16_t scratch_576[576];   // 1152 B: single-granule PCM / Huffman scratch
 } g_mp3_sram MP3_SCRATCH;
 
 static void zero_mem(void *dst, uint32_t n)
@@ -45,12 +47,12 @@ static inline int32_t mul_q30(int32_t a, int32_t b)
 
 static inline int32_t mul_q31_h(int32_t a, int32_t b_q31)
 {
-    return (int32_t)(((int64_t)a * (int64_t)b_q31) >> 32) << 1;
+    return (int32_t)((uint32_t)(((int64_t)a * (int64_t)b_q31) >> 32) << 1);
 }
 
 static inline int32_t mul_q27_h(int32_t a, int32_t b_q27)
 {
-    return (int32_t)(((int64_t)a * (int64_t)b_q27) >> 32) << 5;
+    return (int32_t)((uint32_t)(((int64_t)a * (int64_t)b_q27) >> 32) << 5);
 }
 
 static inline int16_t sat16(int32_t x)
@@ -283,6 +285,8 @@ typedef struct {
     uint8_t  count1table_select;
     uint8_t  scf[40];
 } gr_info_t;
+
+static gr_info_t g_mp3_gr[2][2];
 
 static void parse_side_info(const mp3_hdr_t *hdr, const uint8_t *side,
                             uint32_t *main_data_begin, uint8_t scfsi[2][4],
@@ -929,8 +933,8 @@ static void imdct36_subband(const int32_t *in, int k_lim, int32_t *raw36)
     const int32_t *ib = g_mp3_sram.inv_b;
     for (int i = 0; i < 9; i++) {
         // Q23 * Q27 >> 32 = Q18; << 7 = Q25
-        int32_t a = (int32_t)(((int64_t)(e[i] + o[i]) * (int64_t)ia[i]) >> 32) << 7;
-        int32_t b = (int32_t)(((int64_t)(e[i] - o[i]) * (int64_t)ib[i]) >> 32) << 7;
+        int32_t a = (int32_t)((uint32_t)(((int64_t)(e[i] + o[i]) * (int64_t)ia[i]) >> 32) << 7);
+        int32_t b = (int32_t)((uint32_t)(((int64_t)(e[i] - o[i]) * (int64_t)ib[i]) >> 32) << 7);
         raw36[i]      = a;
         raw36[17 - i] = -a;
         raw36[18 + i] = b;
@@ -949,8 +953,10 @@ static void imdct36_win0_subband(int32_t *xr_sb, int16_t *ov_sb, int odd_sb)
     for (int i = 0; i < 9; i++) {
         int32_t sum  = e[i] + o[i];
         int32_t diff = e[i] - o[i];
-        int32_t y0 = ((int32_t)(((int64_t)sum * (int64_t)wa0[i]) >> 32) << 7) + ((int32_t)ov_sb[i] << 12);
-        int32_t y1 = ((int32_t)(((int64_t)sum * (int64_t)wa1[i]) >> 32) << 7) + ((int32_t)ov_sb[17 - i] << 12);
+        int32_t y0 = (int32_t)((uint32_t)(((int64_t)sum * (int64_t)wa0[i]) >> 32) << 7)
+                   + (int32_t)((uint32_t)(int32_t)ov_sb[i] << 12);
+        int32_t y1 = (int32_t)((uint32_t)(((int64_t)sum * (int64_t)wa1[i]) >> 32) << 7)
+                   + (int32_t)((uint32_t)(int32_t)ov_sb[17 - i] << 12);
         if (odd_sb) {
             if (i & 1) y0 = -y0;
             else       y1 = -y1;
@@ -982,7 +988,7 @@ static __attribute__((noinline)) int imdct_hybrid(const gr_info_t *gi, int32_t x
                     xr[sb * 18 + i] = 0;
             } else {
                 for (int i = 0; i < 18; i++) {
-                    int32_t v = ((int32_t)overlap[sb][i] << 12);
+                    int32_t v = (int32_t)((uint32_t)(int32_t)overlap[sb][i] << 12);
                     overlap[sb][i] = 0;
                     if ((sb & 1) && (i & 1)) v = -v;
                     xr[sb * 18 + i] = v;
@@ -1008,7 +1014,7 @@ static __attribute__((noinline)) int imdct_hybrid(const gr_info_t *gi, int32_t x
                 }
             }
             for (int i = 0; i < 18; i++) {
-                int32_t v = raw[i] + ((int32_t)overlap[sb][i] << 12);
+                int32_t v = raw[i] + (int32_t)((uint32_t)(int32_t)overlap[sb][i] << 12);
                 overlap[sb][i] = sat16((raw[18 + i] + (1 << 11)) >> 12);
                 if ((sb & 1) && (i & 1)) v = -v;
                 xr[sb * 18 + i] = v;
@@ -1021,7 +1027,7 @@ static __attribute__((noinline)) int imdct_hybrid(const gr_info_t *gi, int32_t x
                 k_lim--;
             if (k_lim < 0) {
                 for (int i = 0; i < 18; i++) {
-                    int32_t v = ((int32_t)ov_sb[i] << 12);
+                    int32_t v = (int32_t)((uint32_t)(int32_t)ov_sb[i] << 12);
                     ov_sb[i] = 0;
                     if ((sb & 1) && (i & 1)) v = -v;
                     xr_sb[i] = v;
@@ -1032,7 +1038,7 @@ static __attribute__((noinline)) int imdct_hybrid(const gr_info_t *gi, int32_t x
                 imdct36_subband(xr_sb, k_lim, raw);
                 const int32_t *win = g_mp3_win_q31 + bt * 36;
                 for (int i = 0; i < 18; i++) {
-                    int32_t v = mul_q31_h(raw[i], win[i]) + ((int32_t)ov_sb[i] << 12);
+                    int32_t v = mul_q31_h(raw[i], win[i]) + (int32_t)((uint32_t)(int32_t)ov_sb[i] << 12);
                     ov_sb[i] = sat16((mul_q31_h(raw[18 + i], win[18 + i]) + (1 << 11)) >> 12);
                     if ((sb & 1) && (i & 1)) v = -v;
                     xr_sb[i] = v;
@@ -1290,7 +1296,7 @@ static void reserv_append(mp3_dec_t *d, const uint8_t *data, uint32_t len)
     d->reserv_wr = wr;
 }
 
-int mp3_decode_frame(mp3_dec_t *d, uint32_t *out_lr16)
+static __attribute__((noinline, used)) int mp3_decode_frame_inner(mp3_dec_t *d, uint32_t *out_lr16)
 {
     if (!d || !out_lr16 || !d->buf)
         return -1;
@@ -1319,8 +1325,7 @@ int mp3_decode_frame(mp3_dec_t *d, uint32_t *out_lr16)
 
     uint32_t main_data_begin = 0u;
     uint8_t scfsi[2][4] = {{0}};
-    gr_info_t gr[2][2];
-    parse_side_info(&hdr, frame + hdr.hdr_bytes, &main_data_begin, scfsi, gr);
+    parse_side_info(&hdr, frame + hdr.hdr_bytes, &main_data_begin, scfsi, g_mp3_gr);
 
     uint32_t payload_off = hdr.hdr_bytes + hdr.side_bytes;
     uint32_t payload_len = (hdr.frame_bytes > payload_off) ? (hdr.frame_bytes - payload_off) : 0u;
@@ -1354,27 +1359,27 @@ int mp3_decode_frame(mp3_dec_t *d, uint32_t *out_lr16)
     reserv_append(d, payload, payload_len);
 
     mp3_bs_t bs = { main_ptr, 0u, main_len * 8u };
-    int32_t xr[2][576];
+    int32_t (*xr)[576] = g_mp3_sram.xr;
     int rzero[2];
-    int16_t scratch_576[576];
+    int16_t *scratch_576 = g_mp3_sram.scratch_576;
 
     for (int g = 0; g < hdr.n_gr; g++) {
         for (int ch = 0; ch < hdr.channels; ch++) {
             uint32_t part2_3_start = bs.bit_pos;
-            uint32_t part2_3_end = part2_3_start + (uint32_t)gr[g][ch].part2_3_length;
+            uint32_t part2_3_end = part2_3_start + (uint32_t)g_mp3_gr[g][ch].part2_3_length;
             if (part2_3_end > bs.end_bit)
                 part2_3_end = bs.end_bit;
-            decode_scalefactors(&hdr, &bs, g, ch, scfsi, &gr[g][ch], &gr[0][ch]);
-            huffman_and_requant(&hdr, &bs, part2_3_end, &gr[g][ch], scratch_576, xr[ch], &rzero[ch]);
+            decode_scalefactors(&hdr, &bs, g, ch, scfsi, &g_mp3_gr[g][ch], &g_mp3_gr[0][ch]);
+            huffman_and_requant(&hdr, &bs, part2_3_end, &g_mp3_gr[g][ch], scratch_576, xr[ch], &rzero[ch]);
         }
 
         if (hdr.channels == 2)
-            apply_stereo(&hdr, &gr[g][0], &gr[g][1], xr, rzero);
+            apply_stereo(&hdr, &g_mp3_gr[g][0], &g_mp3_gr[g][1], xr, rzero);
 
         uint32_t *dst = out_lr16 + g * 576;
         for (int ch = 0; ch < hdr.channels; ch++) {
-            apply_antialias(&gr[g][ch], xr[ch], rzero[ch]);
-            int max_sb = imdct_hybrid(&gr[g][ch], xr[ch], g_mp3_sram.overlap[ch],
+            apply_antialias(&g_mp3_gr[g][ch], xr[ch], rzero[ch]);
+            int max_sb = imdct_hybrid(&g_mp3_gr[g][ch], xr[ch], g_mp3_sram.overlap[ch],
                                       &d->prev_active_sb[ch], rzero[ch]);
             if (hdr.channels == 1) {
                 mp3_synth_channel(g_mp3_sram.qx[0], &d->qmf_off[0], xr[0], max_sb, scratch_576, dst, 2);
@@ -1389,4 +1394,33 @@ int mp3_decode_frame(mp3_dec_t *d, uint32_t *out_lr16)
     d->pos += hdr.frame_bytes;
     return total_samples;
 }
+
+#ifdef __riscv
+/* Temporarily switch sp to the top of 0-wait .scratch BRAM (0x30004000),
+ * where >1.8 KB is free above __scratch_end (0x300038dc) and worst-case
+ * MP3 decode inner stack is ~736 B. Keeps main firmware stack in LPDDR
+ * (>650 KB) while avoiding write-through LPDDR stack stalls in MP3 hot loops. */
+__attribute__((naked)) int mp3_decode_frame(mp3_dec_t *d __attribute__((unused)),
+                                            uint32_t *out_lr16 __attribute__((unused)))
+{
+    __asm__ volatile (
+        "addi sp, sp, -16\n\t"
+        "sw   ra, 12(sp)\n\t"
+        "sw   s0, 8(sp)\n\t"
+        "mv   s0, sp\n\t"
+        "lui  sp, 0x30004\n\t"
+        "call mp3_decode_frame_inner\n\t"
+        "mv   sp, s0\n\t"
+        "lw   s0, 8(sp)\n\t"
+        "lw   ra, 12(sp)\n\t"
+        "addi sp, sp, 16\n\t"
+        "ret\n\t"
+    );
+}
+#else
+int mp3_decode_frame(mp3_dec_t *d, uint32_t *out_lr16)
+{
+    return mp3_decode_frame_inner(d, out_lr16);
+}
+#endif
 
