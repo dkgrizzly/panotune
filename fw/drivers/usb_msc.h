@@ -19,5 +19,6 @@ typedef struct {
 
 int usb_msc_init(usb_msc_t *msc, usb_device_t *dev);
 int usb_msc_read_sectors(usb_msc_t *msc, uint32_t lba, uint32_t count, void *buf);
+int usb_msc_write_sectors(usb_msc_t *msc, uint32_t lba, uint32_t count, const void *buf);
 
 #endif

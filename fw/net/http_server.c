@@ -8,7 +8,8 @@ typedef enum {
     HCONN_FREE = 0,
     HCONN_RECV_HDR,
     HCONN_RECV_BODY,
-    HCONN_SSE
+    HCONN_SSE,
+    HCONN_WS
 } hconn_state_t;
 
 typedef struct {
@@ -22,6 +23,7 @@ typedef struct {
     char          method[8];
     char          path[64];
     char          query[96];
+    char          ws_key[40];
     uint32_t      next_sse_ms;
     uint32_t      start_ms;
 } http_conn_t;
@@ -30,6 +32,11 @@ static http_app_ops_t g_ops;
 static http_conn_t    g_conns[HTTP_MAX_CONNS];
 static int            g_body_owner = -1;
 static uint8_t       *g_body_buf   = 0;
+static char           g_http_json[4096];
+static char           g_http_sse[1100];
+static uint8_t        g_ws_rx[4608];
+static uint32_t       g_ws_rx_len  = 0u;
+static int            g_ws_owner   = -1;
 
 #ifdef NET_HOST_TEST
 static uint8_t g_host_http_body[65536];
@@ -90,12 +97,144 @@ static uint32_t append_u32(char *dst, uint32_t pos, uint32_t max, uint32_t v)
 
 static void conn_close(int idx)
 {
+    int was_ws = (g_conns[idx].state == HCONN_WS);
     if (g_body_owner == idx)
         g_body_owner = -1;
+    if (g_ws_owner == idx) {
+        g_ws_owner  = -1;
+        g_ws_rx_len = 0u;
+    }
     if (g_conns[idx].sock >= 0)
         net_tcp_close(g_conns[idx].sock);
     g_conns[idx].state = HCONN_FREE;
     g_conns[idx].sock  = -1;
+    if (was_ws && g_ops.ws_on_close)
+        g_ops.ws_on_close(idx, g_ops.ctx);
+}
+
+static inline uint32_t rol32(uint32_t x, int n)
+{
+    return (x << n) | (x >> (32 - n));
+}
+
+static void sha1_calc(const uint8_t *msg, uint32_t len, uint8_t out[20])
+{
+    uint32_t h0 = 0x67452301u, h1 = 0xEFCDAB89u, h2 = 0x98BADCFEu, h3 = 0x10325476u, h4 = 0xC3D2E1F0u;
+    uint8_t blk[128];
+    for (uint32_t i = 0u; i < sizeof(blk); i++) blk[i] = 0u;
+    uint32_t rem = len;
+    if (rem > 119u) rem = 119u;
+    for (uint32_t i = 0u; i < rem; i++) blk[i] = msg[i];
+    blk[rem] = 0x80u;
+    uint32_t nblks = (rem + 9u <= 64u) ? 1u : 2u;
+    uint32_t bitlen_hi = 0u, bitlen_lo = len * 8u;
+    uint32_t lp = nblks * 64u - 8u;
+    blk[lp + 0u] = (uint8_t)(bitlen_hi >> 24); blk[lp + 1u] = (uint8_t)(bitlen_hi >> 16);
+    blk[lp + 2u] = (uint8_t)(bitlen_hi >> 8);  blk[lp + 3u] = (uint8_t)bitlen_hi;
+    blk[lp + 4u] = (uint8_t)(bitlen_lo >> 24); blk[lp + 5u] = (uint8_t)(bitlen_lo >> 16);
+    blk[lp + 6u] = (uint8_t)(bitlen_lo >> 8);  blk[lp + 7u] = (uint8_t)bitlen_lo;
+
+    for (uint32_t bi = 0u; bi < nblks; bi++) {
+        uint32_t w[80];
+        const uint8_t *bp = blk + bi * 64u;
+        for (int i = 0; i < 16; i++) {
+            w[i] = ((uint32_t)bp[i * 4] << 24) | ((uint32_t)bp[i * 4 + 1] << 16) |
+                   ((uint32_t)bp[i * 4 + 2] << 8) | bp[i * 4 + 3];
+        }
+        for (int i = 16; i < 80; i++)
+            w[i] = rol32(w[i - 3] ^ w[i - 8] ^ w[i - 14] ^ w[i - 16], 1);
+        uint32_t a = h0, b = h1, c = h2, d = h3, e = h4;
+        for (int i = 0; i < 80; i++) {
+            uint32_t f, k;
+            if (i < 20)      { f = (b & c) | ((~b) & d);           k = 0x5A827999u; }
+            else if (i < 40) { f = b ^ c ^ d;                      k = 0x6ED9EBA1u; }
+            else if (i < 60) { f = (b & c) | (b & d) | (c & d);    k = 0x8F1BBCDCu; }
+            else             { f = b ^ c ^ d;                      k = 0xCA62C1D6u; }
+            uint32_t t = rol32(a, 5) + f + e + k + w[i];
+            e = d; d = c; c = rol32(b, 30); b = a; a = t;
+        }
+        h0 += a; h1 += b; h2 += c; h3 += d; h4 += e;
+    }
+    uint32_t hs[5] = { h0, h1, h2, h3, h4 };
+    for (int i = 0; i < 5; i++) {
+        out[i * 4 + 0] = (uint8_t)(hs[i] >> 24); out[i * 4 + 1] = (uint8_t)(hs[i] >> 16);
+        out[i * 4 + 2] = (uint8_t)(hs[i] >> 8);  out[i * 4 + 3] = (uint8_t)hs[i];
+    }
+}
+
+void http_ws_compute_accept(const char *sec_key, char out[32])
+{
+    static const char guid[] = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
+    static const char b64[]  = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    uint8_t in[80];
+    uint32_t n = 0u;
+    if (sec_key) {
+        while (sec_key[n] && n < 40u) {
+            in[n] = (uint8_t)sec_key[n];
+            n++;
+        }
+    }
+    for (uint32_t i = 0u; guid[i] && n < sizeof(in); i++)
+        in[n++] = (uint8_t)guid[i];
+
+    uint8_t digest[20];
+    sha1_calc(in, n, digest);
+
+    uint32_t o = 0u;
+    for (uint32_t i = 0u; i < 20u; i += 3u) {
+        uint32_t v = ((uint32_t)digest[i] << 16) |
+                     ((i + 1u < 20u) ? ((uint32_t)digest[i + 1u] << 8) : 0u) |
+                     ((i + 2u < 20u) ? (uint32_t)digest[i + 2u] : 0u);
+        out[o++] = b64[(v >> 18) & 0x3Fu];
+        out[o++] = b64[(v >> 12) & 0x3Fu];
+        out[o++] = (i + 1u < 20u) ? b64[(v >> 6) & 0x3Fu] : '=';
+        out[o++] = (i + 2u < 20u) ? b64[v & 0x3Fu] : '=';
+    }
+    out[o] = 0;
+}
+
+static void send_ws_frame(int sock, uint8_t opcode, const void *data, uint32_t len)
+{
+    uint8_t hdr[4];
+    uint32_t hlen = 2u;
+    hdr[0] = (uint8_t)(0x80u | (opcode & 0x0Fu));
+    if (len < 126u) {
+        hdr[1] = (uint8_t)len;
+    } else {
+        hdr[1] = 126u;
+        hdr[2] = (uint8_t)(len >> 8);
+        hdr[3] = (uint8_t)len;
+        hlen   = 4u;
+    }
+    if (len <= 508u) {
+        uint8_t pkt[512];
+        for (uint32_t i = 0u; i < hlen; i++) pkt[i] = hdr[i];
+        const uint8_t *src = (const uint8_t *)data;
+        for (uint32_t i = 0u; i < len; i++) pkt[hlen + i] = src[i];
+        (void)net_tcp_send(sock, pkt, hlen + len);
+        return;
+    }
+    (void)net_tcp_send(sock, hdr, hlen);
+    if (len > 0u && data)
+        (void)net_tcp_send(sock, data, len);
+}
+
+int http_ws_send_text(int conn_id, const char *text, uint32_t len)
+{
+    if (conn_id < 0 || conn_id >= (int)HTTP_MAX_CONNS || g_conns[conn_id].state != HCONN_WS)
+        return -1;
+    if (len > 65535u)
+        return -1;
+    send_ws_frame(g_conns[conn_id].sock, 0x01u, text, len);
+    return 0;
+}
+
+void http_ws_close(int conn_id)
+{
+    if (conn_id < 0 || conn_id >= (int)HTTP_MAX_CONNS || g_conns[conn_id].state != HCONN_WS)
+        return;
+    send_ws_frame(g_conns[conn_id].sock, 0x08u, 0, 0u);
+    conn_close(conn_id);
 }
 
 static void send_http_reply(int sock, int code, const char *ctype,
@@ -140,6 +279,7 @@ static void on_http_accept(int sock_id, void *ctx)
             g_conns[i].method[0]   = 0;
             g_conns[i].path[0]     = 0;
             g_conns[i].query[0]    = 0;
+            g_conns[i].ws_key[0]   = 0;
             g_conns[i].start_ms    = net_now_ms();
             return;
         }
@@ -202,6 +342,13 @@ static int parse_headers(http_conn_t *c)
                     v++;
                 }
                 c->content_len = cl;
+            } else if (mem_ci_starts(line, "Sec-WebSocket-Key:")) {
+                const char *v = line + 18;
+                while (*v == ' ' || *v == '\t') v++;
+                uint32_t k = 0u;
+                while (*v && *v != '\r' && *v != '\n' && *v != ' ' && k + 1u < sizeof(c->ws_key))
+                    c->ws_key[k++] = *v++;
+                c->ws_key[k] = 0;
             }
         } else {
             i++;
@@ -213,7 +360,29 @@ static int parse_headers(http_conn_t *c)
 static void dispatch_request(int idx, const uint8_t *body, uint32_t body_len)
 {
     http_conn_t *c = &g_conns[idx];
-    if (s_eq(c->method, "GET") && (s_eq(c->path, "/") || s_eq(c->path, "/index.html"))) {
+    if (s_eq(c->method, "GET") && c->ws_key[0] != 0 && g_ops.ws_on_open) {
+        if (g_ws_owner < 0 && g_ops.ws_on_open(idx, c->path, c->query, g_ops.ctx) == 0) {
+            char acc[32], rsp[192];
+            http_ws_compute_accept(c->ws_key, acc);
+            uint32_t p = append_str(rsp, 0u, sizeof(rsp),
+                "HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\n"
+                "Connection: Upgrade\r\nSec-WebSocket-Accept: ");
+            p = append_str(rsp, p, sizeof(rsp), acc);
+            p = append_str(rsp, p, sizeof(rsp), "\r\n\r\n");
+            (void)net_tcp_send(c->sock, rsp, p);
+            c->state    = HCONN_WS;
+            g_ws_owner  = idx;
+            g_ws_rx_len = 0u;
+            return;
+        }
+        send_http_reply(c->sock, 503, "application/json", 0, "{\"error\":\"ws_busy\"}", 19u);
+        conn_close(idx);
+        return;
+    }
+
+    if (s_eq(c->method, "GET") &&
+        (s_eq(c->path, "/") || s_eq(c->path, "/index.html") ||
+         s_eq(c->path, "/files") || s_eq(c->path, "/factory"))) {
         if (g_ops.index_gz && g_ops.index_gz_len > 0u) {
             send_http_reply(c->sock, 200, "text/html; charset=utf-8", "gzip",
                             g_ops.index_gz, g_ops.index_gz_len);
@@ -230,13 +399,12 @@ static void dispatch_request(int idx, const uint8_t *body, uint32_t body_len)
             "Cache-Control: no-cache\r\nAccess-Control-Allow-Origin: *\r\n\r\n";
         (void)net_tcp_send(c->sock, sse_hdr, (uint32_t)(sizeof(sse_hdr) - 1u));
         if (g_ops.get_status_json) {
-            char msg[1100];
-            uint32_t p = append_str(msg, 0u, sizeof(msg), "data: ");
-            int jl = g_ops.get_status_json(msg + p, (uint32_t)(sizeof(msg) - p - 4u), g_ops.ctx);
+            uint32_t p = append_str(g_http_sse, 0u, sizeof(g_http_sse), "data: ");
+            int jl = g_ops.get_status_json(g_http_sse + p, (uint32_t)(sizeof(g_http_sse) - p - 4u), g_ops.ctx);
             if (jl > 0) {
                 p += (uint32_t)jl;
-                p = append_str(msg, p, sizeof(msg), "\n\n");
-                (void)net_tcp_send(c->sock, msg, p);
+                p = append_str(g_http_sse, p, sizeof(g_http_sse), "\n\n");
+                (void)net_tcp_send(c->sock, g_http_sse, p);
             }
         }
         c->state       = HCONN_SSE;
@@ -244,18 +412,17 @@ static void dispatch_request(int idx, const uint8_t *body, uint32_t body_len)
         return;
     }
 
-    char json[1200];
     int status = 404;
     int jlen = 0;
     if (g_ops.handle_api) {
         jlen = g_ops.handle_api(c->method, c->path, c->query, body, body_len,
-                                &status, json, sizeof(json), g_ops.ctx);
+                                &status, g_http_json, sizeof(g_http_json), g_ops.ctx);
     }
     if (jlen <= 0) {
         status = 404;
-        jlen = (int)append_str(json, 0u, sizeof(json), "{\"error\":\"not_found\"}");
+        jlen = (int)append_str(g_http_json, 0u, sizeof(g_http_json), "{\"error\":\"not_found\"}");
     }
-    send_http_reply(c->sock, status, "application/json", 0, json, (uint32_t)jlen);
+    send_http_reply(c->sock, status, "application/json", 0, g_http_json, (uint32_t)jlen);
     conn_close(idx);
 }
 
@@ -263,6 +430,8 @@ void http_server_init(const http_app_ops_t *ops)
 {
     g_ops        = *ops;
     g_body_owner = -1;
+    g_ws_owner   = -1;
+    g_ws_rx_len  = 0u;
 #ifdef NET_HOST_TEST
     g_body_buf = g_host_http_body;
 #else
@@ -284,9 +453,76 @@ void http_server_poll(void)
             continue;
         tcp_state_t ts = net_tcp_state(c->sock);
         if (ts == TCP_CLOSED) {
+            int was_ws = (c->state == HCONN_WS);
             if (g_body_owner == i) g_body_owner = -1;
+            if (g_ws_owner == i) {
+                g_ws_owner  = -1;
+                g_ws_rx_len = 0u;
+            }
             c->state = HCONN_FREE;
             c->sock  = -1;
+            if (was_ws && g_ops.ws_on_close)
+                g_ops.ws_on_close(i, g_ops.ctx);
+            continue;
+        }
+        if (c->state == HCONN_WS) {
+            uint32_t room = (uint32_t)(sizeof(g_ws_rx) - 1u) - g_ws_rx_len;
+            if (room > 0u && net_tcp_avail(c->sock) > 0u) {
+                int n = net_tcp_recv(c->sock, g_ws_rx + g_ws_rx_len, room);
+                if (n > 0)
+                    g_ws_rx_len += (uint32_t)n;
+            }
+            while (c->state == HCONN_WS && g_ws_rx_len >= 2u) {
+                uint8_t  b0     = g_ws_rx[0];
+                uint8_t  b1     = g_ws_rx[1];
+                uint8_t  op     = b0 & 0x0Fu;
+                int      masked = (b1 & 0x80u) != 0u;
+                uint32_t plen   = b1 & 0x7Fu;
+                uint32_t hdr    = 2u;
+                if (plen == 126u) {
+                    if (g_ws_rx_len < 4u) break;
+                    plen = ((uint32_t)g_ws_rx[2] << 8) | g_ws_rx[3];
+                    hdr  = 4u;
+                } else if (plen == 127u) {
+                    http_ws_close(i);
+                    break;
+                }
+                if (masked) hdr += 4u;
+                if (plen > 4096u) {
+                    http_ws_close(i);
+                    break;
+                }
+                if (g_ws_rx_len < hdr + plen)
+                    break;
+                uint8_t *pay = g_ws_rx + hdr;
+                if (masked) {
+                    const uint8_t *mk = g_ws_rx + hdr - 4u;
+                    for (uint32_t k = 0u; k < plen; k++)
+                        pay[k] ^= mk[k & 3u];
+                }
+                uint32_t fsz = hdr + plen;
+                if (op == 0x08u) {
+                    http_ws_close(i);
+                    break;
+                } else if (op == 0x09u) {
+                    if (plen <= 125u)
+                        send_ws_frame(c->sock, 0x0Au, pay, plen);
+                } else if (op == 0x01u || op == 0x02u || op == 0x00u) {
+                    uint8_t saved = pay[plen];
+                    pay[plen] = 0;
+                    if (g_ops.ws_on_frame)
+                        g_ops.ws_on_frame(i, op, pay, plen, g_ops.ctx);
+                    pay[plen] = saved;
+                }
+                if (c->state != HCONN_WS)
+                    break;
+                uint32_t rem = g_ws_rx_len - fsz;
+                for (uint32_t k = 0u; k < rem; k++)
+                    g_ws_rx[k] = g_ws_rx[fsz + k];
+                g_ws_rx_len = rem;
+            }
+            if (c->state == HCONN_WS && ts == TCP_CLOSE_WAIT)
+                conn_close(i);
             continue;
         }
         if (c->state == HCONN_SSE) {
@@ -297,13 +533,12 @@ void http_server_poll(void)
             if ((int32_t)(now - c->next_sse_ms) >= 0) {
                 c->next_sse_ms = now + 200u;
                 if (g_ops.get_status_json && net_tcp_tx_free(c->sock) > 1024u) {
-                    char msg[1100];
-                    uint32_t p = append_str(msg, 0u, sizeof(msg), "data: ");
-                    int jl = g_ops.get_status_json(msg + p, (uint32_t)(sizeof(msg) - p - 4u), g_ops.ctx);
+                    uint32_t p = append_str(g_http_sse, 0u, sizeof(g_http_sse), "data: ");
+                    int jl = g_ops.get_status_json(g_http_sse + p, (uint32_t)(sizeof(g_http_sse) - p - 4u), g_ops.ctx);
                     if (jl > 0) {
                         p += (uint32_t)jl;
-                        p = append_str(msg, p, sizeof(msg), "\n\n");
-                        (void)net_tcp_send(c->sock, msg, p);
+                        p = append_str(g_http_sse, p, sizeof(g_http_sse), "\n\n");
+                        (void)net_tcp_send(c->sock, g_http_sse, p);
                     }
                 }
             }
@@ -429,6 +664,14 @@ int http_json_get_int(const char *json, const char *key, int32_t *out)
     return 0;
 }
 
+static int hex_nibble(char c)
+{
+    if (c >= '0' && c <= '9') return (int)(c - '0');
+    if (c >= 'a' && c <= 'f') return (int)(10 + c - 'a');
+    if (c >= 'A' && c <= 'F') return (int)(10 + c - 'A');
+    return -1;
+}
+
 int http_query_get_param(const char *query, const char *key, char *out, uint32_t max_out)
 {
     if (!query || !key || !out || max_out == 0u)
@@ -441,8 +684,20 @@ int http_query_get_param(const char *query, const char *key, char *out, uint32_t
         if (k == kl && p[kl] == '=') {
             const char *v = p + kl + 1u;
             uint32_t o = 0u;
-            while (*v && *v != '&' && o + 1u < max_out)
-                out[o++] = *v++;
+            while (*v && *v != '&' && o + 1u < max_out) {
+                char ch = *v++;
+                if (ch == '+') {
+                    ch = ' ';
+                } else if (ch == '%' && v[0] && v[1]) {
+                    int h1 = hex_nibble(v[0]);
+                    int h2 = hex_nibble(v[1]);
+                    if (h1 >= 0 && h2 >= 0) {
+                        ch = (char)((h1 << 4) | h2);
+                        v += 2;
+                    }
+                }
+                out[o++] = ch;
+            }
             out[o] = 0;
             return (int)o;
         }

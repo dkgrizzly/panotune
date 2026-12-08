@@ -340,6 +340,10 @@ NET_FW_SRCS := \
 	fw/drivers/wm8750.c \
 	fw/drivers/audio_dma.c \
 	fw/drivers/spi_flash.c \
+	fw/drivers/usb_isp1760.c \
+	fw/drivers/usb_msc.c \
+	fw/drivers/fat32.c \
+	fw/drivers/usb_hid.c \
 	fw/kernel/pmod_loader.c \
 	fw/codecs/codec_wav.c \
 	fw/codecs/codec_flac.c \
@@ -365,10 +369,10 @@ fw-net: $(BUILD_DIR)
 	$(PYTHON) tools/pack_fw.py $(BUILD_DIR)/net_app_sim.bin -o $(BUILD_DIR)/net_app_sim.ptfw \
 		--flash-hex $(BUILD_DIR)/flash_sim_m5b.hex
 
-test-m5b-unit: $(BUILD_DIR)
-	gcc -O2 -Wall -Werror -DNET_HOST_TEST -Ifw/net -Ifw/boot \
+test-m5b-unit: fw-usb
+	gcc -O2 -Wall -Werror -DNET_HOST_TEST -Ifw/net -Ifw/boot -Ifw/drivers \
 		tools/test_m5b_unit.c fw/net/net_stack.c fw/net/http_server.c \
-		fw/net/proto_http_stream.c fw/net/proto_slimproto.c \
+		fw/net/proto_http_stream.c fw/net/proto_slimproto.c fw/drivers/fat32.c \
 		-o $(BUILD_DIR)/test_m5b_unit
 	$(BUILD_DIR)/test_m5b_unit
 

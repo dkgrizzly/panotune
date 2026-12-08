@@ -9,6 +9,10 @@
 #include "wm8750.h"
 #include "audio_dma.h"
 #include "spi_flash.h"
+#include "usb_isp1760.h"
+#include "usb_msc.h"
+#include "fat32.h"
+#include "usb_hid.h"
 #include "pmod_loader.h"
 #include "net_stack.h"
 #include "http_server.h"
@@ -50,6 +54,31 @@ static pmod_mgr_t     g_pmod;
 static panotune_cfg_t g_cfg;
 static int            g_cfg_valid = 0;
 static int            g_wm_ok     = 0;
+
+static usb_bus_state_t g_usb;
+static usb_msc_t       g_msc;
+static fat32_fs_t      g_fs;
+static usb_hid_t       g_hid;
+static int             g_usb_inited  = 0;
+static fat32_file_t    g_usb_file;
+static int             g_usb_playing = 0;
+static uint8_t         g_usb_chunk[4096];
+static uint8_t         g_pmod_buf[16384];
+static uint32_t        g_reboot_at_ms = 0u;
+static uint32_t        g_hid_next_ms  = 0u;
+
+static int             g_up_active    = 0;
+static int             g_up_conn      = -1;
+static int             g_up_kind      = 0; // 1=usb, 2=pmod
+static int             g_up_finishing = 0;
+static char            g_up_path[160];
+static char            g_up_name[64];
+static uint32_t        g_up_total     = 0u;
+static uint32_t        g_up_written   = 0u;
+static fat32_file_t    g_up_file;
+static uint8_t         g_up_buf[4096];
+static uint32_t        g_up_pend_len  = 0u;
+static uint32_t        g_up_pend_off  = 0u;
 
 static uint8_t        g_vol       = 85u;
 static int8_t         g_bass      = 0;
@@ -132,8 +161,18 @@ static uint32_t jmac(char *dst, uint32_t pos, uint32_t max, const uint8_t m[6])
     return pos;
 }
 
+static uint32_t jhex(char *dst, uint32_t pos, uint32_t max, uint32_t v, int digits)
+{
+    static const char hx[] = "0123456789ABCDEF";
+    for (int i = digits - 1; i >= 0 && pos + 1u < max; i--)
+        dst[pos++] = hx[(v >> (i * 4)) & 0xFu];
+    dst[pos] = 0;
+    return pos;
+}
+
 static int parse_mac(const char *s, uint8_t out[6])
 {
+    while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n') s++;
     int idx = 0;
     while (*s && idx < 6) {
         uint8_t v = 0u;
@@ -149,6 +188,7 @@ static int parse_mac(const char *s, uint8_t out[6])
         out[idx++] = v;
         if (*s == ':' || *s == '-') s++;
     }
+    while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n') s++;
     return (idx == 6 && *s == 0) ? 0 : -1;
 }
 
@@ -156,6 +196,147 @@ static int str_eq(const char *a, const char *b)
 {
     while (*a && (*a == *b)) { a++; b++; }
     return (*a == 0 && *b == 0);
+}
+
+static int str_starts(const char *s, const char *pfx)
+{
+    while (*pfx) {
+        if (*s++ != *pfx++) return 0;
+    }
+    return 1;
+}
+
+static int ends_with_ci(const char *s, const char *sfx)
+{
+    uint32_t sl = 0u, xl = 0u;
+    while (s[sl]) sl++;
+    while (sfx[xl]) xl++;
+    if (xl > sl) return 0;
+    for (uint32_t i = 0u; i < xl; i++) {
+        char a = s[sl - xl + i];
+        char b = sfx[i];
+        if (a >= 'A' && a <= 'Z') a = (char)(a + ('a' - 'A'));
+        if (b >= 'A' && b <= 'Z') b = (char)(b + ('a' - 'A'));
+        if (a != b) return 0;
+    }
+    return 1;
+}
+
+static const char *path_basename(const char *p)
+{
+    const char *base = p;
+    for (const char *q = p; *q; q++) {
+        if (*q == '/') base = q + 1;
+    }
+    return (*base) ? base : p;
+}
+
+static int fat_read_msc(void *ctx, uint32_t lba, uint32_t count, void *buf)
+{
+    return usb_msc_read_sectors((usb_msc_t *)ctx, lba, count, buf);
+}
+
+static int fat_write_msc(void *ctx, uint32_t lba, uint32_t count, const void *buf)
+{
+    return usb_msc_write_sectors((usb_msc_t *)ctx, lba, count, buf);
+}
+
+static int usb_load_mods_cb(const fat32_dirent_t *ent, void *user)
+{
+    (void)user;
+    if ((ent->attr & 0x10u) == 0u && ends_with_ci(ent->name, ".pmod")) {
+        char mpath[160];
+        uint32_t p = jstr(mpath, 0u, sizeof(mpath), "/panotune/modules/");
+        (void)jstr(mpath, p, sizeof(mpath), ent->name);
+        fat32_file_t f;
+        if (fat32_open(&g_fs, mpath, &f) == 0 && f.size <= sizeof(g_pmod_buf)) {
+            int n = fat32_read(&g_fs, &f, g_pmod_buf, f.size);
+            if (n > 0) {
+                int sl = pmod_load(&g_pmod, ent->name, g_pmod_buf, (uint32_t)n);
+                app_log("PMOD ");
+                app_log(ent->name);
+                app_log(sl >= 0 ? " OK\n" : " ERR\n");
+            }
+        }
+    }
+    return 0;
+}
+
+static void usb_mount_storage_and_hid(void)
+{
+    memset(&g_msc, 0, sizeof(g_msc));
+    memset(&g_fs, 0, sizeof(g_fs));
+    memset(&g_hid, 0, sizeof(g_hid));
+
+    if (g_usb.msc_idx >= 0) {
+        if (usb_msc_init(&g_msc, &g_usb.devs[g_usb.msc_idx]) == 0) {
+            if (fat32_mount(&g_fs, fat_read_msc, &g_msc) == 0) {
+                fat32_set_write_fn(&g_fs, fat_write_msc);
+                app_log("USB FAT32 MOUNT OK\n");
+                (void)fat32_list_dir(&g_fs, "/panotune/modules", usb_load_mods_cb, 0);
+            } else {
+                app_log("USB FAT32 MOUNT FAIL\n");
+            }
+        } else {
+            app_log("USB MSC INIT FAIL\n");
+        }
+    }
+    if (g_usb.hid_idx >= 0) {
+        if (usb_hid_init(&g_hid, &g_usb.devs[g_usb.hid_idx]) == 0)
+            app_log("USB HID READY\n");
+    }
+}
+
+static void usb_bringup(int full_init)
+{
+    if (full_init || !g_usb_inited) {
+        int rc = usb_host_init(&g_usb, app_log);
+        uint16_t id16 = (uint16_t)(g_usb.chip_id & 0xFFFFu);
+        g_usb_inited = (rc >= 0 || id16 == 0x1760u || id16 == 0x1761u);
+    } else {
+        (void)usb_scan_bus(&g_usb);
+    }
+    usb_mount_storage_and_hid();
+}
+
+static void usb_stream_pump(void)
+{
+    if (!g_usb_playing || !g_fs.mounted)
+        return;
+    if (stream_in_free() < sizeof(g_usb_chunk))
+        return;
+    int n = fat32_read(&g_fs, &g_usb_file, g_usb_chunk, sizeof(g_usb_chunk));
+    if (n > 0)
+        (void)stream_push_bytes(g_usb_chunk, (uint32_t)n);
+    if (n <= 0 || g_usb_file.pos >= g_usb_file.size) {
+        g_usb_playing = 0;
+        stream_set_eos();
+    }
+}
+
+static void usb_hid_service(void)
+{
+    if (!g_hid.ready)
+        return;
+    uint32_t now = net_now_ms();
+    if ((int32_t)(now - g_hid_next_ms) < 0)
+        return;
+    g_hid_next_ms = now + 20u;
+    hid_event_t ev = usb_hid_poll(&g_hid);
+    if (ev == HID_EV_PLAY_PAUSE) {
+        stream_state_t st = stream_get_state();
+        if (st == STREAM_PAUSED) stream_pause(0);
+        else if (st == STREAM_PLAYING || st == STREAM_BUFFERING) stream_pause(1);
+    } else if (ev == HID_EV_VOL_UP) {
+        g_vol = (g_vol <= 95u) ? (uint8_t)(g_vol + 5u) : 100u;
+        (void)wm8750_set_volume(g_vol);
+    } else if (ev == HID_EV_VOL_DOWN) {
+        g_vol = (g_vol >= 5u) ? (uint8_t)(g_vol - 5u) : 0u;
+        (void)wm8750_set_volume(g_vol);
+    } else if (ev == HID_EV_MUTE) {
+        g_mute = !g_mute;
+        (void)wm8750_set_mute(g_mute);
+    }
 }
 
 static int get_status_json(char *out, uint32_t max_len, void *ctx)
@@ -192,9 +373,64 @@ static int get_status_json(char *out, uint32_t max_len, void *ctx)
 
 static void stop_active_streams(void)
 {
+    g_usb_playing = 0;
     proto_http_stop();
     proto_slim_stop();
     stream_stop();
+}
+
+typedef struct {
+    char       *buf;
+    uint32_t    pos;
+    uint32_t    max;
+    const char *dir_path;
+    int         first;
+    int         entries_mode;
+} usb_json_ctx_t;
+
+static void build_child_path(char *out, uint32_t max_len, const char *dir_path, const char *name)
+{
+    uint32_t p = 0u;
+    if (str_eq(dir_path, "/")) {
+        p = jstr(out, 0u, max_len, "/");
+    } else {
+        p = jstr(out, 0u, max_len, dir_path);
+        if (p == 0u || out[p - 1u] != '/')
+            p = jstr(out, p, max_len, "/");
+    }
+    (void)jstr(out, p, max_len, name);
+}
+
+static int usb_json_list_cb(const fat32_dirent_t *ent, void *user)
+{
+    usb_json_ctx_t *jc = (usb_json_ctx_t *)user;
+    if (str_eq(ent->name, ".") || str_eq(ent->name, ".."))
+        return 0;
+    if (jc->pos + 220u >= jc->max)
+        return 1;
+
+    char full_path[160];
+    build_child_path(full_path, sizeof(full_path), jc->dir_path, ent->name);
+
+    if (jc->entries_mode) {
+        if (!jc->first) jc->pos = jstr(jc->buf, jc->pos, jc->max, ",");
+        jc->pos = jstr(jc->buf, jc->pos, jc->max, "{\"name\":\"");
+        jc->pos = jesc(jc->buf, jc->pos, jc->max, ent->name);
+        jc->pos = jstr(jc->buf, jc->pos, jc->max, "\",\"path\":\"");
+        jc->pos = jesc(jc->buf, jc->pos, jc->max, full_path);
+        jc->pos = jstr(jc->buf, jc->pos, jc->max, "\",\"size\":");
+        jc->pos = ji32(jc->buf, jc->pos, jc->max, (int32_t)ent->size);
+        jc->pos = jstr(jc->buf, jc->pos, jc->max, ",\"dir\":");
+        jc->pos = jstr(jc->buf, jc->pos, jc->max, (ent->attr & 0x10u) ? "true}" : "false}");
+        jc->first = 0;
+    } else if ((ent->attr & 0x10u) == 0u) {
+        if (!jc->first) jc->pos = jstr(jc->buf, jc->pos, jc->max, ",");
+        jc->pos = jstr(jc->buf, jc->pos, jc->max, "\"");
+        jc->pos = jesc(jc->buf, jc->pos, jc->max, full_path);
+        jc->pos = jstr(jc->buf, jc->pos, jc->max, "\"");
+        jc->first = 0;
+    }
+    return 0;
 }
 
 static int handle_api(const char *method, const char *path, const char *query,
@@ -208,13 +444,96 @@ static int handle_api(const char *method, const char *path, const char *query,
     if (str_eq(method, "GET") && str_eq(path, "/api/status"))
         return get_status_json(json_out, max_json, 0);
 
-    if (str_eq(method, "GET") && str_eq(path, "/api/usb/files"))
-        return (int)jstr(json_out, 0u, max_json, "{\"mounted\":false,\"files\":[]}");
+    if (str_eq(method, "GET") && str_eq(path, "/api/usb/files")) {
+        char rescan_s[8] = "";
+        char dir_path[128] = "/";
+        if (http_query_get_param(query, "rescan", rescan_s, sizeof(rescan_s)) > 0 && rescan_s[0] == '1') {
+            if (g_usb_playing)
+                stop_active_streams();
+            usb_bringup(0);
+        }
+        if (http_query_get_param(query, "path", dir_path, sizeof(dir_path)) <= 0 || dir_path[0] != '/') {
+            dir_path[0] = '/';
+            dir_path[1] = 0;
+        }
+        uint32_t p = 0u;
+        p = jstr(json_out, p, max_json, "{\"mounted\":");
+        p = jstr(json_out, p, max_json, g_fs.mounted ? "true" : "false");
+        p = jstr(json_out, p, max_json, ",\"devs\":");
+        p = ji32(json_out, p, max_json, (int32_t)g_usb.dev_count);
+        p = jstr(json_out, p, max_json, ",\"blocks\":");
+        p = ji32(json_out, p, max_json, g_msc.ready ? (int32_t)g_msc.block_count : 0);
+        p = jstr(json_out, p, max_json, ",\"vendor\":\"");
+        p = jesc(json_out, p, max_json, g_msc.ready ? g_msc.vendor : "");
+        p = jstr(json_out, p, max_json, "\",\"path\":\"");
+        p = jesc(json_out, p, max_json, dir_path);
+        p = jstr(json_out, p, max_json, "\",\"entries\":[");
+        if (g_fs.mounted) {
+            usb_json_ctx_t jc = { json_out, p, max_json - 128u, dir_path, 1, 1 };
+            (void)fat32_list_dir(&g_fs, dir_path, usb_json_list_cb, &jc);
+            p = jc.pos;
+        }
+        p = jstr(json_out, p, max_json, "],\"files\":[");
+        if (g_fs.mounted) {
+            usb_json_ctx_t jc = { json_out, p, max_json - 16u, dir_path, 1, 0 };
+            (void)fat32_list_dir(&g_fs, dir_path, usb_json_list_cb, &jc);
+            p = jc.pos;
+        }
+        p = jstr(json_out, p, max_json, "]}");
+        return (int)p;
+    }
 
     if (str_eq(method, "POST") && str_eq(path, "/api/usb/play")) {
+        char tpath[160] = "";
+        (void)http_json_get_str(jb, "path", tpath, sizeof(tpath));
+        if (tpath[0] == 0 || str_eq(tpath, "builtin")) {
+            stop_active_streams();
+            (void)stream_play_clip("builtin");
+            return (int)jstr(json_out, 0u, max_json, "{\"ok\":true,\"path\":\"builtin\"}");
+        }
+        if (!g_fs.mounted) {
+            *status_code_out = 400;
+            return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"usb_not_mounted\"}");
+        }
+        fat32_file_t nf;
+        if (fat32_open(&g_fs, tpath, &nf) < 0) {
+            *status_code_out = 404;
+            return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"open_failed\"}");
+        }
         stop_active_streams();
-        (void)stream_play_clip("builtin");
-        return (int)jstr(json_out, 0u, max_json, "{\"ok\":true}");
+        g_usb_file = nf;
+        stream_reset("usb", tpath);
+        stream_set_title(path_basename(tpath));
+        g_usb_playing = 1;
+        uint32_t p = jstr(json_out, 0u, max_json, "{\"ok\":true,\"path\":\"");
+        p = jesc(json_out, p, max_json, tpath);
+        p = jstr(json_out, p, max_json, "\",\"size\":");
+        p = ji32(json_out, p, max_json, (int32_t)g_usb_file.size);
+        return (int)jstr(json_out, p, max_json, "}");
+    }
+
+    if (str_eq(method, "POST") && str_eq(path, "/api/usb/delete")) {
+        char tpath[160] = "";
+        if (http_json_get_str(jb, "path", tpath, sizeof(tpath)) <= 0 || tpath[0] == 0 || str_eq(tpath, "/")) {
+            *status_code_out = 400;
+            return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"bad_path\"}");
+        }
+        if (!g_fs.mounted) {
+            *status_code_out = 400;
+            return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"usb_not_mounted\"}");
+        }
+        if (g_usb_playing)
+            stop_active_streams();
+        int rc = fat32_delete_recursive(&g_fs, tpath);
+        if (rc != 0) {
+            *status_code_out = 400;
+            uint32_t p = jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"delete_failed\",\"rc\":");
+            p = ji32(json_out, p, max_json, rc);
+            return (int)jstr(json_out, p, max_json, "}");
+        }
+        uint32_t p = jstr(json_out, 0u, max_json, "{\"ok\":true,\"path\":\"");
+        p = jesc(json_out, p, max_json, tpath);
+        return (int)jstr(json_out, p, max_json, "\"}");
     }
 
     if (str_eq(method, "POST") && str_eq(path, "/api/transport")) {
@@ -349,6 +668,9 @@ static int handle_api(const char *method, const char *path, const char *query,
     if (str_eq(method, "GET") && str_eq(path, "/api/config")) {
         uint8_t cur_mac[6];
         net_get_mac(cur_mac);
+        uint8_t  res  = spi_flash_wakeup();
+        uint32_t rdid = spi_flash_rdid();
+        uint8_t  rdsr = spi_flash_rdsr();
         uint32_t p = 0u;
         p = jstr(json_out, p, max_json, "{\"valid\":");
         p = jstr(json_out, p, max_json, g_cfg_valid ? "true" : "false");
@@ -362,7 +684,13 @@ static int handle_api(const char *method, const char *path, const char *query,
         p = jip(json_out, p, max_json, g_cfg_valid ? g_cfg.static_mask : 0xFFFFFF00u);
         p = jstr(json_out, p, max_json, "\",\"gw\":\"");
         p = jip(json_out, p, max_json, g_cfg_valid ? g_cfg.static_gw : 0u);
-        p = jstr(json_out, p, max_json, "\"}");
+        p = jstr(json_out, p, max_json, "\",\"res\":");
+        p = ji32(json_out, p, max_json, (int32_t)res);
+        p = jstr(json_out, p, max_json, ",\"rdid\":\"");
+        p = jhex(json_out, p, max_json, rdid, 6);
+        p = jstr(json_out, p, max_json, "\",\"rdsr\":");
+        p = ji32(json_out, p, max_json, (int32_t)rdsr);
+        p = jstr(json_out, p, max_json, "}");
         return (int)p;
     }
 
@@ -389,7 +717,13 @@ static int handle_api(const char *method, const char *path, const char *query,
         int rc = ptcf_save(&nc, dry);
         if (rc != 0) {
             *status_code_out = 400;
-            return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"flash_err\"}");
+            uint32_t p = jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"flash_err\",\"rc\":");
+            p = ji32(json_out, p, max_json, rc);
+            p = jstr(json_out, p, max_json, ",\"rdid\":\"");
+            p = jhex(json_out, p, max_json, spi_flash_rdid(), 6);
+            p = jstr(json_out, p, max_json, "\",\"rdsr\":");
+            p = ji32(json_out, p, max_json, (int32_t)spi_flash_rdsr());
+            return (int)jstr(json_out, p, max_json, "}");
         }
         if (!dry) {
             if (ptcf_load(&g_cfg) == 0)
@@ -397,10 +731,40 @@ static int handle_api(const char *method, const char *path, const char *query,
         }
         uint32_t p = jstr(json_out, 0u, max_json, "{\"ok\":true,\"dry_run\":");
         p = jstr(json_out, p, max_json, dry ? "true" : "false");
+        p = jstr(json_out, p, max_json, ",\"reboot_required\":");
+        p = jstr(json_out, p, max_json, dry ? "false" : "true");
         return (int)jstr(json_out, p, max_json, "}");
     }
 
+    if (str_eq(method, "POST") && str_eq(path, "/api/system/reboot")) {
+        uint32_t t = net_now_ms() + 200u;
+        g_reboot_at_ms = t ? t : 1u;
+        return (int)jstr(json_out, 0u, max_json, "{\"ok\":true,\"rebooting\":true}");
+    }
+
     return 0;
+}
+
+typedef struct {
+    char    *buf;
+    uint32_t pos;
+    uint32_t max;
+} console_ls_ctx_t;
+
+static int console_ls_cb(const fat32_dirent_t *ent, void *user)
+{
+    console_ls_ctx_t *lc = (console_ls_ctx_t *)user;
+    if (str_eq(ent->name, ".") || str_eq(ent->name, ".."))
+        return 0;
+    lc->pos = jstr(lc->buf, lc->pos, lc->max, (ent->attr & 0x10u) ? "[DIR]  " : "[FILE] ");
+    lc->pos = jstr(lc->buf, lc->pos, lc->max, ent->name);
+    if ((ent->attr & 0x10u) == 0u) {
+        lc->pos = jstr(lc->buf, lc->pos, lc->max, " (");
+        lc->pos = ji32(lc->buf, lc->pos, lc->max, (int32_t)ent->size);
+        lc->pos = jstr(lc->buf, lc->pos, lc->max, " B)");
+    }
+    lc->pos = jstr(lc->buf, lc->pos, lc->max, "\n");
+    return (lc->pos + 48u >= lc->max) ? 1 : 0;
 }
 
 static void on_udp_ctrl(uint32_t src_ip, uint16_t src_port,
@@ -456,6 +820,30 @@ static void on_udp_ctrl(uint32_t src_ip, uint16_t src_port,
                 uint32_t st = g_log_wr - tpay;
                 for (uint32_t i = 0u; i < tpay; i++)
                     rsp[16u + i] = (uint8_t)g_logbuf[(st + i) & 2047u];
+            } else if (str_eq(cbuf, "usb status")) {
+                char *o = (char *)(rsp + 16);
+                uint32_t mx = sizeof(rsp) - 16u;
+                tpay = jstr(o, 0u, mx, "init="); tpay = ji32(o, tpay, mx, g_usb_inited);
+                tpay = jstr(o, tpay, mx, " devs="); tpay = ji32(o, tpay, mx, (int32_t)g_usb.dev_count);
+                tpay = jstr(o, tpay, mx, " msc="); tpay = ji32(o, tpay, mx, g_msc.ready);
+                tpay = jstr(o, tpay, mx, " fat="); tpay = ji32(o, tpay, mx, g_fs.mounted);
+                tpay = jstr(o, tpay, mx, " hid="); tpay = ji32(o, tpay, mx, g_hid.ready);
+                tpay = jstr(o, tpay, mx, " blocks="); tpay = ji32(o, tpay, mx, g_msc.ready ? (int32_t)g_msc.block_count : 0);
+                tpay = jstr(o, tpay, mx, "\n");
+            } else if (str_eq(cbuf, "usb rescan")) {
+                if (g_usb_playing) stop_active_streams();
+                usb_bringup(0);
+                tpay = jstr((char *)(rsp + 16), 0u, sizeof(rsp) - 16u,
+                            g_fs.mounted ? "USB RESCAN OK (mounted)\n" : "USB RESCAN DONE (not mounted)\n");
+            } else if (str_eq(cbuf, "usb ls") || str_starts(cbuf, "usb ls ")) {
+                const char *lpath = str_eq(cbuf, "usb ls") ? "/" : (cbuf + 7);
+                if (!g_fs.mounted) {
+                    tpay = jstr((char *)(rsp + 16), 0u, sizeof(rsp) - 16u, "FAT32 not mounted\n");
+                } else {
+                    console_ls_ctx_t lc = { (char *)(rsp + 16), 0u, sizeof(rsp) - 16u };
+                    (void)fat32_list_dir(&g_fs, lpath, console_ls_cb, &lc);
+                    tpay = lc.pos ? lc.pos : jstr((char *)(rsp + 16), 0u, sizeof(rsp) - 16u, "(empty)\n");
+                }
             } else {
                 tpay = jstr((char *)(rsp + 16), 0u, sizeof(rsp) - 16u, "ok\n");
             }
@@ -464,6 +852,237 @@ static void on_udp_ctrl(uint32_t src_ip, uint16_t src_port,
         rsp[3] = 2u;
     }
     (void)net_udp_send(src_ip, 5054u, src_port, rsp, 16u + tpay);
+}
+
+static void ws_send_err(int conn_id, const char *err)
+{
+    char msg[128];
+    uint32_t p = jstr(msg, 0u, sizeof(msg), "{\"ok\":false,\"error\":\"");
+    p = jesc(msg, p, sizeof(msg), err);
+    p = jstr(msg, p, sizeof(msg), "\"}");
+    (void)http_ws_send_text(conn_id, msg, p);
+}
+
+static void ws_abort_cleanup(void)
+{
+    if (!g_up_active)
+        return;
+    if (g_up_kind == 1 && g_fs.mounted) {
+        (void)fat32_close(&g_fs, &g_up_file);
+        (void)fat32_delete_recursive(&g_fs, g_up_path);
+    }
+    g_up_active    = 0;
+    g_up_kind      = 0;
+    g_up_finishing = 0;
+    g_up_pend_len  = 0u;
+    g_up_pend_off  = 0u;
+    g_up_conn      = -1;
+}
+
+static void ws_finalize_upload(void)
+{
+    char msg[256];
+    int conn = g_up_conn;
+    if (g_up_kind == 1) {
+        if (fat32_close(&g_fs, &g_up_file) != 0) {
+            ws_abort_cleanup();
+            ws_send_err(conn, "close_failed");
+            return;
+        }
+        uint32_t p = jstr(msg, 0u, sizeof(msg), "{\"ok\":true,\"op\":\"done\",\"path\":\"");
+        p = jesc(msg, p, sizeof(msg), g_up_path);
+        p = jstr(msg, p, sizeof(msg), "\",\"written\":");
+        p = ji32(msg, p, sizeof(msg), (int32_t)g_up_written);
+        p = jstr(msg, p, sizeof(msg), "}");
+        (void)http_ws_send_text(conn, msg, p);
+    } else if (g_up_kind == 2) {
+        int rc = pmod_load(&g_pmod, g_up_name, (const uint8_t *)HTTP_STAGING_ADDR, g_up_written);
+        if (rc != 0) {
+            uint32_t p = jstr(msg, 0u, sizeof(msg), "{\"ok\":false,\"error\":\"pmod_load\",\"rc\":");
+            p = ji32(msg, p, sizeof(msg), rc);
+            p = jstr(msg, p, sizeof(msg), "}");
+            (void)http_ws_send_text(conn, msg, p);
+        } else {
+            uint32_t p = jstr(msg, 0u, sizeof(msg), "{\"ok\":true,\"op\":\"done\",\"name\":\"");
+            p = jesc(msg, p, sizeof(msg), g_up_name);
+            p = jstr(msg, p, sizeof(msg), "\",\"written\":");
+            p = ji32(msg, p, sizeof(msg), (int32_t)g_up_written);
+            p = jstr(msg, p, sizeof(msg), "}");
+            (void)http_ws_send_text(conn, msg, p);
+        }
+    }
+    g_up_active    = 0;
+    g_up_kind      = 0;
+    g_up_finishing = 0;
+    g_up_pend_len  = 0u;
+    g_up_pend_off  = 0u;
+}
+
+static int ws_on_open(int conn_id, const char *path, const char *query, void *ctx)
+{
+    (void)query;
+    (void)ctx;
+    if (!str_eq(path, "/ws/upload") || g_up_active)
+        return -1;
+    g_up_conn      = conn_id;
+    g_up_finishing = 0;
+    g_up_pend_len  = 0u;
+    g_up_pend_off  = 0u;
+    return 0;
+}
+
+static void ws_on_frame(int conn_id, uint8_t opcode, const uint8_t *payload, uint32_t len, void *ctx)
+{
+    (void)ctx;
+    if (opcode == 0x01u) {
+        const char *jb = (const char *)payload;
+        char op[24] = "";
+        if (http_json_get_str(jb, "op", op, sizeof(op)) <= 0) {
+            ws_send_err(conn_id, "bad_op");
+            return;
+        }
+        if (str_eq(op, "start")) {
+            char kind[16] = "usb";
+            (void)http_json_get_str(jb, "kind", kind, sizeof(kind));
+            int32_t sz = 0;
+            (void)http_json_get_int(jb, "size", &sz);
+            if (sz < 0) sz = 0;
+            ws_abort_cleanup();
+            g_up_conn    = conn_id;
+            g_up_total   = (uint32_t)sz;
+            g_up_written = 0u;
+            if (str_eq(kind, "pmod")) {
+                char nm[64] = "upload.pmod";
+                (void)http_json_get_str(jb, "name", nm, sizeof(nm));
+                (void)jstr(g_up_name, 0u, sizeof(g_up_name), nm);
+                if (g_up_total == 0u || g_up_total > HTTP_MAX_BODY_SIZE) {
+                    ws_send_err(conn_id, "too_large");
+                    return;
+                }
+                g_up_kind   = 2;
+                g_up_active = 1;
+            } else {
+                char upath[160] = "";
+                if (http_json_get_str(jb, "path", upath, sizeof(upath)) <= 1 ||
+                    upath[0] != '/' || str_eq(upath, "/")) {
+                    ws_send_err(conn_id, "bad_path");
+                    return;
+                }
+                if (!g_fs.mounted) {
+                    ws_send_err(conn_id, "usb_not_mounted");
+                    return;
+                }
+                (void)jstr(g_up_path, 0u, sizeof(g_up_path), upath);
+                if (fat32_create(&g_fs, g_up_path, &g_up_file) != 0) {
+                    ws_send_err(conn_id, "create_failed");
+                    return;
+                }
+                g_up_kind   = 1;
+                g_up_active = 1;
+            }
+            static const char ready_msg[] = "{\"ok\":true,\"op\":\"ready\",\"chunk\":4096}";
+            (void)http_ws_send_text(conn_id, ready_msg, (uint32_t)(sizeof(ready_msg) - 1u));
+            return;
+        }
+        if (str_eq(op, "finish")) {
+            if (!g_up_active) {
+                ws_send_err(conn_id, "not_active");
+                return;
+            }
+            if (g_up_pend_len > 0u)
+                g_up_finishing = 1;
+            else
+                ws_finalize_upload();
+            return;
+        }
+        if (str_eq(op, "cancel")) {
+            ws_abort_cleanup();
+            static const char can_msg[] = "{\"ok\":true,\"op\":\"cancelled\"}";
+            (void)http_ws_send_text(conn_id, can_msg, (uint32_t)(sizeof(can_msg) - 1u));
+            return;
+        }
+        ws_send_err(conn_id, "unknown_op");
+        return;
+    }
+
+    if (opcode == 0x02u) {
+        if (!g_up_active || g_up_finishing || g_up_pend_len != 0u || len > sizeof(g_up_buf)) {
+            ws_send_err(conn_id, "bad_chunk");
+            return;
+        }
+        if (g_up_kind == 2 && (g_up_written + len) > HTTP_MAX_BODY_SIZE) {
+            ws_abort_cleanup();
+            ws_send_err(conn_id, "too_large");
+            return;
+        }
+        memcpy(g_up_buf, payload, len);
+        g_up_pend_len = len;
+        g_up_pend_off = 0u;
+    }
+}
+
+static void ws_on_close(int conn_id, void *ctx)
+{
+    (void)ctx;
+    if (conn_id == g_up_conn)
+        ws_abort_cleanup();
+}
+
+static void upload_service_pump(void)
+{
+    if (!g_up_active || (g_up_pend_len == 0u && !g_up_finishing))
+        return;
+
+    // Prioritize uninterrupted real-time audio playback over upload I/O
+    stream_state_t st = stream_get_state();
+    if (st == STREAM_BUFFERING)
+        return;
+    if (st == STREAM_PLAYING) {
+        if (stream_get_dma_fill() < (stream_get_dma_size() / 2u))
+            return;
+        if (g_up_kind == 1 && g_usb_playing && stream_in_avail() < 16384u)
+            return;
+    }
+
+    if (g_up_pend_len > 0u) {
+        uint32_t rem  = g_up_pend_len - g_up_pend_off;
+        uint32_t cap  = (st == STREAM_PLAYING) ? 512u : 4096u;
+        uint32_t take = (rem < cap) ? rem : cap;
+
+        if (g_up_kind == 1) {
+            if (!g_fs.mounted || fat32_write(&g_fs, &g_up_file, g_up_buf + g_up_pend_off, take) < 0) {
+                int conn = g_up_conn;
+                ws_abort_cleanup();
+                ws_send_err(conn, "write_failed");
+                return;
+            }
+        } else if (g_up_kind == 2) {
+            if ((g_up_written + take) > HTTP_MAX_BODY_SIZE) {
+                int conn = g_up_conn;
+                ws_abort_cleanup();
+                ws_send_err(conn, "too_large");
+                return;
+            }
+            memcpy((uint8_t *)HTTP_STAGING_ADDR + g_up_written, g_up_buf + g_up_pend_off, take);
+        }
+
+        g_up_pend_off += take;
+        g_up_written  += take;
+        if (g_up_pend_off >= g_up_pend_len) {
+            g_up_pend_len = 0u;
+            g_up_pend_off = 0u;
+            char ack[128];
+            uint32_t p = jstr(ack, 0u, sizeof(ack), "{\"ok\":true,\"op\":\"ack\",\"written\":");
+            p = ji32(ack, p, sizeof(ack), (int32_t)g_up_written);
+            p = jstr(ack, p, sizeof(ack), ",\"total\":");
+            p = ji32(ack, p, sizeof(ack), (int32_t)g_up_total);
+            p = jstr(ack, p, sizeof(ack), "}");
+            (void)http_ws_send_text(g_up_conn, ack, p);
+        }
+    }
+
+    if (g_up_pend_len == 0u && g_up_finishing)
+        ws_finalize_upload();
 }
 
 void app_trap_handler(void)
@@ -496,6 +1115,7 @@ void app_main(void)
     memcpy(mac, default_mac, 6u);
     uint32_t ip = 0u, mask = 0xFFFFFF00u, gw = 0u;
 
+    (void)spi_flash_wakeup();
     g_cfg_valid = (ptcf_load(&g_cfg) == 0);
     if (g_cfg_valid) {
         memcpy(mac, g_cfg.mac, 6u);
@@ -508,11 +1128,30 @@ void app_main(void)
 
     const boot_info_t *bi = (const boot_info_t *)BOOT_INFO_UNCACHED;
     if (ip == 0u && bi->magic == BOOT_INFO_MAGIC && bi->version == BOOT_INFO_VERSION && bi->ip_addr != 0u) {
-        memcpy(mac, bi->mac, 6u);
-        ip   = bi->ip_addr;
-        mask = bi->netmask;
-        gw   = bi->gateway;
+        if (!g_cfg_valid) {
+            memcpy(mac, bi->mac, 6u);
+            ip   = bi->ip_addr;
+            mask = bi->netmask;
+            gw   = bi->gateway;
+        } else {
+            int same_mac = 1;
+            for (int i = 0; i < 6; i++) {
+                if (bi->mac[i] != g_cfg.mac[i]) {
+                    same_mac = 0;
+                    break;
+                }
+            }
+            if (same_mac) {
+                ip   = bi->ip_addr;
+                mask = bi->netmask;
+                gw   = bi->gateway;
+            }
+        }
     }
+
+#ifndef SIM_M5B_SELFTEST
+    usb_bringup(1);
+#endif
 
     net_init(mac, ip, mask, gw, gw);
     (void)net_udp_bind(5054u, on_udp_ctrl, 0);
@@ -520,6 +1159,9 @@ void app_main(void)
     http_app_ops_t hops = {
         .get_status_json = get_status_json,
         .handle_api      = handle_api,
+        .ws_on_open      = ws_on_open,
+        .ws_on_frame     = ws_on_frame,
+        .ws_on_close     = ws_on_close,
         .index_gz        = g_webui_index_gz,
         .index_gz_len    = g_webui_index_gz_len,
         .ctx             = 0
@@ -538,9 +1180,15 @@ void app_main(void)
             announced_ip = 1;
         }
         http_server_poll();
+        if (g_reboot_at_ms != 0u && (int32_t)(net_now_ms() - g_reboot_at_ms) >= 0) {
+            REG_SOFT_RESET = 0x52535401u;
+        }
         proto_http_poll();
         proto_slim_poll();
+        usb_stream_pump();
+        usb_hid_service();
         stream_pump();
+        upload_service_pump();
 
         uint32_t now = REG_TIME_US_LO;
         uint32_t led = net_is_ready()

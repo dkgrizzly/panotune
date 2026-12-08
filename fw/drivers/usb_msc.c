@@ -139,28 +139,39 @@ int usb_msc_init(usb_msc_t *msc, usb_device_t *dev)
     return 0;
 }
 
-int usb_msc_read_sectors(usb_msc_t *msc, uint32_t lba, uint32_t count, void *buf)
+static int msc_rw_sectors(usb_msc_t *msc, uint32_t lba, uint32_t count, void *buf, uint8_t dir_in)
 {
     if (!msc || !msc->ready)
         return -1;
-    uint8_t *dst = (uint8_t *)buf;
+    uint8_t *ptr = (uint8_t *)buf;
     uint32_t rem = count;
     uint32_t cur = lba;
+    uint8_t opcode = dir_in ? 0x28u : 0x2Au;
     while (rem > 0u) {
         uint32_t chunk = (rem > 8u) ? 8u : rem;
         uint8_t cdb[10] = {
-            0x28u, 0u,
+            opcode, 0u,
             (uint8_t)(cur >> 24), (uint8_t)(cur >> 16),
             (uint8_t)(cur >> 8),  (uint8_t)(cur & 0xFFu),
             0u,
             (uint8_t)(chunk >> 8), (uint8_t)(chunk & 0xFFu),
             0u
         };
-        if (bot_scsi_cmd(msc, cdb, 10u, dst, chunk * 512u, 1u) < 0)
+        if (bot_scsi_cmd(msc, cdb, 10u, ptr, chunk * 512u, dir_in) < 0)
             return -2;
         cur += chunk;
-        dst += chunk * 512u;
+        ptr += chunk * 512u;
         rem -= chunk;
     }
     return 0;
+}
+
+int usb_msc_read_sectors(usb_msc_t *msc, uint32_t lba, uint32_t count, void *buf)
+{
+    return msc_rw_sectors(msc, lba, count, buf, 1u);
+}
+
+int usb_msc_write_sectors(usb_msc_t *msc, uint32_t lba, uint32_t count, const void *buf)
+{
+    return msc_rw_sectors(msc, lba, count, (void *)buf, 0u);
 }

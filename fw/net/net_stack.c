@@ -878,7 +878,8 @@ static void tcp_flush_tx(tcp_sock_t *s)
         wnd = 1u; // Allow zero-window probe cleanly via rtx
 
     uint32_t max_send = (s->tx_len < wnd) ? s->tx_len : wnd;
-    while (s->tx_sent < max_send) {
+    uint32_t segs     = 0u;
+    while (s->tx_sent < max_send && segs < 3u) {
         uint32_t avail = max_send - s->tx_sent;
         uint32_t chunk = (avail > TCP_MSS) ? TCP_MSS : avail;
         uint8_t tmp[TCP_MSS];
@@ -888,6 +889,7 @@ static void tcp_flush_tx(tcp_sock_t *s)
         uint32_t seq   = s->snd_una + s->tx_sent;
         uint8_t  flags = TCP_ACK | ((s->tx_sent + chunk == s->tx_len) ? TCP_PSH : 0u);
         tcp_send_seg(s, flags, seq, tmp, chunk);
+        segs++;
         s->tx_sent += chunk;
         if (s->snd_nxt == seq || (int32_t)(s->snd_nxt - (seq + chunk)) < 0)
             s->snd_nxt = seq + chunk;

@@ -35,7 +35,7 @@ module m25p80_model #(
     // Sample MOSI on rising edge; async reset when spi_cs_n is high
     always @(posedge spi_clk or posedge spi_cs_n) begin
         if (spi_cs_n) begin
-            if (cmd == 8'hD8 || cmd == 8'h02)
+            if (cmd == 8'hD8 || cmd == 8'h02 || cmd == 8'h01)
                 wel <= 1'b0;
             bit_cnt  <= 3'd0;
             byte_pos <= 32'd0;
@@ -71,6 +71,15 @@ module m25p80_model #(
                             end
                             8'h05: begin
                                 tx_byte <= {6'd0, wel, 1'b0};
+                            end
+                            8'hAB: begin
+                                if (byte_pos >= 32'd3)
+                                    tx_byte <= 8'h13;
+                                else
+                                    tx_byte <= 8'hFF;
+                            end
+                            8'h01: begin
+                                // WRSR status write (BP bits kept clear in simulation model)
                             end
                             8'h03: begin
                                 if (byte_pos == 32'd1) begin

@@ -4,16 +4,55 @@
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "net_stack.h"
 #include "http_server.h"
 #include "proto_http_stream.h"
 #include "proto_slimproto.h"
+#include "fat32.h"
 
 static uint8_t  g_cap[32][1600];
 static uint32_t g_cap_len[32];
 static uint32_t g_cap_cnt = 0;
+
+static int      g_ws_mock_conn = -1;
+static int      g_ws_closed    = 0;
+static uint32_t g_ws_bin_len   = 0;
+
+static int mock_ws_open(int conn_id, const char *path, const char *query, void *ctx)
+{
+    (void)query; (void)ctx;
+    if (strcmp(path, "/ws/upload") != 0) return -1;
+    g_ws_mock_conn = conn_id;
+    g_ws_closed    = 0;
+    g_ws_bin_len   = 0;
+    return 0;
+}
+
+static void mock_ws_frame(int conn_id, uint8_t opcode, const uint8_t *pay, uint32_t len, void *ctx)
+{
+    (void)ctx;
+    assert(conn_id == g_ws_mock_conn);
+    if (opcode == 0x01u) {
+        assert(strstr((const char *)pay, "\"op\":\"start\"") != 0);
+        const char *r = "{\"ok\":true,\"op\":\"ready\"}";
+        assert(http_ws_send_text(conn_id, r, (uint32_t)strlen(r)) == 0);
+    } else if (opcode == 0x02u) {
+        g_ws_bin_len += len;
+        assert(len == 5u && memcmp(pay, "HELLO", 5) == 0);
+        const char *a = "{\"ok\":true,\"op\":\"ack\",\"written\":5}";
+        assert(http_ws_send_text(conn_id, a, (uint32_t)strlen(a)) == 0);
+    }
+}
+
+static void mock_ws_close(int conn_id, void *ctx)
+{
+    (void)ctx;
+    if (conn_id == g_ws_mock_conn)
+        g_ws_closed = 1;
+}
 
 static int cap_tx(const uint8_t *frame, uint32_t len, void *ctx)
 {
@@ -192,6 +231,9 @@ static void test_http_tcp_and_sse(void)
     http_app_ops_t ops = {
         .get_status_json = mock_status_json,
         .handle_api      = mock_handle_api,
+        .ws_on_open      = mock_ws_open,
+        .ws_on_frame     = mock_ws_frame,
+        .ws_on_close     = mock_ws_close,
         .index_gz        = (const uint8_t *)TEST_GZ,
         .index_gz_len    = 12u,
         .ctx             = 0
@@ -227,6 +269,171 @@ static void test_http_tcp_and_sse(void)
         }
     }
     assert(saw_ok == 1);
+
+    // Connect -> POST /api/audio with > 1200 bytes of browser-style HTTP/1.1 headers across 2 segments
+    g_cap_cnt = 0;
+    uint32_t hseq2 = 0x20000u;
+    send_host_tcp(hip, dip, 51235u, 80u, hseq2++, 0u, 0x02u, 0, 0u); // SYN
+    assert(g_cap_cnt == 1u);
+    uint32_t dseq2 = rd32be(g_cap[0] + 38);
+    assert((g_cap[0][47] & 0x12u) == 0x12u);
+
+    char big_hdr[1400];
+    memset(big_hdr, 'X', sizeof(big_hdr));
+    int hpos = snprintf(big_hdr, sizeof(big_hdr),
+                        "POST /api/audio HTTP/1.1\r\nHost: 192.0.2.199\r\nUser-Agent: Mozilla/5.0 ");
+    memset(big_hdr + hpos, 'A', 1100);
+    hpos += 1100;
+    hpos += snprintf(big_hdr + hpos, sizeof(big_hdr) - (size_t)hpos, "\r\nContent-Length: 26\r\n\r\n");
+
+    g_cap_cnt = 0;
+    send_host_tcp(hip, dip, 51235u, 80u, hseq2, dseq2 + 1u, 0x10u, 0, 0u); // ACK
+    send_host_tcp(hip, dip, 51235u, 80u, hseq2, dseq2 + 1u, 0x18u, big_hdr, (uint32_t)hpos);
+    hseq2 += (uint32_t)hpos;
+    const char *body2 = "{\"volume\":70,\"route\":\"hp\"}";
+    send_host_tcp(hip, dip, 51235u, 80u, hseq2, dseq2 + 1u, 0x18u, body2, 26u);
+    g_cap_cnt = 0;
+    http_server_poll();
+
+    saw_ok = 0;
+    for (uint32_t i = 0; i < g_cap_cnt; i++) {
+        uint32_t pay_off = 54u;
+        if (g_cap_len[i] > pay_off) {
+            char buf[600];
+            uint32_t n = g_cap_len[i] - pay_off;
+            if (n >= sizeof(buf)) n = sizeof(buf) - 1u;
+            memcpy(buf, g_cap[i] + pay_off, n);
+            buf[n] = 0;
+            if (strstr(buf, "\"volume\":70")) saw_ok = 1;
+        }
+    }
+    assert(saw_ok == 1);
+
+    // GET /files and GET /factory must both serve gzipped Web UI (200 OK + Content-Encoding: gzip)
+    const char *ui_paths[2] = {"/files", "/factory"};
+    for (int up = 0; up < 2; up++) {
+        g_cap_cnt = 0;
+        uint16_t sp = (uint16_t)(51240u + up);
+        uint32_t qs = 0x30000u + (uint32_t)up * 0x1000u;
+        send_host_tcp(hip, dip, sp, 80u, qs++, 0u, 0x02u, 0, 0u);
+        assert(g_cap_cnt == 1u);
+        uint32_t ds = rd32be(g_cap[0] + 38);
+        assert((g_cap[0][47] & 0x12u) == 0x12u);
+
+        char greq[64];
+        snprintf(greq, sizeof(greq), "GET %s HTTP/1.1\r\nHost: 192.0.2.199\r\n\r\n", ui_paths[up]);
+        g_cap_cnt = 0;
+        send_host_tcp(hip, dip, sp, 80u, qs, ds + 1u, 0x10u, 0, 0u);
+        send_host_tcp(hip, dip, sp, 80u, qs, ds + 1u, 0x18u, greq, (uint32_t)strlen(greq));
+        g_cap_cnt = 0;
+        http_server_poll();
+
+        int saw_gz = 0;
+        for (uint32_t i = 0; i < g_cap_cnt; i++) {
+            if (g_cap_len[i] > 54u) {
+                char buf[600];
+                uint32_t n = g_cap_len[i] - 54u;
+                if (n >= sizeof(buf)) n = sizeof(buf) - 1u;
+                memcpy(buf, g_cap[i] + 54u, n);
+                buf[n] = 0;
+                if (strstr(buf, "200 OK") && strstr(buf, "Content-Encoding: gzip")) saw_gz = 1;
+            }
+        }
+        assert(saw_gz == 1);
+    }
+
+    // RFC 6455 Sec-WebSocket-Accept exact test vector
+    char ws_acc[32];
+    http_ws_compute_accept("dGhlIHNhbXBsZSBub25jZQ==", ws_acc);
+    assert(strcmp(ws_acc, "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=") == 0);
+
+    // WebSocket HTTP Upgrade + masked text & binary frames -> unmasked JSON replies
+    g_cap_cnt = 0;
+    uint32_t ws_seq = 0x40000u;
+    send_host_tcp(hip, dip, 51250u, 80u, ws_seq++, 0u, 0x02u, 0, 0u);
+    assert(g_cap_cnt == 1u);
+    uint32_t ws_dseq = rd32be(g_cap[0] + 38);
+
+    const char *ws_req =
+        "GET /ws/upload HTTP/1.1\r\nHost: 192.0.2.199\r\n"
+        "Upgrade: websocket\r\nConnection: Upgrade\r\n"
+        "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+        "Sec-WebSocket-Version: 13\r\n\r\n";
+    g_cap_cnt = 0;
+    send_host_tcp(hip, dip, 51250u, 80u, ws_seq, ws_dseq + 1u, 0x10u, 0, 0u);
+    send_host_tcp(hip, dip, 51250u, 80u, ws_seq, ws_dseq + 1u, 0x18u, ws_req, (uint32_t)strlen(ws_req));
+    ws_seq += (uint32_t)strlen(ws_req);
+    g_cap_cnt = 0;
+    http_server_poll();
+
+    int saw_101 = 0;
+    for (uint32_t i = 0; i < g_cap_cnt; i++) {
+        if (g_cap_len[i] > 54u) {
+            char buf[600];
+            uint32_t n = g_cap_len[i] - 54u;
+            if (n >= sizeof(buf)) n = sizeof(buf) - 1u;
+            memcpy(buf, g_cap[i] + 54u, n);
+            buf[n] = 0;
+            if (strstr(buf, "101 Switching Protocols") &&
+                strstr(buf, "s3pPLMBiTxaQ9kYGzzhZRbK+xOo="))
+                saw_101 = 1;
+        }
+    }
+    assert(saw_101 == 1 && g_ws_mock_conn >= 0);
+
+    // Send masked Text frame {"op":"start"} + masked Binary frame "HELLO"
+    const uint8_t mk[4] = {0x12u, 0x34u, 0x56u, 0x78u};
+    const char *txt = "{\"op\":\"start\"}";
+    uint8_t ftxt[64];
+    uint32_t tlen = (uint32_t)strlen(txt);
+    ftxt[0] = 0x81u;
+    ftxt[1] = (uint8_t)(0x80u | tlen);
+    memcpy(ftxt + 2, mk, 4);
+    for (uint32_t k = 0; k < tlen; k++) ftxt[6 + k] = (uint8_t)txt[k] ^ mk[k & 3u];
+
+    const char *bin = "HELLO";
+    uint8_t fbin[16];
+    fbin[0] = 0x82u;
+    fbin[1] = 0x80u | 5u;
+    memcpy(fbin + 2, mk, 4);
+    for (uint32_t k = 0; k < 5u; k++) fbin[6 + k] = (uint8_t)bin[k] ^ mk[k & 3u];
+
+    uint8_t comb[80];
+    memcpy(comb, ftxt, 6u + tlen);
+    memcpy(comb + 6u + tlen, fbin, 11u);
+
+    g_cap_cnt = 0;
+    send_host_tcp(hip, dip, 51250u, 80u, ws_seq, ws_dseq + 1u, 0x18u, comb, 6u + tlen + 11u);
+    ws_seq += 6u + tlen + 11u;
+    g_cap_cnt = 0;
+    http_server_poll();
+    assert(g_ws_bin_len == 5u);
+
+    int saw_ready = 0, saw_ack = 0;
+    for (uint32_t i = 0; i < g_cap_cnt; i++) {
+        if (g_cap_len[i] > 56u) {
+            uint32_t plen = g_cap_len[i] - 54u;
+            for (uint32_t k = 0; k + 2u < plen; k++) {
+                if (g_cap[i][54u + k] == 0x81u) {
+                    uint8_t fl = g_cap[i][55u + k];
+                    if (k + 2u + fl <= plen) {
+                        char tmp[128];
+                        memcpy(tmp, &g_cap[i][56u + k], fl);
+                        tmp[fl] = 0;
+                        if (strstr(tmp, "\"op\":\"ready\"")) saw_ready = 1;
+                        if (strstr(tmp, "\"op\":\"ack\"")) saw_ack = 1;
+                    }
+                }
+            }
+        }
+    }
+    assert(saw_ready == 1 && saw_ack == 1);
+
+    // Send masked Close frame (0x88)
+    uint8_t fclose_fr[6] = {0x88u, 0x80u, 0x12u, 0x34u, 0x56u, 0x78u};
+    send_host_tcp(hip, dip, 51250u, 80u, ws_seq, ws_dseq + 1u, 0x18u, fclose_fr, sizeof(fclose_fr));
+    http_server_poll();
+    assert(g_ws_closed == 1);
 }
 
 static void test_parsers_and_slimproto(void)
@@ -262,9 +469,121 @@ static void test_parsers_and_slimproto(void)
     assert(proto_slim_audg_to_vol(32768u, 0u) == 50u);
     assert(proto_slim_audg_to_vol(65536u, 65536u) == 100u);
 
-    char qv[32];
+    char qv[64];
     assert(http_query_get_param("foo=1&name=sample.pmod&dry_run=1", "name", qv, sizeof(qv)) > 0);
     assert(strcmp(qv, "sample.pmod") == 0);
+    assert(http_query_get_param("path=%2FMusic%2FTest%20Track.flac&rescan=1", "path", qv, sizeof(qv)) > 0);
+    assert(strcmp(qv, "/Music/Test Track.flac") == 0);
+}
+
+typedef struct {
+    uint8_t *img;
+    uint32_t sectors;
+} mem_disk_t;
+
+static int mem_disk_read(void *ctx, uint32_t lba, uint32_t count, void *buf)
+{
+    mem_disk_t *d = (mem_disk_t *)ctx;
+    if (lba + count > d->sectors) return -1;
+    memcpy(buf, d->img + (size_t)lba * 512u, (size_t)count * 512u);
+    return 0;
+}
+
+static int mem_disk_write(void *ctx, uint32_t lba, uint32_t count, const void *buf)
+{
+    mem_disk_t *d = (mem_disk_t *)ctx;
+    if (lba + count > d->sectors) return -1;
+    memcpy(d->img + (size_t)lba * 512u, buf, (size_t)count * 512u);
+    return 0;
+}
+
+static int count_root_cb(const fat32_dirent_t *ent, void *user)
+{
+    int *cnt = (int *)user;
+    if (strcmp(ent->name, ".") != 0 && strcmp(ent->name, "..") != 0)
+        (*cnt)++;
+    return 0;
+}
+
+static void test_fat32_delete(void)
+{
+    FILE *fp = fopen("build/test_usb.img", "rb");
+    assert(fp != 0);
+    assert(fseek(fp, 0, SEEK_END) == 0);
+    long sz = ftell(fp);
+    assert(sz > 512 && (sz % 512) == 0);
+    assert(fseek(fp, 0, SEEK_SET) == 0);
+
+    mem_disk_t disk = { (uint8_t *)malloc((size_t)sz), (uint32_t)(sz / 512) };
+    assert(disk.img != 0);
+    assert(fread(disk.img, 1u, (size_t)sz, fp) == (size_t)sz);
+    fclose(fp);
+
+    fat32_fs_t fs;
+    assert(fat32_mount(&fs, mem_disk_read, &disk) == 0);
+    fat32_set_write_fn(&fs, mem_disk_write);
+
+    // Root and invalid paths must be rejected
+    assert(fat32_delete_recursive(&fs, "/") < 0);
+    assert(fat32_delete_recursive(&fs, "/does_not_exist.wav") < 0);
+
+    // Verify LFN file and nested folder exist before creation/deletion
+    fat32_file_t f;
+    assert(fat32_open(&fs, "/Long Track Name Two.flac", &f) == 0);
+    assert(fat32_open(&fs, "/panotune/modules/sample.pmod", &f) == 0);
+
+    // Create a multi-cluster LFN file (12,345 bytes) and verify readback + FAT1==FAT2
+    uint8_t up_src[12345];
+    for (uint32_t i = 0; i < sizeof(up_src); i++)
+        up_src[i] = (uint8_t)((i * 73u + 19u) & 0xFFu);
+    fat32_file_t wf;
+    assert(fat32_create(&fs, "/panotune/Uploaded Long Song.flac", &wf) == 0);
+    for (uint32_t off = 0; off < sizeof(up_src); off += 1000u) {
+        uint32_t n = (sizeof(up_src) - off > 1000u) ? 1000u : (uint32_t)(sizeof(up_src) - off);
+        assert(fat32_write(&fs, &wf, up_src + off, n) == (int)n);
+    }
+    assert(fat32_close(&fs, &wf) == 0);
+
+    fat32_fs_t fs_chk;
+    assert(fat32_mount(&fs_chk, mem_disk_read, &disk) == 0);
+    fat32_file_t rf;
+    assert(fat32_open(&fs_chk, "/panotune/Uploaded Long Song.flac", &rf) == 0);
+    assert(rf.size == sizeof(up_src));
+    uint8_t up_rb[12345];
+    assert(fat32_read(&fs_chk, &rf, up_rb, sizeof(up_rb)) == (int)sizeof(up_rb));
+    assert(memcmp(up_src, up_rb, sizeof(up_src)) == 0);
+
+    int root_cnt = 0;
+    assert(fat32_list_dir(&fs, "/", count_root_cb, &root_cnt) == 0);
+    assert(root_cnt == 3);
+
+    // Delete single LFN file
+    assert(fat32_delete_recursive(&fs, "/Long Track Name Two.flac") == 0);
+    assert(fat32_open(&fs, "/Long Track Name Two.flac", &f) < 0);
+
+    // Recursive delete nested folder /panotune -> modules -> sample.pmod
+    assert(fat32_delete_recursive(&fs, "/panotune") == 0);
+    assert(fat32_open(&fs, "/panotune/modules/sample.pmod", &f) < 0);
+
+    root_cnt = 0;
+    assert(fat32_list_dir(&fs, "/", count_root_cb, &root_cnt) == 0);
+    assert(root_cnt == 1); // Only /test_track1.wav remains
+    assert(fat32_open(&fs, "/test_track1.wav", &f) == 0);
+
+    // Verify FAT1 and FAT2 remain byte-identical after freeing clusters
+    size_t fat_bytes = (size_t)fs.fat_sz * 512u;
+    const uint8_t *fat1 = disk.img + (size_t)fs.fat_start_lba * 512u;
+    const uint8_t *fat2 = fat1 + fat_bytes;
+    assert(memcmp(fat1, fat2, fat_bytes) == 0);
+
+    // Remount from scratch to verify on-disk integrity
+    fat32_fs_t fs2;
+    assert(fat32_mount(&fs2, mem_disk_read, &disk) == 0);
+    root_cnt = 0;
+    assert(fat32_list_dir(&fs2, "/", count_root_cb, &root_cnt) == 0);
+    assert(root_cnt == 1);
+
+    free(disk.img);
 }
 
 int main(void)
@@ -272,6 +591,7 @@ int main(void)
     test_mdns_icmp_apipa();
     test_http_tcp_and_sse();
     test_parsers_and_slimproto();
-    printf("PASS: test_m5b_unit verified APIPA, ARP, ICMP, mDNS panotune.local, TCP HTTP/JSON, M3U/PLS, and SlimProto.\n");
+    test_fat32_delete();
+    printf("PASS: test_m5b_unit verified APIPA, ARP, ICMP, mDNS panotune.local, TCP HTTP/WS, FAT32 R/W/Delete, M3U/PLS, and SlimProto.\n");
     return 0;
 }

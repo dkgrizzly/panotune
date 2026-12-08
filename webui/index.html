@@ -26,15 +26,32 @@ label{font-size:.82rem;color:var(--mut);display:block;width:100%}
 .pill{font-size:.75rem;padding:2px 8px;border-radius:99px;background:#1e293b;color:var(--acc)}
 ul{list-style:none;padding:0;margin:6px 0;font-size:.85rem}
 li{padding:4px 0;border-bottom:1px solid #222d38;display:flex;justify-content:space-between;align-items:center}
+nav{display:flex;gap:8px;font-size:.9rem}
+nav a{color:var(--mut);text-decoration:none;padding:4px 10px;border-radius:6px;border:1px solid transparent}
+nav a.act{color:var(--fg);background:#1e293b;border-color:var(--bd)}
+.hd{display:none}
+.acts{display:flex;gap:6px;align-items:center}
+.del{padding:4px 7px;color:#f87171;display:inline-flex;align-items:center}
+.del:hover{border-color:#ef4444;background:#2f171b}
+.dng{background:#dc2626;border-color:#dc2626;color:#fff}
+.modbg{position:fixed;inset:0;background:rgba(0,0,0,.72);display:none;align-items:center;justify-content:center;padding:16px;z-index:99}
+.modbg.open{display:flex}
+.modbox{max-width:380px;width:100%}
 </style>
 </head>
 <body>
 <header>
-  <h1>PanoTune</h1>
+  <div style="display:flex;align-items:center;gap:14px">
+    <h1>PanoTune</h1>
+    <nav>
+      <a id="nav-main" href="/">Player</a>
+      <a id="nav-files" href="/files">USB Files</a>
+    </nav>
+  </div>
   <span id="netpill" class="pill">connecting...</span>
 </header>
 <div class="wrap">
-  <section class="card">
+  <section id="c-now" class="card hd">
     <h2>Now Playing</h2>
     <div class="meta">
       <div><strong id="title">Idle</strong></div>
@@ -51,7 +68,7 @@ li{padding:4px 0;border-bottom:1px solid #222d38;display:flex;justify-content:sp
     </div>
   </section>
 
-  <section class="card">
+  <section id="c-aud" class="card hd">
     <h2>Audio &amp; EQ (WM8750BL)</h2>
     <label>Volume: <span id="vol_v">85</span>%
       <input id="vol" type="range" min="0" max="100" value="85" onchange="sendAudio()">
@@ -72,7 +89,7 @@ li{padding:4px 0;border-bottom:1px solid #222d38;display:flex;justify-content:sp
     </div>
   </section>
 
-  <section class="card">
+  <section id="c-net" class="card hd">
     <h2>Network Streaming</h2>
     <label>HTTP / Icecast / M3U / PLS URL
       <input id="httpurl" placeholder="http://192.0.2.1:8000/radio.m3u">
@@ -89,24 +106,41 @@ li{padding:4px 0;border-bottom:1px solid #222d38;display:flex;justify-content:sp
     </div>
   </section>
 
-  <section class="card">
-    <h2>USB Library &amp; Modules (.pmod)</h2>
+  <section id="c-usb" class="card hd">
+    <h2>USB Library</h2>
+    <div id="usbstat" class="meta">Checking USB...</div>
     <div class="row">
-      <button onclick="loadUsb()">Refresh USB</button>
+      <button onclick="loadUsb(usbPath,1)">Refresh USB</button>
       <button onclick="post('/api/usb/play',{path:'builtin'})">Play Built-in Clip</button>
     </div>
+    <label>Upload File to Current Folder (WebSocket)
+      <input id="usbfile" type="file">
+    </label>
+    <div class="row">
+      <button class="pri" id="usbupbtn" onclick="uploadUsb()">Upload File</button>
+      <button id="usbcanbtn" class="hd" onclick="cancelUp()">Cancel</button>
+    </div>
+    <div class="row"><div class="bar"><div id="usbupbar" class="fill"></div></div></div>
+    <div id="usbupstat" class="meta"></div>
     <ul id="usblist"></ul>
-    <label>Upload Runtime Module (.pmod)
+  </section>
+
+  <section id="c-mod" class="card hd">
+    <h2>Runtime Modules (.pmod)</h2>
+    <label>Upload Runtime Module (.pmod via WebSocket)
       <input id="pmodfile" type="file" accept=".pmod">
     </label>
     <div class="row">
-      <button onclick="uploadPmod()">Upload .pmod</button>
+      <button class="pri" id="modupbtn" onclick="uploadPmod()">Upload .pmod</button>
+      <button id="modcanbtn" class="hd" onclick="cancelUp()">Cancel</button>
       <button onclick="loadMods()">Refresh Modules</button>
     </div>
+    <div class="row"><div class="bar"><div id="modupbar" class="fill"></div></div></div>
+    <div id="modupstat" class="meta"></div>
     <ul id="modlist"></ul>
   </section>
 
-  <section class="card">
+  <section id="c-fac" class="card hd">
     <h2>Factory Config (SPI Flash PTCF)</h2>
     <label>MAC Address <input id="cfgmac" placeholder="00:1C:02:BE:EF:99"></label>
     <label>Static IP (optional) <input id="cfgip" placeholder="0.0.0.0"></label>
@@ -115,16 +149,31 @@ li{padding:4px 0;border-bottom:1px solid #222d38;display:flex;justify-content:sp
     <div class="row">
       <button class="pri" onclick="saveCfg(0)">Save to Flash</button>
       <button onclick="saveCfg(1)">Validate (Dry Run)</button>
+      <button onclick="rebootDev()">Reboot</button>
     </div>
     <div id="cfgmsg" class="meta"></div>
   </section>
 </div>
+<div id="delmod" class="modbg" role="dialog" aria-modal="true" onclick="if(event.target===this)closeDel()">
+  <div class="card modbox">
+    <h2>Confirm Delete</h2>
+    <div id="deltxt" class="meta"></div>
+    <div id="delerr" class="meta" style="color:#f87171;margin-top:6px"></div>
+    <div class="row" style="justify-content:flex-end;margin-top:12px">
+      <button id="delcan" onclick="closeDel()">Cancel</button>
+      <button id="delgo" class="dng" onclick="confirmDel()">Delete</button>
+    </div>
+  </div>
+</div>
 <script>
 const g=id=>document.getElementById(id);
-let muted=0;
+let muted=0,usbPath='/',delTarget=null,activeWs=null;
+const TRASH_SVG='<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4h6v2"/></svg>';
+function fmtSz(n){return n>=1048576?(n/1048576).toFixed(1)+' MB':n>=1024?(n/1024).toFixed(1)+' KB':n+' B';}
+function isAudio(n){return /\.(wav|flac|mp3)$/i.test(n);}
 async function post(u,obj){
   const r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(obj)});
-  return r.json().catch(()=>({}));
+  return r.json().catch(()=>({ok:false,error:'http_'+r.status}));
 }
 function applyStatus(s){
   g('netpill').textContent=(s.ip||'-')+' ('+(s.mac||'')+')';
@@ -142,32 +191,157 @@ function sendAudio(){
   post('/api/audio',{volume:v,bass:b,treble:t,mute:muted,route:g('route').value});
 }
 function toggleMute(){muted=muted?0:1;sendAudio();}
-async function loadUsb(){
-  const d=await (await fetch('/api/usb/files')).json();
-  g('usblist').innerHTML=(d.files||[]).map(f=>`<li>${f}<button onclick="post('/api/usb/play',{path:'${f}'})">Play</button></li>`).join('')||'<li>No USB drive mounted</li>';
+async function loadUsb(path,rescan){
+  if(path)usbPath=path;
+  const d=await (await fetch('/api/usb/files?path='+encodeURIComponent(usbPath)+(rescan?'&rescan=1':''))).json();
+  const ul=g('usblist');ul.innerHTML='';
+  if(!d.mounted){
+    g('usbstat').textContent='No USB drive mounted (USB devs: '+(d.devs||0)+')';
+    ul.innerHTML='<li>No USB drive mounted</li>';
+    return;
+  }
+  const mb=Math.round((d.blocks||0)/2048);
+  const szTxt=mb>=1024?(mb/1024).toFixed(1)+' GB':mb+' MB';
+  g('usbstat').textContent='Mounted ('+szTxt+(d.vendor?', '+d.vendor:'')+') — '+(d.path||'/');
+  if((d.path||'/')!=='/'){
+    const parts=d.path.split('/').filter(Boolean);parts.pop();
+    const up='/'+parts.join('/');
+    const li=document.createElement('li');
+    const sp=document.createElement('span');sp.textContent='[DIR] ..';
+    const b=document.createElement('button');b.textContent='Up';b.onclick=()=>loadUsb(up,0);
+    li.append(sp,b);ul.append(li);
+  }
+  const ents=d.entries||[];
+  if(!ents.length){const li=document.createElement('li');li.textContent='(empty directory)';ul.append(li);return;}
+  for(const e of ents){
+    const li=document.createElement('li');
+    const sp=document.createElement('span');
+    sp.textContent=e.dir?('[DIR] '+e.name):(e.name+' ('+fmtSz(e.size||0)+')');
+    const acts=document.createElement('span');acts.className='acts';
+    if(e.dir){
+      const b=document.createElement('button');b.textContent='Open';b.onclick=()=>loadUsb(e.path,0);
+      acts.append(b);
+    }else if(isAudio(e.name)){
+      const b=document.createElement('button');b.textContent='Play';b.onclick=()=>post('/api/usb/play',{path:e.path});
+      acts.append(b);
+    }
+    const db=document.createElement('button');db.className='del';db.title='Delete';db.setAttribute('aria-label','Delete '+e.name);db.innerHTML=TRASH_SVG;
+    db.onclick=()=>askDel(e);
+    acts.append(db);
+    li.append(sp,acts);
+    ul.append(li);
+  }
 }
+function askDel(e){
+  delTarget=e;g('delerr').textContent='';g('delgo').disabled=false;g('delcan').disabled=false;
+  g('deltxt').textContent=(e.dir?'Delete folder "'+e.path+'"? This will permanently delete this folder and everything inside it.':'Delete file "'+e.path+'" permanently?');
+  g('delmod').classList.add('open');
+}
+function closeDel(){g('delmod').classList.remove('open');delTarget=null;}
+async function confirmDel(){
+  if(!delTarget)return;
+  g('delgo').disabled=true;g('delcan').disabled=true;g('delerr').textContent='Deleting...';
+  const r=await post('/api/usb/delete',{path:delTarget.path});
+  if(r.ok){closeDel();loadUsb(usbPath,0);}
+  else{g('delerr').textContent='Delete failed: '+(r.error||'err')+(r.rc!==undefined?' (rc='+r.rc+')':'');g('delgo').disabled=false;g('delcan').disabled=false;}
+}
+document.addEventListener('keydown',ev=>{if(ev.key==='Escape'&&g('delmod').classList.contains('open'))closeDel();});
 async function loadMods(){
   const d=await (await fetch('/api/modules')).json();
-  g('modlist').innerHTML=(d.modules||[]).map(m=>`<li>${m}<button onclick="post('/api/modules/unload',{name:'${m}'}).then(loadMods)">Unload</button></li>`).join('')||'<li>None loaded</li>';
+  const ul=g('modlist');ul.innerHTML='';
+  const mods=d.modules||[];
+  if(!mods.length){ul.innerHTML='<li>None loaded</li>';return;}
+  for(const m of mods){
+    const li=document.createElement('li');
+    const sp=document.createElement('span');sp.textContent=m;
+    const b=document.createElement('button');b.textContent='Unload';
+    b.onclick=()=>post('/api/modules/unload',{name:m}).then(loadMods);
+    li.append(sp,b);ul.append(li);
+  }
 }
-async function uploadPmod(){
+function cancelUp(){
+  if(activeWs&&activeWs.readyState===1)activeWs.send(JSON.stringify({op:'cancel'}));
+}
+function wsUpload(kind,path,file,btnId,canId,barId,statId,onDone){
+  if(!file||activeWs)return;
+  const btn=g(btnId),can=g(canId),bar=g(barId),st=g(statId);
+  btn.disabled=true;can.classList.remove('hd');bar.style.width='0%';st.textContent='Connecting...';
+  const proto=location.protocol==='https:'?'wss://':'ws://';
+  const ws=new WebSocket(proto+location.host+'/ws/upload');
+  activeWs=ws;
+  let off=0,chunk=4096,done=false;
+  const finishUi=msg=>{btn.disabled=false;can.classList.add('hd');if(msg)st.textContent=msg;if(activeWs===ws)activeWs=null;};
+  ws.onopen=()=>{ws.send(JSON.stringify({op:'start',kind,path,name:file.name,size:file.size}));};
+  ws.onmessage=async ev=>{
+    let m;try{m=JSON.parse(ev.data);}catch(_){return;}
+    if(!m.ok){done=true;ws.close();finishUi('Upload failed: '+(m.error||'err'));return;}
+    if(m.op==='cancelled'){done=true;ws.close();bar.style.width='0%';finishUi('Cancelled.');return;}
+    if(m.op==='done'){done=true;ws.close();bar.style.width='100%';finishUi('Uploaded '+fmtSz(m.written||file.size));if(onDone)onDone();return;}
+    if(m.op==='ready'){chunk=m.chunk||4096;}
+    if(m.op==='ready'||m.op==='ack'){
+      const wr=m.written||0,pct=file.size?Math.min(100,Math.round(wr*100/file.size)):100;
+      bar.style.width=pct+'%';st.textContent=fmtSz(wr)+' / '+fmtSz(file.size)+' ('+pct+'%)';
+      if(off<file.size){
+        const end=Math.min(file.size,off+chunk);
+        const ab=await file.slice(off,end).arrayBuffer();
+        off=end;
+        if(ws.readyState===1)ws.send(ab);
+      }else{
+        ws.send(JSON.stringify({op:'finish'}));
+      }
+    }
+  };
+  ws.onerror=()=>{if(!done){done=true;finishUi('WebSocket error.');}};
+  ws.onclose=()=>{if(!done){done=true;finishUi('Connection closed.');}};
+}
+function uploadUsb(){
+  const f=g('usbfile').files[0];if(!f)return;
+  const p=(usbPath==='/')?('/'+f.name):(usbPath+'/'+f.name);
+  wsUpload('usb',p,f,'usbupbtn','usbcanbtn','usbupbar','usbupstat',()=>{g('usbfile').value='';loadUsb(usbPath,0);});
+}
+function uploadPmod(){
   const f=g('pmodfile').files[0];if(!f)return;
-  await fetch('/api/modules/upload?name='+encodeURIComponent(f.name),{method:'POST',body:await f.arrayBuffer()});
-  loadMods();
+  wsUpload('pmod','/'+f.name,f,'modupbtn','modcanbtn','modupbar','modupstat',()=>{g('pmodfile').value='';loadMods();});
 }
 async function loadCfg(){
   const c=await (await fetch('/api/config')).json();
   g('cfgmac').value=c.mac||'';g('cfgip').value=c.ip||'0.0.0.0';
   g('cfgmask').value=c.mask||'255.255.255.0';g('cfggw').value=c.gw||'0.0.0.0';
+  g('cfgmsg').textContent=(c.valid?'PTCF valid':'PTCF unconfigured')+(c.rdid?' (SPI '+c.rdid+', SR='+c.rdsr+')':'');
 }
 async function saveCfg(dry){
-  const r=await post('/api/config/factory'+(dry?'?dry_run=1':''),{mac:g('cfgmac').value,ip:g('cfgip').value,mask:g('cfgmask').value,gw:g('cfggw').value,flags:g('cfgip').value&&g('cfgip').value!=='0.0.0.0'?1:0});
-  g('cfgmsg').textContent=JSON.stringify(r);
+  const mac=g('cfgmac').value.trim(),ip=g('cfgip').value.trim(),mask=g('cfgmask').value.trim(),gw=g('cfggw').value.trim();
+  const r=await post('/api/config/factory'+(dry?'?dry_run=1':''),{mac,ip,mask,gw,flags:ip&&ip!=='0.0.0.0'?1:0});
+  if(r.ok){
+    g('cfgmsg').textContent=r.dry_run?'Validated OK (dry run).':'Saved to SPI flash — click Reboot to apply new MAC.';
+    if(!r.dry_run)loadCfg();
+  }else{
+    g('cfgmsg').textContent='Error: '+JSON.stringify(r);
+  }
 }
+async function rebootDev(){
+  g('cfgmsg').textContent='Rebooting PanoTune...';
+  await post('/api/system/reboot',{});
+}
+const pg=location.pathname;
+const show=ids=>ids.forEach(id=>g(id).classList.remove('hd'));
 fetch('/api/status').then(r=>r.json()).then(applyStatus).catch(()=>{});
-loadMods();loadUsb();loadCfg();
-const es=new EventSource('/api/events');
-es.onmessage=e=>{try{applyStatus(JSON.parse(e.data));}catch(_){}};
+if(pg==='/factory'){
+  show(['c-fac']);
+  loadCfg();
+}else if(pg==='/files'){
+  g('nav-files').classList.add('act');
+  show(['c-usb','c-now']);
+  loadUsb('/',0);
+  const es=new EventSource('/api/events');
+  es.onmessage=e=>{try{applyStatus(JSON.parse(e.data));}catch(_){}};
+}else{
+  g('nav-main').classList.add('act');
+  show(['c-now','c-aud','c-net','c-mod']);
+  loadMods();
+  const es=new EventSource('/api/events');
+  es.onmessage=e=>{try{applyStatus(JSON.parse(e.data));}catch(_){}};
+}
 </script>
 </body>
 </html>

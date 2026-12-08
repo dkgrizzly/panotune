@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Clean-Room Read-Only FAT32 / FAT16 Filesystem with LFN Support
+// Clean-Room FAT32 / FAT16 Filesystem with LFN & Recursive Delete Support
 
 #include "fat32.h"
 
@@ -12,6 +12,20 @@ static uint32_t rd32le(const uint8_t *p)
 {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
            ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+}
+
+static void wr16le(uint8_t *p, uint16_t v)
+{
+    p[0] = (uint8_t)(v & 0xFFu);
+    p[1] = (uint8_t)(v >> 8);
+}
+
+static void wr32le(uint8_t *p, uint32_t v)
+{
+    p[0] = (uint8_t)(v & 0xFFu);
+    p[1] = (uint8_t)((v >> 8) & 0xFFu);
+    p[2] = (uint8_t)((v >> 16) & 0xFFu);
+    p[3] = (uint8_t)(v >> 24);
 }
 
 static void mem_zero(void *p, uint32_t n)
@@ -137,10 +151,12 @@ int fat32_mount(fat32_fs_t *fs, fat_read_sectors_fn_t read_fn, void *ctx)
     fs->sec_per_clus     = spc;
     fs->rsvd_sec         = rsvd;
     fs->fat_sz           = fat_sz;
+    fs->num_fats         = (num_fat >= 2u) ? (uint8_t)num_fat : 1u;
     fs->root_dir_sectors = rdir_s;
     fs->fat_start_lba    = part_lba + rsvd;
     fs->first_data_lba   = part_lba + rsvd + num_fat * fat_sz + rdir_s;
     fs->total_clusters   = nclus;
+    fs->alloc_hint       = 2u;
     fs->is_fat32         = (nclus >= 65525u || fsz16 == 0u) ? 1u : 0u;
 
     if (fs->is_fat32) {
@@ -153,6 +169,12 @@ int fat32_mount(fat32_fs_t *fs, fat_read_sectors_fn_t read_fn, void *ctx)
 
     fs->mounted = 1u;
     return 0;
+}
+
+void fat32_set_write_fn(fat32_fs_t *fs, fat_write_sectors_fn_t write_fn)
+{
+    if (fs)
+        fs->write_fn = write_fn;
 }
 
 static void decode_sfn(const uint8_t de[32], char out[FAT_MAX_NAME])
@@ -197,84 +219,141 @@ static void extract_lfn_part(const uint8_t de[32], char *lfn)
     }
 }
 
-static int scan_dir_cluster(fat32_fs_t *fs, uint32_t dir_clus,
-                            fat32_dir_cb_t cb, void *user)
+typedef struct {
+    uint32_t lba;
+    uint8_t  idx;
+} fat_slot_t;
+
+typedef int (*fat32_slot_cb_t)(const fat32_dirent_t *ent,
+                               const fat_slot_t *slots, uint8_t nslots,
+                               void *user);
+
+typedef struct {
+    char       lfn[FAT_MAX_NAME];
+    fat_slot_t slots[21];
+    uint8_t    nslots;
+    uint8_t    has_lfn;
+    uint8_t    is_fat32;
+} dir_scan_state_t;
+
+static int scan_dir_sector(const fat32_fs_t *fs, uint32_t lba, const uint8_t sec[512],
+                           dir_scan_state_t *st, fat32_slot_cb_t cb, void *user, int *eod)
+{
+    *eod = 0;
+    for (uint32_t e = 0u; e < 16u; e++) {
+        const uint8_t *de = sec + e * 32u;
+        if (de[0] == 0x00u) {
+            *eod = 1;
+            return 0;
+        }
+        if (de[0] == 0xE5u) {
+            st->has_lfn = 0u;
+            st->nslots  = 0u;
+            continue;
+        }
+        if (de[11] == 0x0Fu) {
+            if (de[0] & 0x40u) {
+                mem_zero(st->lfn, sizeof(st->lfn));
+                st->nslots = 0u;
+            }
+            extract_lfn_part(de, st->lfn);
+            if (st->nslots < 20u) {
+                st->slots[st->nslots].lba = lba;
+                st->slots[st->nslots].idx = (uint8_t)e;
+                st->nslots++;
+            }
+            st->has_lfn = 1u;
+            continue;
+        }
+        if (de[11] & 0x08u) {
+            st->has_lfn = 0u;
+            st->nslots  = 0u;
+            continue;
+        }
+
+        fat32_dirent_t ent;
+        if (st->has_lfn && st->lfn[0]) {
+            mem_copy(ent.name, st->lfn, FAT_MAX_NAME);
+            ent.name[FAT_MAX_NAME - 1u] = 0;
+        } else {
+            decode_sfn(de, ent.name);
+        }
+        ent.attr = de[11];
+        ent.first_cluster = fs->is_fat32
+            ? (((uint32_t)rd16le(de + 20) << 16) | rd16le(de + 26))
+            : (uint32_t)rd16le(de + 26);
+        ent.size = rd32le(de + 28);
+
+        st->slots[st->nslots].lba = lba;
+        st->slots[st->nslots].idx = (uint8_t)e;
+        uint8_t total_slots = (uint8_t)(st->nslots + 1u);
+
+        st->has_lfn = 0u;
+        st->nslots  = 0u;
+
+        int r = cb(&ent, st->slots, total_slots, user);
+        if (r != 0)
+            return r;
+    }
+    return 0;
+}
+
+static int scan_dir_slots(fat32_fs_t *fs, uint32_t dir_clus,
+                          fat32_slot_cb_t cb, void *user)
 {
     uint8_t sec[512];
-    char lfn[FAT_MAX_NAME];
-    uint8_t has_lfn = 0u;
-    mem_zero(lfn, sizeof(lfn));
+    dir_scan_state_t st;
+    mem_zero(&st, sizeof(st));
+    st.is_fat32 = fs->is_fat32;
 
     if (dir_clus == 0u && !fs->is_fat32) {
         for (uint32_t s = 0u; s < fs->root_dir_sectors; s++) {
-            if (fs->read_fn(fs->ctx, fs->root_dir_lba + s, 1u, sec) < 0)
+            uint32_t lba = fs->root_dir_lba + s;
+            if (fs->read_fn(fs->ctx, lba, 1u, sec) < 0)
                 return -1;
-            for (uint32_t e = 0u; e < 16u; e++) {
-                const uint8_t *de = sec + e * 32u;
-                if (de[0] == 0x00u) return 0;
-                if (de[0] == 0xE5u) { has_lfn = 0u; continue; }
-                if (de[11] == 0x0Fu) {
-                    if (de[0] & 0x40u) mem_zero(lfn, sizeof(lfn));
-                    extract_lfn_part(de, lfn);
-                    has_lfn = 1u;
-                    continue;
-                }
-                if (de[11] & 0x08u) { has_lfn = 0u; continue; }
-                fat32_dirent_t ent;
-                if (has_lfn && lfn[0]) {
-                    mem_copy(ent.name, lfn, FAT_MAX_NAME);
-                    ent.name[FAT_MAX_NAME - 1u] = 0;
-                } else {
-                    decode_sfn(de, ent.name);
-                }
-                has_lfn = 0u;
-                ent.attr = de[11];
-                ent.first_cluster = (uint32_t)rd16le(de + 26);
-                ent.size = rd32le(de + 28);
-                int r = cb(&ent, user);
-                if (r != 0)
-                    return r;
-            }
+            int eod = 0;
+            int r = scan_dir_sector(fs, lba, sec, &st, cb, user, &eod);
+            if (r != 0 || eod)
+                return r;
         }
         return 0;
     }
 
     uint32_t clus = (dir_clus == 0u) ? fs->root_clus : dir_clus;
     while (!is_eoc(fs, clus)) {
-        uint32_t lba = clus_to_lba(fs, clus);
+        uint32_t lba_base = clus_to_lba(fs, clus);
         for (uint32_t s = 0u; s < fs->sec_per_clus; s++) {
-            if (fs->read_fn(fs->ctx, lba + s, 1u, sec) < 0)
+            uint32_t lba = lba_base + s;
+            if (fs->read_fn(fs->ctx, lba, 1u, sec) < 0)
                 return -1;
-            for (uint32_t e = 0u; e < 16u; e++) {
-                const uint8_t *de = sec + e * 32u;
-                if (de[0] == 0x00u) return 0;
-                if (de[0] == 0xE5u) { has_lfn = 0u; continue; }
-                if (de[11] == 0x0Fu) {
-                    if (de[0] & 0x40u) mem_zero(lfn, sizeof(lfn));
-                    extract_lfn_part(de, lfn);
-                    has_lfn = 1u;
-                    continue;
-                }
-                if (de[11] & 0x08u) { has_lfn = 0u; continue; }
-                fat32_dirent_t ent;
-                if (has_lfn && lfn[0]) {
-                    mem_copy(ent.name, lfn, FAT_MAX_NAME);
-                    ent.name[FAT_MAX_NAME - 1u] = 0;
-                } else {
-                    decode_sfn(de, ent.name);
-                }
-                has_lfn = 0u;
-                ent.attr = de[11];
-                ent.first_cluster = ((uint32_t)rd16le(de + 20) << 16) | rd16le(de + 26);
-                ent.size = rd32le(de + 28);
-                int r = cb(&ent, user);
-                if (r != 0)
-                    return r;
-            }
+            int eod = 0;
+            int r = scan_dir_sector(fs, lba, sec, &st, cb, user, &eod);
+            if (r != 0 || eod)
+                return r;
         }
         clus = next_cluster(fs, clus);
     }
     return 0;
+}
+
+typedef struct {
+    fat32_dir_cb_t cb;
+    void          *user;
+} dir_wrap_ctx_t;
+
+static int dir_wrap_cb(const fat32_dirent_t *ent, const fat_slot_t *slots, uint8_t nslots, void *user)
+{
+    (void)slots;
+    (void)nslots;
+    dir_wrap_ctx_t *wc = (dir_wrap_ctx_t *)user;
+    return wc->cb(ent, wc->user);
+}
+
+static int scan_dir_cluster(fat32_fs_t *fs, uint32_t dir_clus,
+                            fat32_dir_cb_t cb, void *user)
+{
+    dir_wrap_ctx_t wc = { cb, user };
+    return scan_dir_slots(fs, dir_clus, dir_wrap_cb, &wc);
 }
 
 typedef struct {
@@ -365,6 +444,10 @@ int fat32_open(fat32_fs_t *fs, const char *path, fat32_file_t *file)
     file->cur_cluster   = ent.first_cluster;
     file->size          = ent.size;
     file->pos           = 0u;
+    file->dirent_lba    = 0u;
+    file->dirent_idx    = 0u;
+    file->writing       = 0u;
+    file->sec_fill      = 0u;
     return 0;
 }
 
@@ -404,4 +487,654 @@ int fat32_read(fat32_fs_t *fs, fat32_file_t *file, void *dst, uint32_t len)
             file->cur_cluster = next_cluster(fs, file->cur_cluster);
     }
     return (int)total;
+}
+
+static int flush_fat_sector(fat32_fs_t *fs, uint32_t fat_sec)
+{
+    uint32_t rel = fat_sec - fs->fat_start_lba;
+    for (uint8_t f = 0u; f < fs->num_fats; f++) {
+        if (fs->write_fn(fs->ctx, fs->fat_start_lba + (uint32_t)f * fs->fat_sz + rel, 1u, fs->fat_cache) < 0)
+            return -1;
+    }
+    return 0;
+}
+
+static int free_cluster_chain(fat32_fs_t *fs, uint32_t first_clus)
+{
+    if (first_clus < 2u || is_eoc(fs, first_clus))
+        return 0;
+
+    uint32_t cur       = first_clus;
+    uint32_t dirty_sec = 0xFFFFFFFFu;
+    uint32_t max_steps = fs->total_clusters + 2u;
+
+    while (!is_eoc(fs, cur) && cur >= 2u && max_steps-- > 0u) {
+        uint32_t fat_off = fs->is_fat32 ? (cur * 4u) : (cur * 2u);
+        uint32_t fat_sec = fs->fat_start_lba + (fat_off / 512u);
+        uint32_t ent_off = fat_off % 512u;
+
+        if (fs->fat_cache_lba != fat_sec) {
+            if (dirty_sec != 0xFFFFFFFFu) {
+                if (flush_fat_sector(fs, dirty_sec) < 0)
+                    return -1;
+                dirty_sec = 0xFFFFFFFFu;
+            }
+            if (fs->read_fn(fs->ctx, fat_sec, 1u, fs->fat_cache) < 0)
+                return -1;
+            fs->fat_cache_lba = fat_sec;
+        }
+
+        uint32_t nxt;
+        if (fs->is_fat32) {
+            uint32_t raw = rd32le(fs->fat_cache + ent_off);
+            nxt = raw & 0x0FFFFFFFu;
+            wr32le(fs->fat_cache + ent_off, raw & 0xF0000000u);
+        } else {
+            uint32_t raw = rd16le(fs->fat_cache + ent_off);
+            nxt = (raw >= 0xFFF8u) ? 0x0FFFFFFFu : raw;
+            wr16le(fs->fat_cache + ent_off, 0u);
+        }
+        dirty_sec = fat_sec;
+        cur = nxt;
+    }
+
+    if (dirty_sec != 0xFFFFFFFFu) {
+        if (flush_fat_sector(fs, dirty_sec) < 0)
+            return -1;
+    }
+    return 0;
+}
+
+static int mark_slots_deleted(fat32_fs_t *fs, const fat_slot_t *slots, uint8_t nslots)
+{
+    uint32_t done_mask = 0u;
+    uint8_t sec[512];
+    for (uint8_t i = 0u; i < nslots; i++) {
+        if (done_mask & (1u << i))
+            continue;
+        uint32_t target_lba = slots[i].lba;
+        if (fs->read_fn(fs->ctx, target_lba, 1u, sec) < 0)
+            return -1;
+        for (uint8_t j = i; j < nslots; j++) {
+            if (slots[j].lba == target_lba) {
+                sec[(uint32_t)slots[j].idx * 32u] = 0xE5u;
+                done_mask |= (1u << j);
+            }
+        }
+        if (fs->write_fn(fs->ctx, target_lba, 1u, sec) < 0)
+            return -1;
+    }
+    return 0;
+}
+
+typedef struct {
+    const char     *want_name;
+    uint32_t        want_clus;
+    int             match_mode; // 0 = first non-dot child, 1 = by name, 2 = by clus
+    fat32_dirent_t  ent;
+    fat_slot_t      slots[21];
+    uint8_t         nslots;
+    int             found;
+} slot_find_ctx_t;
+
+static int slot_find_cb(const fat32_dirent_t *ent, const fat_slot_t *slots, uint8_t nslots, void *user)
+{
+    slot_find_ctx_t *sc = (slot_find_ctx_t *)user;
+    if (str_eq_ci(ent->name, ".") || str_eq_ci(ent->name, ".."))
+        return 0;
+    int hit = 0;
+    if (sc->match_mode == 0)
+        hit = 1;
+    else if (sc->match_mode == 1)
+        hit = str_eq_ci(ent->name, sc->want_name);
+    else if (sc->match_mode == 2)
+        hit = ((ent->attr & 0x10u) != 0u && ent->first_cluster == sc->want_clus);
+
+    if (hit) {
+        sc->ent    = *ent;
+        sc->nslots = nslots;
+        for (uint8_t i = 0u; i < nslots && i < 21u; i++)
+            sc->slots[i] = slots[i];
+        sc->found = 1;
+        return 1;
+    }
+    return 0;
+}
+
+static int find_slot_in_dir(fat32_fs_t *fs, uint32_t dir_clus, slot_find_ctx_t *sc)
+{
+    sc->found  = 0;
+    sc->nslots = 0u;
+    int rc = scan_dir_slots(fs, dir_clus, slot_find_cb, sc);
+    if (rc < 0)
+        return rc;
+    return sc->found ? 1 : 0;
+}
+
+int fat32_delete_recursive(fat32_fs_t *fs, const char *path)
+{
+    if (!fs || !fs->mounted || !fs->write_fn || !path)
+        return -1;
+
+    const char *p = path;
+    while (*p == '/') p++;
+    if (*p == 0)
+        return -2; // Refusing to delete root
+
+    uint32_t parent_clus = fs->is_fat32 ? fs->root_clus : 0u;
+    slot_find_ctx_t target;
+    for (;;) {
+        char comp[FAT_MAX_NAME];
+        uint32_t n = 0u;
+        while (*p && *p != '/' && n + 1u < FAT_MAX_NAME)
+            comp[n++] = *p++;
+        comp[n] = 0;
+        while (*p == '/') p++;
+
+        if (str_eq_ci(comp, ".") || str_eq_ci(comp, "..") || comp[0] == 0)
+            return -2;
+
+        mem_zero(&target, sizeof(target));
+        target.want_name  = comp;
+        target.match_mode = 1;
+        int rc = find_slot_in_dir(fs, parent_clus, &target);
+        if (rc < 0)
+            return -1;
+        if (rc == 0)
+            return -3; // Not found
+
+        if (*p == 0)
+            break;
+        if ((target.ent.attr & 0x10u) == 0u)
+            return -4; // Non-dir intermediate path component
+        parent_clus = target.ent.first_cluster;
+    }
+
+    // Fast path: deleting a single regular file (or cluster-less empty directory entry)
+    if ((target.ent.attr & 0x10u) == 0u || target.ent.first_cluster < 2u) {
+        if (mark_slots_deleted(fs, target.slots, target.nslots) < 0)
+            return -5;
+        return free_cluster_chain(fs, target.ent.first_cluster);
+    }
+
+    // Iterative DFS directory wipe (no C recursion to protect the 7 KB scratchpad stack)
+    uint32_t dstack[20];
+    int sp = 0;
+    dstack[0] = target.ent.first_cluster;
+
+    slot_find_ctx_t child;
+    while (sp >= 0) {
+        mem_zero(&child, sizeof(child));
+        child.match_mode = 0;
+        int r = find_slot_in_dir(fs, dstack[sp], &child);
+        if (r < 0)
+            return -1;
+        if (r == 0) {
+            // Current directory dstack[sp] is now empty
+            if (sp == 0)
+                break;
+            uint32_t done_clus = dstack[sp];
+            uint32_t up_clus   = dstack[sp - 1];
+            mem_zero(&child, sizeof(child));
+            child.match_mode = 2;
+            child.want_clus  = done_clus;
+            if (find_slot_in_dir(fs, up_clus, &child) <= 0)
+                return -5;
+            if (mark_slots_deleted(fs, child.slots, child.nslots) < 0)
+                return -5;
+            if (free_cluster_chain(fs, done_clus) < 0)
+                return -5;
+            sp--;
+        } else if ((child.ent.attr & 0x10u) == 0u ||
+                   child.ent.first_cluster < 2u ||
+                   child.ent.first_cluster == dstack[sp]) {
+            if (mark_slots_deleted(fs, child.slots, child.nslots) < 0)
+                return -5;
+            if ((child.ent.attr & 0x10u) == 0u) {
+                if (free_cluster_chain(fs, child.ent.first_cluster) < 0)
+                    return -5;
+            }
+        } else {
+            if (sp + 1 >= (int)(sizeof(dstack) / sizeof(dstack[0])))
+                return -6;
+            dstack[++sp] = child.ent.first_cluster;
+        }
+    }
+
+    if (mark_slots_deleted(fs, target.slots, target.nslots) < 0)
+        return -5;
+    return free_cluster_chain(fs, target.ent.first_cluster);
+}
+
+static int load_fat_sector(fat32_fs_t *fs, uint32_t fat_sec)
+{
+    if (fs->fat_cache_lba != fat_sec) {
+        if (fs->read_fn(fs->ctx, fat_sec, 1u, fs->fat_cache) < 0)
+            return -1;
+        fs->fat_cache_lba = fat_sec;
+    }
+    return 0;
+}
+
+static int set_fat_entry(fat32_fs_t *fs, uint32_t clus, uint32_t val)
+{
+    uint32_t fat_off = fs->is_fat32 ? (clus * 4u) : (clus * 2u);
+    uint32_t fat_sec = fs->fat_start_lba + (fat_off / 512u);
+    uint32_t ent_off = fat_off % 512u;
+    if (load_fat_sector(fs, fat_sec) < 0)
+        return -1;
+    if (fs->is_fat32) {
+        uint32_t raw = rd32le(fs->fat_cache + ent_off);
+        wr32le(fs->fat_cache + ent_off, (raw & 0xF0000000u) | (val & 0x0FFFFFFFu));
+    } else {
+        wr16le(fs->fat_cache + ent_off, (uint16_t)(val & 0xFFFFu));
+    }
+    return flush_fat_sector(fs, fat_sec);
+}
+
+static uint32_t alloc_cluster(fat32_fs_t *fs)
+{
+    uint32_t limit = fs->total_clusters + 2u;
+    if (limit <= 2u)
+        return 0u;
+    uint32_t cur = (fs->alloc_hint >= 2u && fs->alloc_hint < limit) ? fs->alloc_hint : 2u;
+    for (uint32_t n = 0u; n < fs->total_clusters; n++) {
+        uint32_t fat_off = fs->is_fat32 ? (cur * 4u) : (cur * 2u);
+        uint32_t fat_sec = fs->fat_start_lba + (fat_off / 512u);
+        uint32_t ent_off = fat_off % 512u;
+        if (load_fat_sector(fs, fat_sec) < 0)
+            return 0u;
+        uint32_t val = fs->is_fat32
+            ? (rd32le(fs->fat_cache + ent_off) & 0x0FFFFFFFu)
+            : (uint32_t)rd16le(fs->fat_cache + ent_off);
+        if (val == 0u) {
+            uint32_t eoc = fs->is_fat32 ? 0x0FFFFFFFu : 0xFFFFu;
+            if (set_fat_entry(fs, cur, eoc) < 0)
+                return 0u;
+            fs->alloc_hint = (cur + 1u < limit) ? (cur + 1u) : 2u;
+            return cur;
+        }
+        cur++;
+        if (cur >= limit)
+            cur = 2u;
+    }
+    return 0u;
+}
+
+static int zero_cluster(fat32_fs_t *fs, uint32_t clus)
+{
+    uint8_t z[512];
+    mem_zero(z, sizeof(z));
+    uint32_t lba = clus_to_lba(fs, clus);
+    for (uint32_t s = 0u; s < fs->sec_per_clus; s++) {
+        if (fs->write_fn(fs->ctx, lba + s, 1u, z) < 0)
+            return -1;
+    }
+    return 0;
+}
+
+static int update_dirent(fat32_fs_t *fs, const fat32_file_t *file)
+{
+    if (!file->dirent_lba)
+        return -1;
+    uint8_t sec[512];
+    if (fs->read_fn(fs->ctx, file->dirent_lba, 1u, sec) < 0)
+        return -1;
+    uint8_t *de = sec + (uint32_t)file->dirent_idx * 32u;
+    wr16le(de + 20, fs->is_fat32 ? (uint16_t)(file->first_cluster >> 16) : 0u);
+    wr16le(de + 26, (uint16_t)(file->first_cluster & 0xFFFFu));
+    wr32le(de + 28, file->size);
+    return fs->write_fn(fs->ctx, file->dirent_lba, 1u, sec);
+}
+
+static uint8_t sfn_checksum(const uint8_t sfn[11])
+{
+    uint8_t s = 0u;
+    for (int i = 0; i < 11; i++)
+        s = (uint8_t)(((s & 1u) << 7) + (s >> 1) + sfn[i]);
+    return s;
+}
+
+static char upper_sfn_ch(char c)
+{
+    if (c >= 'a' && c <= 'z') c = (char)(c - ('a' - 'A'));
+    if ((c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' || c == '-')
+        return c;
+    return '_';
+}
+
+typedef struct {
+    const uint8_t *sfn;
+    int            found;
+} sfn_dup_ctx_t;
+
+static int sfn_dup_cb(const uint8_t de[32], void *user)
+{
+    sfn_dup_ctx_t *dc = (sfn_dup_ctx_t *)user;
+    for (int i = 0; i < 11; i++) {
+        if (de[i] != dc->sfn[i])
+            return 0;
+    }
+    dc->found = 1;
+    return 1;
+}
+
+static int scan_raw_sfn(fat32_fs_t *fs, uint32_t dir_clus, int (*cb)(const uint8_t[32], void *), void *user)
+{
+    uint8_t sec[512];
+    if (dir_clus == 0u && !fs->is_fat32) {
+        for (uint32_t s = 0u; s < fs->root_dir_sectors; s++) {
+            if (fs->read_fn(fs->ctx, fs->root_dir_lba + s, 1u, sec) < 0) return -1;
+            for (uint32_t e = 0u; e < 16u; e++) {
+                const uint8_t *de = sec + e * 32u;
+                if (de[0] == 0x00u) return 0;
+                if (de[0] == 0xE5u || de[11] == 0x0Fu || (de[11] & 0x08u)) continue;
+                int r = cb(de, user);
+                if (r != 0) return r;
+            }
+        }
+        return 0;
+    }
+    uint32_t clus = (dir_clus == 0u) ? fs->root_clus : dir_clus;
+    while (!is_eoc(fs, clus)) {
+        uint32_t lba_base = clus_to_lba(fs, clus);
+        for (uint32_t s = 0u; s < fs->sec_per_clus; s++) {
+            if (fs->read_fn(fs->ctx, lba_base + s, 1u, sec) < 0) return -1;
+            for (uint32_t e = 0u; e < 16u; e++) {
+                const uint8_t *de = sec + e * 32u;
+                if (de[0] == 0x00u) return 0;
+                if (de[0] == 0xE5u || de[11] == 0x0Fu || (de[11] & 0x08u)) continue;
+                int r = cb(de, user);
+                if (r != 0) return r;
+            }
+        }
+        clus = next_cluster(fs, clus);
+    }
+    return 0;
+}
+
+static void generate_unique_sfn(fat32_fs_t *fs, uint32_t parent_clus, const char *name, uint8_t sfn[11])
+{
+    const char *dot = 0;
+    for (const char *p = name; *p; p++) {
+        if (*p == '.') dot = p;
+    }
+    if (dot == name) dot = 0;
+
+    uint8_t base[6];
+    int blen = 0;
+    for (const char *p = name; *p && (!dot || p < dot) && blen < 6; p++) {
+        if (*p == ' ' || *p == '.') continue;
+        base[blen++] = (uint8_t)upper_sfn_ch(*p);
+    }
+    if (blen == 0) { base[0] = 'F'; base[1] = 'I'; base[2] = 'L'; blen = 3; }
+
+    uint8_t ext[3] = {' ', ' ', ' '};
+    if (dot) {
+        int el = 0;
+        for (const char *p = dot + 1; *p && el < 3; p++) {
+            if (*p == ' ') continue;
+            ext[el++] = (uint8_t)upper_sfn_ch(*p);
+        }
+    }
+
+    for (uint32_t idx = 1u; idx <= 99u; idx++) {
+        for (int i = 0; i < 8; i++) sfn[i] = ' ';
+        for (int i = 0; i < 3; i++) sfn[8 + i] = ext[i];
+        int maxb = (idx >= 10u) ? 5 : 6;
+        int bi = (blen < maxb) ? blen : maxb;
+        for (int i = 0; i < bi; i++) sfn[i] = base[i];
+        sfn[bi++] = '~';
+        if (idx >= 10u) sfn[bi++] = (uint8_t)('0' + (idx / 10u));
+        sfn[bi] = (uint8_t)('0' + (idx % 10u));
+
+        sfn_dup_ctx_t dc = { sfn, 0 };
+        if (scan_raw_sfn(fs, parent_clus, sfn_dup_cb, &dc) >= 0 && !dc.found)
+            return;
+    }
+}
+
+static void format_lfn_entry(uint8_t de[32], const char *name, uint32_t name_len,
+                             uint8_t seq, int is_last, uint8_t cksum)
+{
+    static const uint8_t off[13] = {
+        1u, 3u, 5u, 7u, 9u, 14u, 16u, 18u, 20u, 22u, 24u, 28u, 30u
+    };
+    mem_zero(de, 32u);
+    de[0]  = (uint8_t)(seq | (is_last ? 0x40u : 0x00u));
+    de[11] = 0x0Fu;
+    de[13] = cksum;
+    uint32_t base = ((uint32_t)seq - 1u) * 13u;
+    for (uint32_t i = 0u; i < 13u; i++) {
+        uint32_t pos = base + i;
+        uint16_t uc;
+        if (pos < name_len)      uc = (uint16_t)(uint8_t)name[pos];
+        else if (pos == name_len) uc = 0x0000u;
+        else                      uc = 0xFFFFu;
+        wr16le(de + off[i], uc);
+    }
+}
+
+static int alloc_dir_slots(fat32_fs_t *fs, uint32_t dir_clus, uint8_t need, fat_slot_t *out)
+{
+    uint8_t sec[512];
+    uint8_t run = 0u;
+    uint32_t last_clus = dir_clus;
+
+    if (dir_clus == 0u && !fs->is_fat32) {
+        for (uint32_t s = 0u; s < fs->root_dir_sectors; s++) {
+            uint32_t lba = fs->root_dir_lba + s;
+            if (fs->read_fn(fs->ctx, lba, 1u, sec) < 0) return -1;
+            for (uint32_t e = 0u; e < 16u; e++) {
+                uint8_t tag = sec[e * 32u];
+                if (tag == 0x00u || tag == 0xE5u) {
+                    out[run].lba = lba;
+                    out[run].idx = (uint8_t)e;
+                    if (++run == need)
+                        return 0;
+                } else {
+                    run = 0u;
+                }
+            }
+        }
+        return -1;
+    }
+
+    uint32_t clus = (dir_clus == 0u) ? fs->root_clus : dir_clus;
+    while (!is_eoc(fs, clus)) {
+        last_clus = clus;
+        uint32_t lba_base = clus_to_lba(fs, clus);
+        for (uint32_t s = 0u; s < fs->sec_per_clus; s++) {
+            uint32_t lba = lba_base + s;
+            if (fs->read_fn(fs->ctx, lba, 1u, sec) < 0) return -1;
+            for (uint32_t e = 0u; e < 16u; e++) {
+                uint8_t tag = sec[e * 32u];
+                if (tag == 0x00u || tag == 0xE5u) {
+                    out[run].lba = lba;
+                    out[run].idx = (uint8_t)e;
+                    if (++run == need)
+                        return 0;
+                } else {
+                    run = 0u;
+                }
+            }
+        }
+        clus = next_cluster(fs, clus);
+    }
+
+    // Grow cluster-backed directory by 1 zeroed cluster
+    if (last_clus < 2u)
+        return -1;
+    uint32_t nc = alloc_cluster(fs);
+    if (nc == 0u || zero_cluster(fs, nc) < 0 || set_fat_entry(fs, last_clus, nc) < 0)
+        return -1;
+    uint32_t nlba = clus_to_lba(fs, nc);
+    for (uint32_t e = 0u; e < 16u && run < need; e++) {
+        out[run].lba = nlba;
+        out[run].idx = (uint8_t)e;
+        run++;
+    }
+    return (run == need) ? 0 : -1;
+}
+
+static int write_dir_entries(fat32_fs_t *fs, const fat_slot_t *slots, uint8_t n_lfn,
+                             const char *name, uint32_t name_len, const uint8_t sfn[11])
+{
+    uint8_t need = (uint8_t)(n_lfn + 1u);
+    uint8_t cksum = sfn_checksum(sfn);
+    uint32_t done_mask = 0u;
+    uint8_t sec[512];
+
+    for (uint8_t i = 0u; i < need; i++) {
+        if (done_mask & (1u << i))
+            continue;
+        uint32_t lba = slots[i].lba;
+        if (fs->read_fn(fs->ctx, lba, 1u, sec) < 0)
+            return -1;
+        for (uint8_t j = i; j < need; j++) {
+            if (slots[j].lba != lba)
+                continue;
+            uint8_t *de = sec + (uint32_t)slots[j].idx * 32u;
+            if (j < n_lfn) {
+                uint8_t seq = (uint8_t)(n_lfn - j);
+                format_lfn_entry(de, name, name_len, seq, (j == 0u), cksum);
+            } else {
+                mem_zero(de, 32u);
+                mem_copy(de, sfn, 11u);
+                de[11] = 0x20u; // Archive file attribute
+            }
+            done_mask |= (1u << j);
+        }
+        if (fs->write_fn(fs->ctx, lba, 1u, sec) < 0)
+            return -1;
+    }
+    return 0;
+}
+
+int fat32_create(fat32_fs_t *fs, const char *path, fat32_file_t *file)
+{
+    if (!fs || !fs->mounted || !fs->write_fn || !path || !file)
+        return -1;
+
+    const char *p = path;
+    while (*p == '/') p++;
+    if (*p == 0)
+        return -2;
+
+    uint32_t parent_clus = fs->is_fat32 ? fs->root_clus : 0u;
+    char fname[FAT_MAX_NAME];
+    for (;;) {
+        uint32_t n = 0u;
+        while (*p && *p != '/' && n + 1u < FAT_MAX_NAME)
+            fname[n++] = *p++;
+        fname[n] = 0;
+        while (*p == '/') p++;
+        if (fname[0] == 0 || str_eq_ci(fname, ".") || str_eq_ci(fname, ".."))
+            return -2;
+
+        slot_find_ctx_t hit;
+        mem_zero(&hit, sizeof(hit));
+        hit.want_name  = fname;
+        hit.match_mode = 1;
+        int rc = find_slot_in_dir(fs, parent_clus, &hit);
+        if (rc < 0)
+            return -1;
+
+        if (*p == 0) {
+            if (rc > 0) {
+                if (hit.ent.attr & 0x10u)
+                    return -4; // Path is an existing directory
+                if (fat32_delete_recursive(fs, path) < 0)
+                    return -5;
+            }
+            break;
+        }
+        if (rc == 0 || (hit.ent.attr & 0x10u) == 0u)
+            return -3; // Parent dir missing
+        parent_clus = hit.ent.first_cluster;
+    }
+
+    uint32_t flen = 0u;
+    while (fname[flen]) flen++;
+    uint8_t n_lfn = (uint8_t)((flen + 12u) / 13u);
+    if (n_lfn == 0u) n_lfn = 1u;
+    if (n_lfn > 20u) return -2;
+
+    uint8_t sfn[11];
+    generate_unique_sfn(fs, parent_clus, fname, sfn);
+
+    fat_slot_t slots[21];
+    if (alloc_dir_slots(fs, parent_clus, (uint8_t)(n_lfn + 1u), slots) < 0)
+        return -6;
+    if (write_dir_entries(fs, slots, n_lfn, fname, flen, sfn) < 0)
+        return -6;
+
+    mem_zero(file, sizeof(*file));
+    file->dirent_lba = slots[n_lfn].lba;
+    file->dirent_idx = slots[n_lfn].idx;
+    file->writing    = 1u;
+    return 0;
+}
+
+static int flush_write_sector(fat32_fs_t *fs, fat32_file_t *file, uint32_t valid_bytes)
+{
+    if (valid_bytes < 512u)
+        mem_zero(file->sec_buf + valid_bytes, 512u - valid_bytes);
+    uint32_t sec_idx = (file->pos / 512u) % fs->sec_per_clus;
+    if (file->first_cluster == 0u) {
+        uint32_t c = alloc_cluster(fs);
+        if (c == 0u)
+            return -1;
+        file->first_cluster = c;
+        file->cur_cluster   = c;
+        if (update_dirent(fs, file) < 0)
+            return -1;
+    } else if (sec_idx == 0u && file->pos > 0u) {
+        uint32_t nc = alloc_cluster(fs);
+        if (nc == 0u || set_fat_entry(fs, file->cur_cluster, nc) < 0)
+            return -1;
+        file->cur_cluster = nc;
+    }
+    uint32_t lba = clus_to_lba(fs, file->cur_cluster) + sec_idx;
+    if (fs->write_fn(fs->ctx, lba, 1u, file->sec_buf) < 0)
+        return -1;
+    file->pos     += valid_bytes;
+    file->sec_fill = 0u;
+    return 0;
+}
+
+int fat32_write(fat32_fs_t *fs, fat32_file_t *file, const void *src, uint32_t len)
+{
+    if (!fs || !fs->mounted || !fs->write_fn || !file || !file->writing)
+        return -1;
+    const uint8_t *in = (const uint8_t *)src;
+    uint32_t written = 0u;
+    while (written < len) {
+        uint32_t room = 512u - file->sec_fill;
+        uint32_t take = ((len - written) < room) ? (len - written) : room;
+        mem_copy(file->sec_buf + file->sec_fill, in + written, take);
+        file->sec_fill += (uint16_t)take;
+        file->size     += take;
+        written        += take;
+        if (file->sec_fill == 512u) {
+            if (flush_write_sector(fs, file, 512u) < 0)
+                return -1;
+        }
+    }
+    return (int)written;
+}
+
+int fat32_close(fat32_fs_t *fs, fat32_file_t *file)
+{
+    if (!fs || !file)
+        return -1;
+    if (!file->writing)
+        return 0;
+    if (file->sec_fill > 0u) {
+        if (flush_write_sector(fs, file, file->sec_fill) < 0)
+            return -1;
+    }
+    int rc = update_dirent(fs, file);
+    file->writing = 0u;
+    return rc;
 }

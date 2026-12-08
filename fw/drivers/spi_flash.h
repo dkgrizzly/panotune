@@ -8,6 +8,9 @@
 #include "panotune_regs.h"
 
 void     spi_flash_read(uint32_t addr, uint8_t *dst, uint32_t len);
+uint8_t  spi_flash_wakeup(void);
+uint32_t spi_flash_rdid(void);
+uint8_t  spi_flash_rdsr(void);
 uint32_t spi_flash_crc32(const uint8_t *data, uint32_t len);
 int      ptcf_validate_mac(const uint8_t mac[6]);
 int      ptcf_load(panotune_cfg_t *cfg);

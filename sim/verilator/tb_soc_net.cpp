@@ -330,7 +330,7 @@ int main(int argc, char **argv)
         http_cli.start_client(phy, cli_port++, 80, std::move(p));
     };
 
-    for (uint64_t cyc = 0; cyc < 18000000ULL && st != S_DONE; cyc++) {
+    for (uint64_t cyc = 0; cyc < 24000000ULL && st != S_DONE; cyc++) {
         if (cyc == 10) top->rst_n = 1;
         for (uint32_t p = 0; p < 8u; p++) {
             mclk_acc += mclk_inc;
@@ -467,6 +467,8 @@ int main(int argc, char **argv)
                                 if (plen > 0 && seq == c->rcv_nxt) {
                                     c->rx.insert(c->rx.end(), pay, pay + plen);
                                     c->rcv_nxt += static_cast<uint32_t>(plen);
+                                    phy.queue_frame(build_tcp(c->sport, c->dport, c->snd_nxt, c->rcv_nxt, 0x10, nullptr, 0));
+                                } else if (plen > 0) {
                                     phy.queue_frame(build_tcp(c->sport, c->dport, c->snd_nxt, c->rcv_nxt, 0x10, nullptr, 0));
                                 }
                                 if (fl & 0x01) {

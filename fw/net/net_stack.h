@@ -6,7 +6,7 @@
 
 #include <stdint.h>
 
-#define NET_MAX_TCP_SOCKS   8u
+#define NET_MAX_TCP_SOCKS   10u
 #define NET_TCP_RX_SIZE     32768u
 #define NET_TCP_TX_SIZE     16384u
 #define NET_RING_ARENA_BASE 0x40300000u

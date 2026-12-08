@@ -54,7 +54,7 @@ static inline uint8_t spi_xfer8(uint8_t v)
 
 static void spi_begin_read(uint32_t flash_addr)
 {
-    REG_SPI_CTRL = (1u << 8) | SPI_CS_ASSERT; // 12.5 MHz, CS# asserted
+    REG_SPI_CTRL = (1u << 8) | SPI_CS_ASSERT; // 12.5 MHz @ 25 MHz? Wait: div=1 gives 6.25 MHz @ 25 MHz
     (void)spi_xfer8(0x03u);
     (void)spi_xfer8((uint8_t)(flash_addr >> 16));
     (void)spi_xfer8((uint8_t)(flash_addr >> 8));
@@ -64,6 +64,26 @@ static void spi_begin_read(uint32_t flash_addr)
 static void spi_end(void)
 {
     REG_SPI_CTRL = (1u << 8);
+}
+
+static void spi_wakeup(void)
+{
+    REG_SPI_CTRL = (1u << 8) | SPI_CS_ASSERT;
+    (void)spi_xfer8(0xFFu);
+    spi_end();
+    uint32_t t0 = REG_TIME_US_LO;
+    while ((REG_TIME_US_LO - t0) < 10u) {
+    }
+    REG_SPI_CTRL = (1u << 8) | SPI_CS_ASSERT;
+    (void)spi_xfer8(0xABu);
+    (void)spi_xfer8(0x00u);
+    (void)spi_xfer8(0x00u);
+    (void)spi_xfer8(0x00u);
+    (void)spi_xfer8(0xFFu);
+    spi_end();
+    t0 = REG_TIME_US_LO;
+    while ((REG_TIME_US_LO - t0) < 100u) {
+    }
 }
 
 static void spi_read_buf(uint32_t flash_addr, uint8_t *dst, uint32_t len)
@@ -265,6 +285,7 @@ void boot_main(void)
     }
 
     lpddr_calibrate();
+    spi_wakeup();
 
     uint8_t mac[6];
     load_mac_from_flash(mac);

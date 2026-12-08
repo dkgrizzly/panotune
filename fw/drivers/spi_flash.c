@@ -11,9 +11,39 @@ static inline uint8_t flash_xfer8(uint8_t v)
     return (uint8_t)REG_SPI_TXRX;
 }
 
+static inline void flash_delay_us(uint32_t us)
+{
+    uint32_t t0 = REG_TIME_US_LO;
+    while ((REG_TIME_US_LO - t0) < us) {
+    }
+}
+
 static inline void flash_cs(int assert)
 {
-    REG_SPI_CTRL = (1u << 8) | (assert ? SPI_CS_ASSERT : 0u);
+    REG_SPI_CTRL = (2u << 8) | (assert ? SPI_CS_ASSERT : 0u);
+    if (!assert)
+        flash_delay_us(1u);
+}
+
+static int g_flash_woken = 0;
+
+uint8_t spi_flash_wakeup(void)
+{
+    flash_cs(1);
+    (void)flash_xfer8(0xFFu);
+    flash_cs(0);
+    flash_delay_us(10u);
+
+    flash_cs(1);
+    (void)flash_xfer8(0xABu); // Release from Deep Power-Down / Read Electronic Signature
+    (void)flash_xfer8(0x00u);
+    (void)flash_xfer8(0x00u);
+    (void)flash_xfer8(0x00u);
+    uint8_t sig = flash_xfer8(0xFFu);
+    flash_cs(0);
+    flash_delay_us(100u);
+    g_flash_woken = 1;
+    return sig;
 }
 
 uint32_t spi_flash_crc32(const uint8_t *data, uint32_t len)
@@ -51,13 +81,29 @@ void spi_flash_read(uint32_t addr, uint8_t *dst, uint32_t len)
     flash_cs(0);
 }
 
-static uint8_t flash_rdsr(void)
+uint8_t spi_flash_rdsr(void)
 {
     flash_cs(1);
     (void)flash_xfer8(0x05u);
     uint8_t sr = flash_xfer8(0xFFu);
     flash_cs(0);
     return sr;
+}
+
+uint32_t spi_flash_rdid(void)
+{
+    flash_cs(1);
+    (void)flash_xfer8(0x9Fu);
+    uint8_t b0 = flash_xfer8(0xFFu);
+    uint8_t b1 = flash_xfer8(0xFFu);
+    uint8_t b2 = flash_xfer8(0xFFu);
+    flash_cs(0);
+    return ((uint32_t)b0 << 16) | ((uint32_t)b1 << 8) | b2;
+}
+
+static uint8_t flash_rdsr(void)
+{
+    return spi_flash_rdsr();
 }
 
 static void flash_wren(void)
@@ -82,6 +128,8 @@ int ptcf_load(panotune_cfg_t *cfg)
 {
     if (!cfg)
         return -1;
+    if (!g_flash_woken)
+        (void)spi_flash_wakeup();
     spi_flash_read(PTCF_FLASH_OFFSET, (uint8_t *)cfg, (uint32_t)sizeof(*cfg));
     if (cfg->magic != PTCF_MAGIC || cfg->version != PTCF_VERSION)
         return -2;
@@ -109,6 +157,16 @@ int ptcf_save(const panotune_cfg_t *cfg_in, int dry_run)
 
     // Hard-locked solely to PTCF_FLASH_OFFSET (0x0F0000); bitstream/fw sectors are untouched.
     const uint32_t addr = PTCF_FLASH_OFFSET;
+
+    if ((spi_flash_rdsr() & 0x1Cu) != 0u) {
+        flash_wren();
+        flash_cs(1);
+        (void)flash_xfer8(0x01u); // WRSR: clear BP2..BP0 block protect bits
+        (void)flash_xfer8(0x00u);
+        flash_cs(0);
+        if (flash_wait_ready(50000u) != 0 || (spi_flash_rdsr() & 0x1Cu) != 0u)
+            return -6;
+    }
 
     flash_wren();
     flash_cs(1);
