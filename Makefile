@@ -405,6 +405,87 @@ test-m5b-net: fw-boot fw-usb fw-modules fw-net
 		--Mdir $(BUILD_DIR)/obj_m5b_net -o tb_soc_net
 	$(BUILD_DIR)/obj_m5b_net/tb_soc_net
 
+OPUS_INC := -Ifw/third_party/opus -Ifw/third_party/opus/include \
+	-Ifw/third_party/opus/celt -Ifw/third_party/opus/silk -Ifw/third_party/opus/silk/fixed
+OPUS_DEFS := -DHAVE_CONFIG_H
+
+OPUS_HOT_SRCS := \
+	fw/third_party/opus/celt/bands.c \
+	fw/third_party/opus/celt/celt.c \
+	fw/third_party/opus/celt/cwrs.c \
+	fw/third_party/opus/celt/entcode.c \
+	fw/third_party/opus/celt/entdec.c \
+	fw/third_party/opus/celt/kiss_fft.c \
+	fw/third_party/opus/celt/laplace.c \
+	fw/third_party/opus/celt/mathops.c \
+	fw/third_party/opus/celt/mdct.c \
+	fw/third_party/opus/celt/rate.c \
+	fw/third_party/opus/celt/vq.c \
+	fw/third_party/opus/silk/decode_core.c
+
+OPUS_COLD_SRCS := \
+	fw/third_party/opus/src/opus.c \
+	fw/third_party/opus/src/opus_decoder.c \
+	fw/third_party/opus/celt/celt_decoder.c \
+	fw/third_party/opus/celt/celt_lpc.c \
+	fw/third_party/opus/celt/pitch.c \
+	fw/third_party/opus/celt/quant_bands.c \
+	fw/third_party/opus/celt/modes.c \
+	fw/third_party/opus/celt/entenc.c \
+	fw/third_party/opus/silk/CNG.c \
+	fw/third_party/opus/silk/PLC.c \
+	fw/third_party/opus/silk/NLSF_decode.c \
+	fw/third_party/opus/silk/NLSF_stabilize.c \
+	fw/third_party/opus/silk/NLSF_unpack.c \
+	fw/third_party/opus/silk/NLSF2A.c \
+	fw/third_party/opus/silk/LPC_analysis_filter.c \
+	fw/third_party/opus/silk/LPC_inv_pred_gain.c \
+	fw/third_party/opus/silk/LPC_fit.c \
+	fw/third_party/opus/silk/bwexpander.c \
+	fw/third_party/opus/silk/bwexpander_32.c \
+	fw/third_party/opus/silk/check_control_input.c \
+	fw/third_party/opus/silk/code_signs.c \
+	fw/third_party/opus/silk/dec_API.c \
+	fw/third_party/opus/silk/decode_frame.c \
+	fw/third_party/opus/silk/decode_indices.c \
+	fw/third_party/opus/silk/decode_parameters.c \
+	fw/third_party/opus/silk/decode_pitch.c \
+	fw/third_party/opus/silk/decode_pulses.c \
+	fw/third_party/opus/silk/decoder_set_fs.c \
+	fw/third_party/opus/silk/gain_quant.c \
+	fw/third_party/opus/silk/init_decoder.c \
+	fw/third_party/opus/silk/log2lin.c \
+	fw/third_party/opus/silk/lin2log.c \
+	fw/third_party/opus/silk/pitch_est_tables.c \
+	fw/third_party/opus/silk/resampler.c \
+	fw/third_party/opus/silk/resampler_down2.c \
+	fw/third_party/opus/silk/resampler_down2_3.c \
+	fw/third_party/opus/silk/resampler_private_AR2.c \
+	fw/third_party/opus/silk/resampler_private_IIR_FIR.c \
+	fw/third_party/opus/silk/resampler_private_down_FIR.c \
+	fw/third_party/opus/silk/resampler_private_up2_HQ.c \
+	fw/third_party/opus/silk/resampler_rom.c \
+	fw/third_party/opus/silk/shell_coder.c \
+	fw/third_party/opus/silk/sigm_Q15.c \
+	fw/third_party/opus/silk/sort.c \
+	fw/third_party/opus/silk/stereo_MS_to_LR.c \
+	fw/third_party/opus/silk/stereo_decode_pred.c \
+	fw/third_party/opus/silk/sum_sqr_shift.c \
+	fw/third_party/opus/silk/table_LSF_cos.c \
+	fw/third_party/opus/silk/tables_LTP.c \
+	fw/third_party/opus/silk/tables_NLSF_CB_NB_MB.c \
+	fw/third_party/opus/silk/tables_NLSF_CB_WB.c \
+	fw/third_party/opus/silk/tables_gain.c \
+	fw/third_party/opus/silk/tables_other.c \
+	fw/third_party/opus/silk/tables_pitch_lag.c \
+	fw/third_party/opus/silk/tables_pulses_per_block.c
+
+OPUS_LINK_HOT := \
+	bands.o vq.o cwrs.o entdec.o entcode.o mathops.o mdct.o kiss_fft.o \
+	celt.o celt_decoder.o rate.o quant_bands.o laplace.o opus_pmod.o opus_decoder.o opus.o
+OPUS_ALL_OBJS := opus_pmod.o $(notdir $(OPUS_HOT_SRCS:.c=.o)) $(notdir $(OPUS_COLD_SRCS:.c=.o))
+OPUS_LINK_OBJS := $(addprefix $(BUILD_DIR)/opus_objs/, $(OPUS_LINK_HOT) $(filter-out $(OPUS_LINK_HOT), $(OPUS_ALL_OBJS)))
+
 fw-modules: $(BUILD_DIR)
 	$(RV_GCC) $(RV_ARCH) -Os -Wall -Werror -ffreestanding -nostdlib -fno-pic -mno-relax \
 		-fno-jump-tables -fno-asynchronous-unwind-tables -Ifw/kernel -Ifw/net -c fw/modules/icecast_pmod.c \
@@ -446,6 +527,27 @@ fw-modules: $(BUILD_DIR)
 		-c fw/modules/mp3_pmod.c -o $(BUILD_DIR)/mp3.o
 	@test -z "$$($(RV_PREFIX)nm -u $(BUILD_DIR)/mp3.o)" || (echo "ERROR: Undefined symbols in mp3.o:" && $(RV_PREFIX)nm -u $(BUILD_DIR)/mp3.o && exit 1)
 	$(PYTHON) tools/pack_pmod.py $(BUILD_DIR)/mp3.o -o $(BUILD_DIR)/mp3.pmod
+	@mkdir -p $(BUILD_DIR)/opus_objs && rm -f $(BUILD_DIR)/opus_objs/*.o
+	$(RV_GCC) $(RV_ARCH) -std=gnu11 -O2 -Wall -Werror -ffreestanding -nostdlib -fno-pic -mno-relax \
+		-fno-jump-tables -fno-asynchronous-unwind-tables -Ifw/kernel $(OPUS_INC) $(OPUS_DEFS) \
+		-c fw/modules/opus_pmod.c -o $(BUILD_DIR)/opus_objs/opus_pmod.o
+	@for f in $(OPUS_HOT_SRCS); do \
+		$(RV_GCC) $(RV_ARCH) -O2 -ffreestanding -nostdlib -fno-pic -mno-relax \
+			-fno-jump-tables -fno-asynchronous-unwind-tables \
+			-Ifw/third_party/opus/compat $(OPUS_INC) $(OPUS_DEFS) \
+			-c $$f -o $(BUILD_DIR)/opus_objs/$$(basename $$f .c).o || exit 1; \
+	done
+	@for f in $(OPUS_COLD_SRCS); do \
+		$(RV_GCC) $(RV_ARCH) -Os -ffreestanding -nostdlib -fno-pic -mno-relax \
+			-fno-jump-tables -fno-asynchronous-unwind-tables \
+			-Ifw/third_party/opus/compat $(OPUS_INC) $(OPUS_DEFS) \
+			-c $$f -o $(BUILD_DIR)/opus_objs/$$(basename $$f .c).o || exit 1; \
+	done
+	$(RV_PREFIX)ld -melf32lriscv -r $(OPUS_LINK_OBJS) -o $(BUILD_DIR)/opus_raw.o
+	$(RV_PREFIX)objcopy --strip-unneeded --remove-section=.comment --remove-section=.riscv.attributes \
+		$(BUILD_DIR)/opus_raw.o $(BUILD_DIR)/opus.o
+	@test -z "$$($(RV_PREFIX)nm -u $(BUILD_DIR)/opus.o)" || (echo "ERROR: Undefined symbols in opus.o:" && $(RV_PREFIX)nm -u $(BUILD_DIR)/opus.o && exit 1)
+	$(PYTHON) tools/pack_pmod.py $(BUILD_DIR)/opus.o -o $(BUILD_DIR)/opus.pmod
 
 test-m6-unit: $(BUILD_DIR)
 	gcc -O2 -Wall -Werror $(HOST_SAN_FLAGS) -DPMOD_HOST_TEST -Ifw/kernel \
@@ -476,7 +578,27 @@ test-m9-unit: $(BUILD_DIR)
 		-o $(BUILD_DIR)/test_m9_unit
 	$(HOST_SAN_ENV) $(BUILD_DIR)/test_m9_unit
 
-test-host-san: test-m3-codecs test-m5b-unit test-m6-unit test-m9-unit test-m10-unit test-m11-unit test-m12a-unit test-m12b-unit
+test-host-san: test-m3-codecs test-m5b-unit test-m6-unit test-m9-unit test-m10-unit test-m11-unit test-m12a-unit test-m12b-unit test-m12c-unit
+
+test-m12c-unit: $(BUILD_DIR)
+	$(PYTHON) tools/mk_test_opus.py -o $(BUILD_DIR)/test_opus_clip.h
+	gcc -std=gnu11 -O2 $(HOST_SAN_FLAGS) -DPMOD_HOST_TEST -Ifw/kernel -Ifw/boot -I$(BUILD_DIR) \
+		$(OPUS_INC) $(OPUS_DEFS) \
+		tools/test_m12c_unit.c fw/kernel/pmod_loader.c fw/modules/opus_pmod.c \
+		$(OPUS_HOT_SRCS) $(OPUS_COLD_SRCS) \
+		-lm -o $(BUILD_DIR)/test_m12c_unit
+	$(HOST_SAN_ENV) $(BUILD_DIR)/test_m12c_unit
+
+test-m12c-verilator: fw-boot fw-modules fw-net test-m12c-unit
+	$(VERILATOR) --cc --exe --build -j 4 -Wall -Wno-fatal \
+		-DSIMULATION $(HAZARD3_INC) \
+		--top-module soc_sim_top \
+		-GFLASH_INIT_HEX=\"build/flash_sim_m5b.hex\" \
+		sim/verilator/soc_sim_top.v $(SOC_RTL_SRCS) $(LPDDR_SRCS) \
+		sim/models/lpddr_model.v sim/models/m25p80_model.v \
+		sim/verilator/tb_soc_m12c.cpp \
+		--Mdir $(BUILD_DIR)/obj_m12c -o tb_soc_m12c
+	$(BUILD_DIR)/obj_m12c/tb_soc_m12c
 
 test-m12b-unit: fw-audio
 	gcc -std=gnu11 -O2 -Wall -Werror $(HOST_SAN_FLAGS) -DPMOD_HOST_TEST -Ifw/kernel -Ifw/boot -Ifw/codecs -I$(BUILD_DIR) \

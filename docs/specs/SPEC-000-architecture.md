@@ -66,7 +66,7 @@ Measured post-MAP/PAR utilization for current SoC gateware (M0–M7 + M9–M11):
 | Subsystem / Resource | Slice FF (of 29,504) | LUT4 (of 29,504) | `RAMB16` (of 36) | `MULT18X18` (of 36) | `DCM_SP` (of 8) | Notes |
 | :--- | ---: | ---: | ---: | ---: | ---: | :--- |
 | Hazard3 RV32IMC + `icache` (16 KB) + `dcache` (8 KB WT) | — | — | 14 | 4 | — | `u_icache=9` (`8` data + `1` tag), `u_dcache=5` (`4` data + `1` tag) |
-| Zero-Wait Scratchpad (`u_scratch_sram`, 16 KB) | — | — | 8 | — | — | `PORTB_SHARED_RW=0`; `mp3.pmod` hot state (`0x3000_0000..0x3000_39CC`, `14,796 B`) + inner stack trampoline |
+| Zero-Wait Scratchpad (`u_scratch_sram`, 16 KB) | — | — | 8 | — | — | `PORTB_SHARED_RW=0`; exclusive to active codec plugin (`mp3.pmod` hot state + inner stack trampoline; `opus.pmod` `0x3000_0000` fixed-point pseudostack & decode stack trampoline) |
 | 10/100 MII Ethernet MAC (`u_eth_mac`) | — | — | 6 | — | — | `4 × 2 KB` RX ring + `2 × 2 KB` TX ring (`RAMB16_S9_S36`) |
 | Boot SRAM (`u_boot_sram`, 8 KB) | — | — | 4 | — | — | `PORTB_SHARED_RW=1` (saves `4 RAMB16` vs dual-port read duplication) |
 | Audio I2S TX + DMA CDC FIFO (`u_audio_i2s`) | — | — | 2 | — | — | `1024 × 32` (`4 KB`) async CDC BRAM (`dp_bram_1024x32_cdc`, `2 × RAMB16_S18_S18`) |
@@ -111,7 +111,7 @@ Measured post-MAP/PAR utilization for current SoC gateware (M0–M7 + M9–M11):
 | `0x1000_5000` | 4 KB | Ethernet 10/100 MII MAC, MDIO, TX/RX BRAM Rings (`6x RAMB16`) |
 | `0x1000_6000` | 8 KB | Optional Text-Only VGA Controller (`640×480` 4096-color, `2x RAMB16`, `0x1000_7000` font BRAM, M7) |
 | `0x2000_0000` | 512 KB | NXP `ISP1760` 16-bit Async Parallel Host Window + USB2513 Bridge |
-| `0x3000_0000` | 16 KB | Zero-Wait Scratchpad SRAM (`8x RAMB16`; `mp3.pmod` hot state + `0x3000_4000` stack trampoline) |
+| `0x3000_0000` | 16 KB | Zero-Wait Scratchpad SRAM (`8x RAMB16`; active codec plugin scratchpad & `0x3000_4000` stack trampoline for `mp3.pmod`/`opus.pmod`) |
 | `0x4000_0000` | 32 MB | Mobile LPDDR SDRAM (cached via `16 KB I$` / `8 KB WT D$`; uncached alias at `0x6000_0000`) |
 
 ---
