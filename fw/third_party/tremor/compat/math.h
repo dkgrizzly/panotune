@@ -1,0 +1,3 @@
+#ifndef _TREMOR_COMPAT_MATH_H
+#define _TREMOR_COMPAT_MATH_H
+#endif

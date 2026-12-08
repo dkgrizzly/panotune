@@ -91,6 +91,7 @@ LPDDR_SRCS     := \
         test-m5b-unit test-m5b-net test-m6-unit test-m6-verilator test-m7-rtl test-m7-verilator \
         test-m10-unit test-m10-verilator test-m9-unit test-m9-verilator test-m11-unit test-m11-verilator \
         test-m12a-unit test-m12a-verilator test-m12b-unit test-m12b-verilator \
+        test-m12c-unit test-m12c-verilator test-m13-unit test-m13-verilator \
         test-host-san soc-synth soc-bit soc-prog clean
 
 help:
@@ -486,6 +487,22 @@ OPUS_LINK_HOT := \
 OPUS_ALL_OBJS := opus_pmod.o $(notdir $(OPUS_HOT_SRCS:.c=.o)) $(notdir $(OPUS_COLD_SRCS:.c=.o))
 OPUS_LINK_OBJS := $(addprefix $(BUILD_DIR)/opus_objs/, $(OPUS_LINK_HOT) $(filter-out $(OPUS_LINK_HOT), $(OPUS_ALL_OBJS)))
 
+VORBIS_INC := -Ifw/third_party/tremor
+VORBIS_DEFS :=
+VORBIS_HOT_SRCS := \
+	fw/third_party/tremor/mdct.c \
+	fw/third_party/tremor/codebook.c \
+	fw/third_party/tremor/res012.c \
+	fw/third_party/tremor/floor1.c \
+	fw/third_party/tremor/dsp.c \
+	fw/third_party/tremor/mapping0.c \
+	fw/third_party/tremor/bitwise.c \
+	fw/third_party/tremor/floor0.c \
+	fw/third_party/tremor/floor_lookup.c
+VORBIS_COLD_SRCS := \
+	fw/third_party/tremor/info.c
+VORBIS_OBJS := $(addprefix $(BUILD_DIR)/vorbis_objs/, $(notdir $(VORBIS_HOT_SRCS:.c=.o)) vorbis_pmod.o $(notdir $(VORBIS_COLD_SRCS:.c=.o)))
+
 fw-modules: $(BUILD_DIR)
 	$(RV_GCC) $(RV_ARCH) -Os -Wall -Werror -ffreestanding -nostdlib -fno-pic -mno-relax \
 		-fno-jump-tables -fno-asynchronous-unwind-tables -Ifw/kernel -Ifw/net -c fw/modules/icecast_pmod.c \
@@ -548,6 +565,27 @@ fw-modules: $(BUILD_DIR)
 		$(BUILD_DIR)/opus_raw.o $(BUILD_DIR)/opus.o
 	@test -z "$$($(RV_PREFIX)nm -u $(BUILD_DIR)/opus.o)" || (echo "ERROR: Undefined symbols in opus.o:" && $(RV_PREFIX)nm -u $(BUILD_DIR)/opus.o && exit 1)
 	$(PYTHON) tools/pack_pmod.py $(BUILD_DIR)/opus.o -o $(BUILD_DIR)/opus.pmod
+	@mkdir -p $(BUILD_DIR)/vorbis_objs
+	$(RV_GCC) $(RV_ARCH) -std=gnu11 -O3 -Wall -Werror -ffreestanding -nostdlib -fno-pic -mno-relax \
+		-fno-jump-tables -fno-asynchronous-unwind-tables -Ifw/kernel -Ifw/third_party/tremor/compat $(VORBIS_INC) $(VORBIS_DEFS) -c fw/modules/vorbis_pmod.c \
+		-o $(BUILD_DIR)/vorbis_objs/vorbis_pmod.o
+	@for f in $(VORBIS_HOT_SRCS); do \
+		$(RV_GCC) $(RV_ARCH) -O3 -ffreestanding -nostdlib -fno-pic -mno-relax \
+			-fno-jump-tables -fno-asynchronous-unwind-tables \
+			-Ifw/third_party/tremor/compat $(VORBIS_INC) $(VORBIS_DEFS) \
+			-c $$f -o $(BUILD_DIR)/vorbis_objs/$$(basename $$f .c).o || exit 1; \
+	done
+	@for f in $(VORBIS_COLD_SRCS); do \
+		$(RV_GCC) $(RV_ARCH) -Os -ffreestanding -nostdlib -fno-pic -mno-relax \
+			-fno-jump-tables -fno-asynchronous-unwind-tables \
+			-Ifw/third_party/tremor/compat $(VORBIS_INC) $(VORBIS_DEFS) \
+			-c $$f -o $(BUILD_DIR)/vorbis_objs/$$(basename $$f .c).o || exit 1; \
+	done
+	$(RV_PREFIX)ld -melf32lriscv -r $(VORBIS_OBJS) -o $(BUILD_DIR)/vorbis_raw.o
+	$(RV_PREFIX)objcopy --strip-unneeded --remove-section=.comment --remove-section=.riscv.attributes \
+		$(BUILD_DIR)/vorbis_raw.o $(BUILD_DIR)/vorbis.o
+	@test -z "$$($(RV_PREFIX)nm -u $(BUILD_DIR)/vorbis.o)" || (echo "ERROR: Undefined symbols in vorbis.o:" && $(RV_PREFIX)nm -u $(BUILD_DIR)/vorbis.o && exit 1)
+	$(PYTHON) tools/pack_pmod.py $(BUILD_DIR)/vorbis.o -o $(BUILD_DIR)/vorbis.pmod
 
 test-m6-unit: $(BUILD_DIR)
 	gcc -O2 -Wall -Werror $(HOST_SAN_FLAGS) -DPMOD_HOST_TEST -Ifw/kernel \
@@ -578,7 +616,27 @@ test-m9-unit: $(BUILD_DIR)
 		-o $(BUILD_DIR)/test_m9_unit
 	$(HOST_SAN_ENV) $(BUILD_DIR)/test_m9_unit
 
-test-host-san: test-m3-codecs test-m5b-unit test-m6-unit test-m9-unit test-m10-unit test-m11-unit test-m12a-unit test-m12b-unit test-m12c-unit
+test-host-san: test-m3-codecs test-m5b-unit test-m6-unit test-m9-unit test-m10-unit test-m11-unit test-m12a-unit test-m12b-unit test-m12c-unit test-m13-unit
+
+test-m13-unit: $(BUILD_DIR)
+	$(PYTHON) tools/mk_test_vorbis.py -o $(BUILD_DIR)/test_vorbis_clips.h
+	gcc -std=gnu11 -O2 $(HOST_SAN_FLAGS) -DPMOD_HOST_TEST -Ifw/kernel -Ifw/boot -I$(BUILD_DIR) \
+		$(VORBIS_INC) $(VORBIS_DEFS) \
+		tools/test_m13_unit.c fw/kernel/pmod_loader.c fw/modules/vorbis_pmod.c \
+		$(VORBIS_HOT_SRCS) $(VORBIS_COLD_SRCS) \
+		-lm -o $(BUILD_DIR)/test_m13_unit
+	$(HOST_SAN_ENV) $(BUILD_DIR)/test_m13_unit
+
+test-m13-verilator: fw-boot fw-modules fw-net test-m13-unit
+	$(VERILATOR) --cc --exe --build -j 4 -Wall -Wno-fatal \
+		-DSIMULATION $(HAZARD3_INC) \
+		--top-module soc_sim_top \
+		-GFLASH_INIT_HEX=\"build/flash_sim_m5b.hex\" \
+		sim/verilator/soc_sim_top.v $(SOC_RTL_SRCS) $(LPDDR_SRCS) \
+		sim/models/lpddr_model.v sim/models/m25p80_model.v \
+		sim/verilator/tb_soc_m13.cpp \
+		--Mdir $(BUILD_DIR)/obj_m13 -o tb_soc_m13
+	$(BUILD_DIR)/obj_m13/tb_soc_m13
 
 test-m12c-unit: $(BUILD_DIR)
 	$(PYTHON) tools/mk_test_opus.py -o $(BUILD_DIR)/test_opus_clip.h
