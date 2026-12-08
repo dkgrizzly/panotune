@@ -23,7 +23,7 @@
 | GPIO & Debug UART | `0x1000_1000` | 4 KB | `gpio_ctrl` + `uart_dbg` | RGB LEDs, button, reset lines, 115200-8N1 UART |
 | SPI Flash Master | `0x1000_2000` | 4 KB | `spi_master` | `M25P80` SPI Mode 0 controller (8-bit & 32-bit transfers) |
 | IDT + Audio I2C | `0x1000_3000` | 4 KB | `idt_i2c_ctrl` | `IDT ICS307M` 24-bit clock prog + `WM8750BL` I2C master (SPEC-007) |
-| Audio I2S + DMA | `0x1000_4000` | 4 KB | `audio_i2s_dma` | Philips I2S TX, 512x32 CDC BRAM FIFO, LPDDR burst DMA (`irq_in[3]`), VU & slip (SPEC-007) |
+| Audio I2S + DMA | `0x1000_4000` | 4 KB | `audio_i2s_dma` | Philips I2S TX, 1024x32 (4 KB, `2x RAMB16_S18_S18`) CDC BRAM FIFO, LPDDR burst DMA (`irq_in[3]`), VU & slip (SPEC-007) |
 | Ethernet 10/100 MII | `0x1000_5000` | 4 KB | `eth_mac` | `KSZ8721BL` MII MAC, MDIO (`irq_in[1]`), 4x RX + 2x TX BRAM rings (SPEC-005) |
 | Text-Only VGA (`THS8135`) | `0x1000_6000` | 8 KB | `vga_text_ctrl` | `640×480` 4096-color `80×30` text DMA (`ARB_VGA`), DDC I2C, `irq_in[4]`, `0x1000_7000` 2 KB font BRAM (`2x RAMB16`) |
 | USB Host (`ISP1760`+`USB2513`) | `0x2000_0000` | 512 KB | `isp1760_bridge` | 16-bit async `ISP1760BE` window (`0x2000_0000`) + bridge/I2C regs (`0x2004_0000`), `irq_in[2]` (SPEC-006) |

@@ -57,11 +57,12 @@ USB_RTL_SRCS   := \
 	rtl/usb/isp1760_bridge.v
 
 AUDIO_RTL_SRCS := \
-	rtl/audio/dp_bram_512x32_cdc.v \
+	rtl/audio/dp_bram_1024x32_cdc.v \
 	rtl/audio/idt_i2c_ctrl.v \
 	rtl/audio/audio_i2s_dma.v
 
 VGA_RTL_SRCS   := \
+	rtl/audio/dp_bram_512x32_cdc.v \
 	rtl/vga/vga_text_ctrl.v
 
 SOC_RTL_SRCS   := \
@@ -506,7 +507,7 @@ test-m10-verilator: fw-boot fw-modules fw-net
 
 test-m7-rtl: $(BUILD_DIR)
 	$(IVERILOG) -g2012 -DSIMULATION -Wall -o $(BUILD_DIR)/tb_vga_text.vvp \
-		$(VGA_RTL_SRCS) rtl/audio/dp_bram_512x32_cdc.v rtl/net/dp_bram_8x32.v sim/tb/tb_vga_text.v
+		$(VGA_RTL_SRCS) rtl/net/dp_bram_8x32.v sim/tb/tb_vga_text.v
 	$(VVP) $(BUILD_DIR)/tb_vga_text.vvp
 
 test-m7-verilator: fw-boot fw-modules fw-net

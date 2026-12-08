@@ -527,7 +527,42 @@ module tb_audio_subsys;
             $fatal;
         end
 
-        $display("PASS: tb_audio_subsys verified IDT ICS307M, MCLK counter, WM8750 I2C, 16/24b I2S DMA, 128fs/256fs, Peak VU, +/-1 micro-slip, and underrun.");
+        // 6. Verify 1024 x 32-bit (4 KB) CDC BRAM FIFO depth & overflow drop
+        enable_cap = 1'b0;
+        ahb_write(1'b1, 32'h1000_4000, 32'h0000_0020); // stop + fifo_clr
+        repeat (16) @(posedge clk_25);
+        for (k = 0; k < 1024; k = k + 1)
+            ahb_write(1'b1, 32'h1000_4034, {16'(16'h2000 + k[15:0]), 16'(16'h1000 + k[15:0])});
+        ahb_read(1'b1, 32'h1000_4004, rdata); // AUD_STATUS
+        if (rdata[10:0] !== 11'd1024 || rdata[11] !== 1'b0 || rdata[12] !== 1'b1) begin
+            $display("FAIL: 1024-word FIFO full status mismatch: 0x%08X", rdata);
+            $fatal;
+        end
+        ahb_write(1'b1, 32'h1000_4034, 32'hDEAD_BEEF); // Extra write must be safely dropped
+        ahb_read(1'b1, 32'h1000_4004, rdata);
+        if (rdata[10:0] !== 11'd1024 || rdata[12] !== 1'b1) begin
+            $display("FAIL: 1024-word FIFO overflow status mismatch: 0x%08X", rdata);
+            $fatal;
+        end
+        cap_cnt      = 0;
+        i2s_started  = 1'b0;
+        i2s_slot     = 6'd0;
+        i2s_prev_lrc = 1'b0;
+        bclk_per_l   = 0;
+        bclk_per_r   = 0;
+        @(posedge clk_25);
+        enable_cap = 1'b1;
+        ahb_write(1'b1, 32'h1000_4000, 32'h0000_0001); // tx_en only (drain from 1024-word FIFO)
+        while (cap_cnt < 5) @(posedge clk_25);
+        for (k = 0; k < 4; k = k + 1) begin
+            if (cap_l[k] !== {16'(16'h1000 + k[15:0]), 8'd0} ||
+                cap_r[k] !== {16'(16'h2000 + k[15:0]), 8'd0}) begin
+                $display("FAIL: 1024-word FIFO readout frame %0d L=%06X R=%06X", k, cap_l[k], cap_r[k]);
+                $fatal;
+            end
+        end
+
+        $display("PASS: tb_audio_subsys verified IDT ICS307M, MCLK counter, WM8750 I2C, 16/24b I2S DMA, 128fs/256fs, Peak VU, +/-1 micro-slip, underrun, and 1024x32 FIFO.");
         $finish;
     end
 

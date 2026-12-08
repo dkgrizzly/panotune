@@ -28,7 +28,7 @@ See [docs/specs/COMPLIANCE.md](docs/specs/COMPLIANCE.md) for per-requirement ver
 
 ## Features
 
-- **Audio Hardware**: Wolfson `WM8750BL` stereo codec clocked via `IDT ICS307M` (`11.2896 MHz` and `12.288 MHz` MCLKs for 44.1 / 48 / 88.2 / 96 kHz, 16/24-bit I2S DMA), master volume, bass/treble EQ, micro-slip clock sync, and headphone/speaker routing.
+- **Audio Hardware**: Wolfson `WM8750BL` stereo codec clocked via `IDT ICS307M` (`11.2896 MHz` and `12.288 MHz` MCLKs for 44.1 / 48 / 88.2 / 96 kHz, 16/24-bit I2S DMA with a 4 KB `1024×32` async CDC BRAM FIFO), master volume, bass/treble EQ, micro-slip clock sync, and headphone/speaker routing.
 - **Built-in Codecs**: Fixed-point **WAV/PCM** (16/24-bit), **FLAC** (16/24-bit lossless), and **MP3** running in real time `< 75%` CPU at 25 MHz.
 - **Network Streaming (`10/100` MII)**:
   - Dynamic **Web UI** (`http://panotune.local/`, protocol panels shown automatically as matching `.pmod` plugins are loaded), JSON REST API, live SSE telemetry, paced WebSocket `*.pmod` / USB file upload (`/ws/upload`), `/files` FAT32 file manager, and unlisted `/factory` `PTCF` configuration.

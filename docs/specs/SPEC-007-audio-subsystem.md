@@ -40,7 +40,7 @@
 | Offset | Name | Access | Reset | Description |
 | :--- | :--- | :--- | :--- | :--- |
 | `0x00` | `AUD_CTRL` | RW | `0x0000_0000` | `[0] tx_en`, `[1] dma_en`, `[2] fmt_24b` (`0`=16b `{R16,L16}`, `1`=24b 2 words/frame), `[3] rate_2x` (`0`=`MCLK/4` 256fs, `1`=`MCLK/2` 128fs), `[4] mute`, `[5] fifo_clr` (W1P), `[6] irq_half_en`, `[7] irq_wrap_en`, `[8] irq_underrun_en` |
-| `0x04` | `AUD_STATUS` | R | — | `[9:0] fifo_level` (`0..512`), `[10] fifo_empty`, `[11] fifo_full`, `[12] dma_busy`, `[13] underrun_lat` |
+| `0x04` | `AUD_STATUS` | R | — | `[10:0] fifo_level` (`0..1024`), `[11] fifo_empty`, `[12] fifo_full`, `[13] dma_busy`, `[14] underrun_lat` |
 | `0x08` | `AUD_DMA_BASE` | RW | `0x0000_0000` | Physical LPDDR ring base byte address (`[3:0]` forced 0, 16 B burst aligned) |
 | `0x0C` | `AUD_DMA_LEN` | RW | `0x0000_0000` | Ring buffer byte length (`[3:0]` forced 0, must be `>= 32`) |
 | `0x10` | `AUD_DMA_RD_OFF` | R | `0x0000_0000` | Current DMA read byte offset within `[0, AUD_DMA_LEN)` |
@@ -53,7 +53,7 @@
 | `0x34` | `AUD_FIFO_PUSH` | WO | — | Direct 32-bit FIFO push word when `dma_en == 0` |
 
 ### I2S Timing, CDC & Micro-Slip Rules
-- **Async BRAM FIFO**: Single `RAMB16_S36_S36` (`512 x 32-bit`) with 10-bit Gray-coded pointers across `clk_25` <-> `audio_mclk`.
-- **DMA Arbitration**: Highest priority on PanoTune memory bus (`ARB_AUD > ARB_DC > ARB_IC`) issuing 4-word (`16 B`) aligned burst reads whenever `(512 - fifo_level) >= 8`.
+- **Async BRAM FIFO**: Dual `RAMB16_S18_S18` (`dp_bram_1024x32_cdc`, `1024 x 32-bit` = `4 KB`, holding `1,024` 16-bit stereo frames / `21.3 ms` @ 48 kHz or `512` 24-bit stereo frames) with 11-bit Gray-coded pointers (`gray2bin11`) across `clk_25` <-> `audio_mclk`.
+- **DMA Arbitration**: Highest priority on PanoTune memory bus (`ARB_AUD > ARB_VGA > ARB_DC > ARB_IC`) issuing 4-word (`16 B`) aligned burst reads whenever `(1024 - fifo_level) >= 8`.
 - **Philips I2S**: `64 BCLK`s per stereo frame (`32` left with `daclrc=0`, `32` right with `daclrc=1`), MSB-first with 1-BCLK delay after `daclrc` edge, launched on `BCLK` falling edge for clean rising-edge sampling by `WM8750BL`.
 - **Hardware Micro-Slip**: Toggle-synchronized across domains and applied atomically at the next stereo frame boundary (`+1` re-emits last stereo frame without popping FIFO; `-1` pops 1 extra stereo frame).
