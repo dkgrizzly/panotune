@@ -192,10 +192,12 @@ static void mock_get_mac(uint8_t out[6])
     static const uint8_t mac[6] = {0x00, 0x1C, 0x02, 0xBE, 0xEF, 0x99};
     memcpy(out, mac, 6u);
 }
+static void (*m_accept_cb)(int, void *) = 0;
 static int mock_reg_proto(const pmod_proto_ops_t *ops) { m_proto = ops; return 0; }
 static int mock_tcp_listen(uint16_t port, void (*cb)(int, void *), void *ctx)
 {
-    (void)port; (void)cb; (void)ctx;
+    (void)port; (void)ctx;
+    m_accept_cb = cb;
     return 0;
 }
 static void mock_tcp_unlisten(uint16_t port) { (void)port; }
@@ -406,6 +408,81 @@ static void test_sendspin_pmod_session(void)
     assert(m_mdns_svc[0] == 0);
 }
 
+static void test_sendspin_plaintext_music_assistant(void)
+{
+    pmod_kernel_api_t api;
+    memset(&api, 0, sizeof(api));
+    api.abi_ver               = PMOD_ABI_VER;
+    api.api_size              = (uint32_t)sizeof(api);
+    api.log_puts              = mock_log;
+    api.time_us               = mock_time_us;
+    api.time_us64             = mock_time_us64;
+    api.net_now_ms            = mock_now_ms;
+    api.net_get_mac           = mock_get_mac;
+    api.register_proto        = mock_reg_proto;
+    api.net_tcp_listen        = mock_tcp_listen;
+    api.net_tcp_unlisten      = mock_tcp_unlisten;
+    api.net_tcp_send          = mock_tcp_send;
+    api.net_tcp_recv          = mock_tcp_recv;
+    api.net_tcp_avail         = mock_tcp_avail;
+    api.net_tcp_state         = mock_tcp_state;
+    api.net_tcp_close         = mock_tcp_close;
+    api.stream_reset          = mock_stream_reset;
+    api.stream_set_title      = mock_stream_set_title;
+    api.stream_set_hint       = mock_stream_hint;
+    api.stream_push_bytes     = mock_push_bytes;
+    api.stream_stop           = mock_stream_stop;
+    api.wm8750_set_volume     = mock_wm_vol;
+    api.wm8750_set_mute       = mock_wm_mute;
+    api.player_get_info       = mock_player_info;
+    api.net_mdns_register_svc = mock_mdns_reg;
+
+    m_accept_cb = 0; m_rx_len = 0u; m_tx_len = 0u; m_tcp_state = 5; m_vol = 80; m_mute = 0;
+    assert(sendspin_pmod_init(&api) == 0);
+    assert(m_accept_cb != 0);
+
+    /* Inbound server-initiated plaintext WebSocket (Music Assistant discovery) */
+    m_accept_cb(2, 0);
+    const char *ws_req =
+        "GET /sendspin HTTP/1.1\r\nHost: 192.0.2.199:8927\r\n"
+        "Upgrade: websocket\r\nConnection: Upgrade\r\n"
+        "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
+    memcpy(m_rx_buf, ws_req, strlen(ws_req));
+    m_rx_len = (uint32_t)strlen(ws_req);
+    m_proto->poll();
+
+    m_tx_buf[m_tx_len] = 0;
+    char *ws_start = strstr((char *)m_tx_buf, "\r\n\r\n");
+    assert(ws_start != 0 && strstr((char *)m_tx_buf, "101 Switching Protocols") != 0);
+    uint32_t http_len = (uint32_t)((ws_start + 4) - (char *)m_tx_buf);
+    memmove(m_tx_buf, m_tx_buf + http_len, m_tx_len - http_len);
+    m_tx_len -= http_len;
+
+    /* Verify plaintext WS client/hello emitted immediately without Noise */
+    assert((m_tx_buf[0] & 0x0Fu) == 0x01u);
+    uint8_t out[1024];
+    uint32_t ol = pop_ws_frame_from_tx(out);
+    out[ol] = 0;
+    assert(strstr((char *)out, "\"type\":\"client/hello\"") != 0);
+
+    /* Feed Music Assistant server/hello (no server/activate!) + muted command */
+    const char *sh = "{\"type\":\"server/hello\",\"payload\":{\"server_id\":\"ma\",\"version\":1,\"active_roles\":[\"player@v1\"]}}";
+    push_ws_frame_to_rx(0x01u, (const uint8_t *)sh, (uint32_t)strlen(sh));
+    const char *mc = "{\"type\":\"server/command\",\"payload\":{\"player\":{\"command\":\"mute\",\"muted\":true}}}";
+    push_ws_frame_to_rx(0x01u, (const uint8_t *)mc, (uint32_t)strlen(mc));
+    m_proto->poll();
+
+    ol = pop_ws_frame_from_tx(out); out[ol] = 0;
+    assert(strstr((char *)out, "\"type\":\"client/state\"") != 0);
+    assert(strstr((char *)out, "\"state\":\"synchronized\"") != 0);
+
+    ol = pop_ws_frame_from_tx(out); out[ol] = 0;
+    assert(strstr((char *)out, "\"type\":\"client/time\"") != 0);
+    assert(m_mute == 1);
+
+    sendspin_pmod_exit();
+}
+
 int main(void)
 {
     test_sha256_vector();
@@ -413,6 +490,7 @@ int main(void)
     test_rfc7748_x25519_and_noise_kkpsk2();
     test_kalman_convergence();
     test_sendspin_pmod_session();
+    test_sendspin_plaintext_music_assistant();
     printf("ALL M9 HOST UNIT TESTS PASSED (Crypto, Noise KKpsk2, Kalman, sendspin.pmod)\n");
     return 0;
 }

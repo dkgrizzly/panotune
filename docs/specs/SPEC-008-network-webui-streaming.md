@@ -18,7 +18,7 @@ Milestone 5b adds a clean-room bare-metal TCP/IP stack (`fw/net/net_stack.c`), a
 - **UDP**:
   - **DHCP** client (`DISCOVER`/`OFFER`/`REQUEST`/`ACK`) with **APIPA (`169.254.x.x`)** fallback and zero-delay reuse of `boot_info_t` static/DHCP leases when netbooted.
   - **DNS** A-record resolver (dotted-quad fast path + UDP/53 query to gateway/DNS).
-  - **mDNS Responder (`224.0.0.251:5353`)**: responds to A/ANY queries for `panotune.local` with a `TTL=120` DNS A-record carrying the active IPv4 address (example: `192.0.2.199`).
+  - **mDNS Responder (`224.0.0.251:5353`)**: responds to A/ANY queries for `panotune.local` (`TTL=120`, example: `192.0.2.199`), RFC 1035 compressed-pointer (`0xC0 xx`) multi-question queries, `_services._dns-sd._udp.local.` DNS-SD enumeration, active module service PTR/SRV/TXT/A records (e.g., `_sendspin._tcp.local.`), and 30 s periodic unsolicited service re-announcements.
   - **Custom UDP bindings**: retains PanoTune UDP/5054 console alongside TCP services.
 - **RFC 793 TCP (`NET_MAX_TCP_SOCKS = 10`)**:
   - Each socket has LPDDR-backed RX (`32 KB`) and TX (`16 KB`) rings at `0x4030_0000..0x4037_7FFF` (`480 KB` total).

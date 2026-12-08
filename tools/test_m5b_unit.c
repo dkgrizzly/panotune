@@ -832,9 +832,61 @@ static void test_http_net_route_and_timeouts(void)
     net_test_set_time_us(0u);
 }
 
+static void test_mdns_dnssd_compressed_ptr(void)
+{
+    uint32_t dip = net_ip4(192, 0, 2, 199);
+    uint32_t hip = net_ip4(192, 0, 2, 1);
+    net_init(DUT_MAC, dip, net_ip4(255, 255, 255, 0), hip, hip);
+
+    g_cap_cnt = 0;
+    net_mdns_register_svc("_sendspin._tcp", 8927u, "path=/sendspin");
+    assert(g_cap_cnt == 1u);
+
+    /* Multi-question DNS-SD query using RFC 1035 0xC023 compression pointer for "local." */
+    uint8_t udp[128];
+    memset(udp, 0, sizeof(udp));
+    uint32_t qo = 8u;
+    wr16be(udp + qo + 0, 0x2222u);
+    wr16be(udp + qo + 4, 2u); /* QDCOUNT = 2 */
+    uint32_t p = qo + 12u;
+    /* Q0: _services._dns-sd._udp.local. (local. lands at DNS offset 12+23 = 35 = 0x23) */
+    const uint8_t q0[] = {
+        9,'_','s','e','r','v','i','c','e','s',
+        7,'_','d','n','s','-','s','d',
+        4,'_','u','d','p',
+        5,'l','o','c','a','l',0,
+        0,12,0,1
+    };
+    memcpy(udp + p, q0, sizeof(q0));
+    p += (uint32_t)sizeof(q0);
+    /* Q1: _sendspin._tcp.<ptr 0xC023> PTR IN */
+    const uint8_t q1[] = {
+        9,'_','s','e','n','d','s','p','i','n',
+        4,'_','t','c','p',
+        0xC0u, 0x23u,
+        0,12,0,1
+    };
+    memcpy(udp + p, q1, sizeof(q1));
+    p += (uint32_t)sizeof(q1);
+
+    wr16be(udp + 0, 5353u);
+    wr16be(udp + 2, 5353u);
+    wr16be(udp + 4, (uint16_t)p);
+    add_l4_csum(hip, net_ip4(224u, 0u, 0u, 251u), 17u, udp, p, 6u);
+
+    static const uint8_t MDNS_MAC[6] = {0x01u, 0x00u, 0x5Eu, 0x00u, 0x00u, 0xFBu};
+    uint8_t rx[256];
+    uint32_t rlen = build_eth_ip_l4(rx, HOST_MAC, MDNS_MAC, hip, net_ip4(224u, 0u, 0u, 251u), 17u, udp, p);
+    g_cap_cnt = 0;
+    net_test_inject_rx(rx, rlen);
+    net_poll();
+    assert(g_cap_cnt == 3u);
+}
+
 int main(void)
 {
     test_mdns_icmp_apipa();
+    test_mdns_dnssd_compressed_ptr();
     test_http_tcp_and_sse();
     test_parsers_and_slimproto();
     test_tcp_window_update();

@@ -25,9 +25,10 @@
 #define SS_MODE_LISTEN    1
 #define SS_MODE_CONNECT   2
 
-#define SS_PHASE_HTTP_REQ 0
-#define SS_PHASE_HTTP_RSP 1
-#define SS_PHASE_WS_OPEN  2
+#define SS_PHASE_HTTP_REQ  0
+#define SS_PHASE_HTTP_RSP  1
+#define SS_PHASE_WS_OPEN   2
+#define SS_PHASE_WAIT_CONN 3
 
 typedef struct {
     int64_t  offset_us;       // server_us - local_us at last_us
@@ -612,6 +613,15 @@ static void handle_sendspin_json(const char *msg, uint32_t len)
 
     if (s_eq(mtype, "server/hello")) {
         g_server_hello = 1;
+        if (g_api->log_puts)
+            g_api->log_puts("SENDSPIN HELLO OK\n");
+        if (g_api->player_get_info) {
+            pmod_player_info_t info;
+            if (g_api->player_get_info(&info) == 0)
+                send_client_state((int)info.vol, info.mute ? 1 : 0);
+        } else {
+            send_client_state(75, 0);
+        }
         send_client_time();
         g_last_time_ms = g_api->net_now_ms ? g_api->net_now_ms() : 0u;
         return;
@@ -686,7 +696,8 @@ static void handle_sendspin_json(const char *msg, uint32_t len)
             if (g_api->wm8750_set_volume)
                 (void)g_api->wm8750_set_volume((uint8_t)vol);
         }
-        if (json_get_bool(msg, len, "mute", &muted) == 0) {
+        if (json_get_bool(msg, len, "mute", &muted) == 0 ||
+            json_get_bool(msg, len, "muted", &muted) == 0) {
             if (g_api->wm8750_set_mute)
                 (void)g_api->wm8750_set_mute(muted ? 1 : 0);
         }
@@ -908,6 +919,8 @@ static void pump_http_req(void)
         g_rx[i] = g_hdr[(uint32_t)hend + i];
     g_rx_len = rem;
     g_phase  = SS_PHASE_WS_OPEN;
+    if (!g_noise_cfg && !g_hello_sent)
+        send_client_hello();
 }
 
 static void pump_http_rsp(void)
@@ -931,7 +944,7 @@ static void pump_http_rsp(void)
         g_rx[i] = g_hdr[(uint32_t)hend + i];
     g_rx_len = rem;
     g_phase  = SS_PHASE_WS_OPEN;
-    if (!g_noise_cfg)
+    if (!g_noise_cfg && !g_hello_sent)
         send_client_hello();
 }
 
@@ -939,50 +952,54 @@ static void pump_ws_rx(void)
 {
     if (g_sock < 0)
         return;
-    if (g_stream_active && g_api->stream_in_free && g_api->stream_in_free() < 8192u)
-        return;
-    while (g_rx_len < sizeof(g_rx) && g_api->net_tcp_avail(g_sock) > 0u) {
-        int n = g_api->net_tcp_recv(g_sock, g_rx + g_rx_len, sizeof(g_rx) - g_rx_len);
-        if (n <= 0) break;
-        g_rx_len += (uint32_t)n;
-    }
-    if (g_rx_len < 2u)
-        return;
+    for (int f = 0; f < 4 && g_sock >= 0; f++) {
+        if (g_stream_active && g_api->stream_in_free && g_api->stream_in_free() < 8192u)
+            return;
+        while (g_rx_len < sizeof(g_rx) && g_api->net_tcp_avail(g_sock) > 0u) {
+            int n = g_api->net_tcp_recv(g_sock, g_rx + g_rx_len, sizeof(g_rx) - g_rx_len);
+            if (n <= 0) break;
+            g_rx_len += (uint32_t)n;
+        }
+        if (g_rx_len < 2u)
+            return;
 
-    uint8_t opcode  = g_rx[0] & 0x0Fu;
-    int     masked  = (g_rx[1] & 0x80u) != 0u;
-    uint32_t plen   = g_rx[1] & 0x7Fu;
-    uint32_t hlen   = 2u;
-    if (plen == 126u) {
-        if (g_rx_len < 4u) return;
-        plen = ((uint32_t)g_rx[2] << 8) | g_rx[3];
-        hlen = 4u;
-    } else if (plen == 127u) {
-        if (g_rx_len < 10u) return;
-        plen = ss_rd32be(g_rx + 6u);
-        hlen = 10u;
-    }
-    if (masked) hlen += 4u;
-    if (hlen + plen > sizeof(g_rx)) {
-        g_api->net_tcp_close(g_sock);
-        g_sock = -1;
-        return;
-    }
-    if (g_rx_len < hlen + plen)
-        return;
+        uint8_t opcode  = g_rx[0] & 0x0Fu;
+        int     masked  = (g_rx[1] & 0x80u) != 0u;
+        uint32_t plen   = g_rx[1] & 0x7Fu;
+        uint32_t hlen   = 2u;
+        if (plen == 126u) {
+            if (g_rx_len < 4u) return;
+            plen = ((uint32_t)g_rx[2] << 8) | g_rx[3];
+            hlen = 4u;
+        } else if (plen == 127u) {
+            if (g_rx_len < 10u) return;
+            plen = ss_rd32be(g_rx + 6u);
+            hlen = 10u;
+        }
+        if (masked) hlen += 4u;
+        if (hlen + plen > sizeof(g_rx)) {
+            g_api->net_tcp_close(g_sock);
+            g_sock = -1;
+            return;
+        }
+        if (g_rx_len < hlen + plen)
+            return;
 
-    if (masked) {
-        const uint8_t *m = g_rx + (hlen - 4u);
-        for (uint32_t i = 0u; i < plen; i++)
-            g_rx[hlen + i] ^= m[i & 3u];
-    }
-    handle_ws_frame_payload(opcode, g_rx + hlen, plen);
+        if (masked) {
+            const uint8_t *m = g_rx + (hlen - 4u);
+            for (uint32_t i = 0u; i < plen; i++)
+                g_rx[hlen + i] ^= m[i & 3u];
+        }
+        handle_ws_frame_payload(opcode, g_rx + hlen, plen);
+        if (g_sock < 0)
+            return;
 
-    uint32_t tot = hlen + plen;
-    uint32_t rem = g_rx_len - tot;
-    for (uint32_t i = 0u; i < rem; i++)
-        g_rx[i] = g_rx[tot + i];
-    g_rx_len = rem;
+        uint32_t tot = hlen + plen;
+        uint32_t rem = g_rx_len - tot;
+        for (uint32_t i = 0u; i < rem; i++)
+            g_rx[i] = g_rx[tot + i];
+        g_rx_len = rem;
+    }
 }
 
 // -----------------------------------------------------------------------------
@@ -993,6 +1010,9 @@ static void parse_start_arg(const char *arg)
     g_host_str[0] = 0;
     g_dst_ip      = 0u;
     g_dst_port    = SS_DEFAULT_PORT;
+    g_noise_cfg   = 0;
+    ss_memzero(g_srv_pub, 32u);
+    ss_memzero(g_psk, 32u);
     (void)app_str(g_ws_path, 0u, sizeof(g_ws_path), "/sendspin");
     if (!arg || !arg[0])
         return;
@@ -1043,6 +1063,48 @@ static void parse_start_arg(const char *arg)
     }
 }
 
+static void sendspin_send_ws_upgrade(void)
+{
+    if (!g_api || g_sock < 0 || !g_api->net_tcp_send)
+        return;
+    char req[288];
+    uint32_t p = 0u;
+    p = app_str(req, p, sizeof(req), "GET ");
+    p = app_str(req, p, sizeof(req), g_ws_path);
+    p = app_str(req, p, sizeof(req), " HTTP/1.1\r\nHost: ");
+    p = app_str(req, p, sizeof(req), g_host_str);
+    p = app_str(req, p, sizeof(req), ":");
+    p = app_u64(req, p, sizeof(req), (uint64_t)g_dst_port);
+    p = app_str(req, p, sizeof(req),
+                "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n");
+    (void)g_api->net_tcp_send(g_sock, req, p);
+}
+
+static int sendspin_open_outbound(void)
+{
+    if (!g_api || !g_host_str[0])
+        return -1;
+    if (g_dst_ip == 0u) {
+        if (!g_api->net_dns_resolve || g_api->net_dns_resolve(g_host_str, &g_dst_ip, 3000u) != 0)
+            return -2;
+    }
+    int s = g_api->net_tcp_connect ? g_api->net_tcp_connect(g_dst_ip, g_dst_port) : -1;
+    if (s < 0)
+        return -3;
+
+    g_sock      = s;
+    g_conn_mode = SS_MODE_CONNECT;
+    g_phase     = SS_PHASE_WAIT_CONN;
+    g_running   = 1;
+    g_reconn_ms = g_api->net_now_ms ? g_api->net_now_ms() : 0u;
+    reset_conn_state();
+    if (g_api->stream_reset)
+        g_api->stream_reset("sendspin", g_host_str);
+    if (g_api->stream_set_title)
+        g_api->stream_set_title(g_host_str);
+    return 0;
+}
+
 static int sendspin_start(const char *arg)
 {
     if (!g_api)
@@ -1060,32 +1122,7 @@ static int sendspin_start(const char *arg)
         return 0;
     }
 
-    if (!g_api->net_dns_resolve || g_api->net_dns_resolve(g_host_str, &g_dst_ip, 3000u) != 0)
-        return -2;
-    int s = g_api->net_tcp_connect ? g_api->net_tcp_connect(g_dst_ip, g_dst_port) : -1;
-    if (s < 0)
-        return -3;
-
-    g_sock      = s;
-    g_conn_mode = SS_MODE_CONNECT;
-    g_phase     = SS_PHASE_HTTP_RSP;
-    g_running   = 1;
-    g_reconn_ms = g_api->net_now_ms ? g_api->net_now_ms() : 0u;
-    g_api->stream_reset("sendspin", g_host_str);
-    if (g_api->stream_set_title)
-        g_api->stream_set_title(g_host_str);
-
-    /* Queue WebSocket HTTP upgrade request immediately once connected (or poll handles) */
-    char req[256];
-    uint32_t p = 0u;
-    p = app_str(req, p, sizeof(req), "GET ");
-    p = app_str(req, p, sizeof(req), g_ws_path);
-    p = app_str(req, p, sizeof(req), " HTTP/1.1\r\nHost: ");
-    p = app_str(req, p, sizeof(req), g_host_str);
-    p = app_str(req, p, sizeof(req),
-                "\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n");
-    (void)g_api->net_tcp_send(g_sock, req, p);
-    return 0;
+    return sendspin_open_outbound();
 }
 
 static void sendspin_stop(void)
@@ -1105,11 +1142,11 @@ static void sendspin_poll(void)
         return;
 
     if (g_sock < 0) {
-        if (g_running && g_conn_mode == SS_MODE_CONNECT && g_dst_ip != 0u) {
+        if (g_running && g_conn_mode == SS_MODE_CONNECT && g_host_str[0]) {
             uint32_t now = g_api->net_now_ms ? g_api->net_now_ms() : 0u;
             if ((uint32_t)(now - g_reconn_ms) >= 2000u && g_api->net_tcp_connect) {
                 g_reconn_ms = now;
-                (void)sendspin_start(g_host_str);
+                (void)sendspin_open_outbound();
             }
         }
         return;
@@ -1126,12 +1163,16 @@ static void sendspin_poll(void)
     if (st != SS_TCP_ESTABLISHED && st != SS_TCP_CLOSE_WAIT)
         return;
 
-    if (g_phase == SS_PHASE_HTTP_REQ)
+    if (g_phase == SS_PHASE_WAIT_CONN) {
+        sendspin_send_ws_upgrade();
+        g_phase = SS_PHASE_HTTP_RSP;
+    } else if (g_phase == SS_PHASE_HTTP_REQ) {
         pump_http_req();
-    else if (g_phase == SS_PHASE_HTTP_RSP)
+    } else if (g_phase == SS_PHASE_HTTP_RSP) {
         pump_http_rsp();
-    else
+    } else {
         pump_ws_rx();
+    }
 
     if (g_sock >= 0 && g_phase == SS_PHASE_WS_OPEN && g_server_hello) {
         uint32_t now = g_api->net_now_ms ? g_api->net_now_ms() : 0u;
