@@ -486,12 +486,25 @@ int main(int argc, char **argv)
             std::fclose(ppm);
 
             std::set<uint32_t> uniq_colors;
-            for (size_t i = 0; i < frame_rgb.size(); i += 3) {
-                uint32_t rgb = ((uint32_t)frame_rgb[i] << 16) |
-                               ((uint32_t)frame_rgb[i + 1] << 8) |
-                               (uint32_t)frame_rgb[i + 2];
-                uniq_colors.insert(rgb);
+            for (uint32_t y = 0; y < 480u; y++) {
+                for (uint32_t x = 0; x < 640u; x++) {
+                    size_t idx = (y * 640u + x) * 3u;
+                    uint8_t r = frame_rgb[idx + 0u];
+                    uint8_t g = frame_rgb[idx + 1u];
+                    uint8_t b = frame_rgb[idx + 2u];
+                    if (x < 16u || x >= 624u || y < 16u || y >= 464u) {
+                        if (r != 0x00u || g != 0x11u || b != 0x22u) {
+                            std::fprintf(stderr,
+                                         "FAIL safe-border pixel (%u,%u) got #%02X%02X%02X != #001122\n",
+                                         x, y, r, g, b);
+                            return 1;
+                        }
+                    }
+                    uint32_t rgb = ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
+                    uniq_colors.insert(rgb);
+                }
             }
+            std::printf("[TB_M7] Safe border verified (x<16 || x>=624 || y<16 || y>=464 == #001122)\n");
             std::printf("[TB_M7] Captured 640x480 PPM (%zu unique RGB colors) -> test bars\n", uniq_colors.size());
             if (uniq_colors.size() < 8u) {
                 std::fprintf(stderr, "FAIL insufficient color diversity (%zu)\n", uniq_colors.size());

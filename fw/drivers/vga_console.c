@@ -9,7 +9,14 @@
 #define VGA_GLYPH_BAR8     0x08u
 #define VGA_GLYPH_TRACK    0x09u
 #define VGA_GLYPH_PEAK     0x0Au
+#define VGA_GLYPH_CHECK    0x0Bu
+#define VGA_GLYPH_CROSS    0x0Cu
 #define VGA_GLYPH_HLINE    0x10u
+
+#define VGA_SAFE_C0        2u
+#define VGA_SAFE_C1        (VGA_COLS - 3u)
+#define VGA_SAFE_R0        1u
+#define VGA_SAFE_R1        (VGA_ROWS - 2u)
 #define VGA_GLYPH_VLINE    0x11u
 #define VGA_GLYPH_TL       0x12u
 #define VGA_GLYPH_TR       0x13u
@@ -202,10 +209,11 @@ const char *vga_mode_name(int mode)
 static void fb_puts(volatile uint32_t *fb, uint32_t row, uint32_t col,
                     const char *s, uint16_t fg, uint16_t bg, uint32_t max_len)
 {
-    if (!s || row >= VGA_ROWS || col >= VGA_COLS)
+    if (!s || row < VGA_SAFE_R0 || row > VGA_SAFE_R1 ||
+        col < VGA_SAFE_C0 || col > VGA_SAFE_C1)
         return;
     uint32_t n = 0u;
-    while (s[n] && (col + n) < VGA_COLS && n < max_len) {
+    while (s[n] && (col + n) <= VGA_SAFE_C1 && n < max_len) {
         uint8_t ch = (uint8_t)s[n];
         if (ch < 0x20u || ch > 0x7Eu)
             ch = '?';
@@ -235,39 +243,20 @@ static void fb_put_u32(volatile uint32_t *fb, uint32_t row, uint32_t col,
     fb_puts(fb, row, col, buf, fg, bg, 12u);
 }
 
-static void fb_put_i8_signed(volatile uint32_t *fb, uint32_t row, uint32_t col,
-                             int8_t val, uint16_t fg, uint16_t bg)
-{
-    char buf[5];
-    int p = 0;
-    if (val > 0) {
-        buf[p++] = '+';
-        buf[p++] = (char)('0' + (val % 10));
-    } else if (val < 0) {
-        buf[p++] = '-';
-        buf[p++] = (char)('0' + ((-val) % 10));
-    } else {
-        buf[p++] = ' ';
-        buf[p++] = '0';
-    }
-    buf[p] = 0;
-    fb_puts(fb, row, col, buf, fg, bg, 4u);
-}
-
 static void fb_draw_box(volatile uint32_t *fb, uint32_t r0, uint32_t r1,
                         uint16_t border_fg, uint16_t bg)
 {
-    fb[r0 * VGA_COLS + 0u]            = vga_cell(border_fg, bg, 0u, VGA_GLYPH_TL);
-    fb[r0 * VGA_COLS + (VGA_COLS - 1u)] = vga_cell(border_fg, bg, 0u, VGA_GLYPH_TR);
-    fb[r1 * VGA_COLS + 0u]            = vga_cell(border_fg, bg, 0u, VGA_GLYPH_BL);
-    fb[r1 * VGA_COLS + (VGA_COLS - 1u)] = vga_cell(border_fg, bg, 0u, VGA_GLYPH_BR);
-    for (uint32_t c = 1u; c < VGA_COLS - 1u; c++) {
+    fb[r0 * VGA_COLS + VGA_SAFE_C0] = vga_cell(border_fg, bg, 0u, VGA_GLYPH_TL);
+    fb[r0 * VGA_COLS + VGA_SAFE_C1] = vga_cell(border_fg, bg, 0u, VGA_GLYPH_TR);
+    fb[r1 * VGA_COLS + VGA_SAFE_C0] = vga_cell(border_fg, bg, 0u, VGA_GLYPH_BL);
+    fb[r1 * VGA_COLS + VGA_SAFE_C1] = vga_cell(border_fg, bg, 0u, VGA_GLYPH_BR);
+    for (uint32_t c = VGA_SAFE_C0 + 1u; c < VGA_SAFE_C1; c++) {
         fb[r0 * VGA_COLS + c] = vga_cell(border_fg, bg, 0u, VGA_GLYPH_HLINE);
         fb[r1 * VGA_COLS + c] = vga_cell(border_fg, bg, 0u, VGA_GLYPH_HLINE);
     }
     for (uint32_t r = r0 + 1u; r < r1; r++) {
-        fb[r * VGA_COLS + 0u]            = vga_cell(border_fg, bg, 0u, VGA_GLYPH_VLINE);
-        fb[r * VGA_COLS + (VGA_COLS - 1u)] = vga_cell(border_fg, bg, 0u, VGA_GLYPH_VLINE);
+        fb[r * VGA_COLS + VGA_SAFE_C0] = vga_cell(border_fg, bg, 0u, VGA_GLYPH_VLINE);
+        fb[r * VGA_COLS + VGA_SAFE_C1] = vga_cell(border_fg, bg, 0u, VGA_GLYPH_VLINE);
     }
 }
 
@@ -326,30 +315,30 @@ void vga_render_ui(const vga_ui_state_t *st)
     const uint16_t C_TITLE    = 0xFD4u; /* Warm gold */
     const uint16_t C_DIM      = 0x78Au;
     const uint16_t C_GREEN    = 0x3E7u;
-    const uint16_t C_BADGE    = 0xB8Fu;
 
+    /* Fill entire 80x30 active display including outer safe border */
     vga_clear_page(fb, C_VALUE, C_BG);
 
-    /* Row 0..1: Header banner */
+    /* Safe rows 1..2, cols 2..77: Header banner */
     uint32_t hdr_fill = vga_cell(C_HDR_FG, C_HDR_BG, 0u, ' ');
-    for (uint32_t c = 0u; c < VGA_COLS; c++) {
-        fb[0u * VGA_COLS + c] = hdr_fill;
+    for (uint32_t c = VGA_SAFE_C0; c <= VGA_SAFE_C1; c++) {
         fb[1u * VGA_COLS + c] = hdr_fill;
+        fb[2u * VGA_COLS + c] = hdr_fill;
     }
-    fb[2u] = vga_cell(0xFD4u, C_HDR_BG, 0u, VGA_GLYPH_NOTE);
-    fb_puts(fb, 0u, 4u, "PANOTUNE AUDIO ENGINE", 0xFFFu, C_HDR_BG, 24u);
-    fb_puts(fb, 0u, 30u, "RV32IMC 25MHz  4096-Color VGA Console", 0x8DFu, C_HDR_BG, 46u);
-    fb_puts(fb, 1u, 4u, "IP:", 0x7CFu, C_HDR_BG, 4u);
-    fb_puts(fb, 1u, 8u, st->ip_str ? st->ip_str : "-", 0xFFFu, C_HDR_BG, 16u);
-    fb_puts(fb, 1u, 27u, "MAC:", 0x7CFu, C_HDR_BG, 5u);
-    fb_puts(fb, 1u, 32u, st->mac_str ? st->mac_str : "-", 0xDDDu, C_HDR_BG, 18u);
-    fb_puts(fb, 1u, 55u, "USB:", 0x7CFu, C_HDR_BG, 4u);
-    fb_puts(fb, 1u, 60u, st->usb_mounted ? "MOUNTED" : "NONE",
-            st->usb_mounted ? 0x4F7u : 0x89Au, C_HDR_BG, 8u);
+    fb[1u * VGA_COLS + 4u] = vga_cell(0xFD4u, C_HDR_BG, 0u, VGA_GLYPH_NOTE);
+    fb_puts(fb, 1u, 6u, "PanoTune", 0xFFFu, C_HDR_BG, 16u);
+    fb_puts(fb, 2u, 4u, "IP:", 0x7CFu, C_HDR_BG, 4u);
+    fb_puts(fb, 2u, 8u, st->ip_str ? st->ip_str : "-", 0xFFFu, C_HDR_BG, 15u);
+    fb_puts(fb, 2u, 26u, "MAC:", 0x7CFu, C_HDR_BG, 5u);
+    fb_puts(fb, 2u, 31u, st->mac_str ? st->mac_str : "-", 0xDDDu, C_HDR_BG, 17u);
+    fb_puts(fb, 2u, 52u, "USB:", 0x7CFu, C_HDR_BG, 4u);
+    fb[2u * VGA_COLS + 57u] = vga_cell(st->usb_mounted ? 0x4F7u : 0xF44u,
+                                       C_HDR_BG, 0u,
+                                       st->usb_mounted ? VGA_GLYPH_CHECK : VGA_GLYPH_CROSS);
 
-    /* Now Playing Card (rows 3..11) */
-    fb_draw_box(fb, 3u, 11u, C_BORDER, C_BG);
-    fb_puts(fb, 3u, 3u, " NOW PLAYING ", C_LABEL, C_BG, 16u);
+    /* Now Playing Card (safe rows 4..12, cols 2..77) */
+    fb_draw_box(fb, 4u, 12u, C_BORDER, C_BG);
+    fb_puts(fb, 4u, 5u, " NOW PLAYING ", C_LABEL, C_BG, 16u);
 
     uint8_t st_glyph = VGA_GLYPH_STOP;
     uint16_t st_col  = C_DIM;
@@ -365,23 +354,23 @@ void vga_render_ui(const vga_ui_state_t *st)
             st_col   = 0x5CFu;
         }
     }
-    fb[5u * VGA_COLS + 3u] = vga_cell(st_col, C_BG, 0u, st_glyph);
-    fb_puts(fb, 5u, 5u, st->state_str ? st->state_str : "idle", st_col, C_BG, 12u);
+    fb[6u * VGA_COLS + 5u] = vga_cell(st_col, C_BG, 0u, st_glyph);
+    fb_puts(fb, 6u, 7u, st->state_str ? st->state_str : "idle", st_col, C_BG, 10u);
 
-    fb_puts(fb, 5u, 19u, "PROTO:", C_LABEL, C_BG, 6u);
-    fb_puts(fb, 5u, 26u, (st->proto_str && st->proto_str[0]) ? st->proto_str : "-", C_VALUE, C_BG, 14u);
-    fb_puts(fb, 5u, 42u, "CODEC:", C_LABEL, C_BG, 6u);
-    fb_puts(fb, 5u, 49u, (st->codec_str && st->codec_str[0]) ? st->codec_str : "-", C_GREEN, C_BG, 10u);
-    fb_puts(fb, 5u, 61u, "RATE:", C_LABEL, C_BG, 5u);
-    fb_put_u32(fb, 5u, 67u, st->rate_hz, C_VALUE, C_BG);
-    fb_puts(fb, 5u, 73u, "Hz", C_DIM, C_BG, 2u);
+    fb_puts(fb, 6u, 19u, "PROTO:", C_LABEL, C_BG, 6u);
+    fb_puts(fb, 6u, 26u, (st->proto_str && st->proto_str[0]) ? st->proto_str : "-", C_VALUE, C_BG, 12u);
+    fb_puts(fb, 6u, 40u, "CODEC:", C_LABEL, C_BG, 6u);
+    fb_puts(fb, 6u, 47u, (st->codec_str && st->codec_str[0]) ? st->codec_str : "-", C_GREEN, C_BG, 9u);
+    fb_puts(fb, 6u, 58u, "RATE:", C_LABEL, C_BG, 5u);
+    fb_put_u32(fb, 6u, 64u, st->rate_hz, C_VALUE, C_BG);
+    fb_puts(fb, 6u, 71u, "Hz", C_DIM, C_BG, 2u);
 
-    fb_puts(fb, 7u, 3u, "TITLE:", C_LABEL, C_BG, 6u);
-    fb_puts(fb, 7u, 10u, (st->title_str && st->title_str[0]) ? st->title_str : "(No active track)",
-            C_TITLE, C_BG, 67u);
-    fb_puts(fb, 9u, 3u, "SRC  :", C_LABEL, C_BG, 6u);
-    fb_puts(fb, 9u, 10u, (st->url_str && st->url_str[0]) ? st->url_str : "http://panotune.local/",
-            C_DIM, C_BG, 67u);
+    fb_puts(fb, 8u, 5u, "TITLE:", C_LABEL, C_BG, 6u);
+    fb_puts(fb, 8u, 12u, (st->title_str && st->title_str[0]) ? st->title_str : "(No active track)",
+            C_TITLE, C_BG, 64u);
+    fb_puts(fb, 10u, 5u, "SRC  :", C_LABEL, C_BG, 6u);
+    fb_puts(fb, 10u, 12u, (st->url_str && st->url_str[0]) ? st->url_str : "http://panotune.local/",
+            C_DIM, C_BG, 64u);
 
     /* Update peak hold indicators */
     if (st->peak_l >= g_peak_hold_l) {
@@ -401,62 +390,15 @@ void vga_render_ui(const vga_ui_state_t *st)
         g_peak_hold_r = (uint16_t)((g_peak_hold_r * 3u) >> 2);
     }
 
-    /* Stereo Hardware VU Card (rows 13..18) */
-    fb_draw_box(fb, 13u, 18u, C_BORDER, C_BG);
-    fb_puts(fb, 13u, 3u, " REAL-TIME STEREO OUTPUT VU ", C_LABEL, C_BG, 30u);
-    fb_puts(fb, 15u, 3u, "L ", C_LABEL, C_BG, 2u);
-    fb_draw_vu_bar(fb, 15u, 5u, 64u, st->peak_l, g_peak_hold_l, C_BG);
-    fb_put_u32(fb, 15u, 71u, (uint32_t)st->peak_l, C_DIM, C_BG);
+    /* Stereo Hardware VU Card (safe rows 14..19, cols 2..77) */
+    fb_draw_box(fb, 14u, 19u, C_BORDER, C_BG);
+    fb_puts(fb, 16u, 5u, "L ", C_LABEL, C_BG, 2u);
+    fb_draw_vu_bar(fb, 16u, 7u, 60u, st->peak_l, g_peak_hold_l, C_BG);
+    fb_put_u32(fb, 16u, 69u, (uint32_t)st->peak_l, C_DIM, C_BG);
 
-    fb_puts(fb, 16u, 3u, "R ", C_LABEL, C_BG, 2u);
-    fb_draw_vu_bar(fb, 16u, 5u, 64u, st->peak_r, g_peak_hold_r, C_BG);
-    fb_put_u32(fb, 16u, 71u, (uint32_t)st->peak_r, C_DIM, C_BG);
-
-    /* Mixer / Audio Telemetry Card (rows 20..23) */
-    fb_draw_box(fb, 20u, 23u, C_BORDER, C_BG);
-    fb_puts(fb, 20u, 3u, " WM8750BL ANALOG & DMA ", C_LABEL, C_BG, 26u);
-    fb[21u * VGA_COLS + 3u] = vga_cell(C_LABEL, C_BG, 0u, VGA_GLYPH_SPK);
-    fb_puts(fb, 21u, 5u, "VOL:", C_LABEL, C_BG, 4u);
-    fb_put_u32(fb, 21u, 10u, st->vol, st->mute ? 0xF55u : C_VALUE, C_BG);
-    fb_puts(fb, 21u, 13u, st->mute ? "% MUTE" : "%", st->mute ? 0xF55u : C_DIM, C_BG, 6u);
-
-    fb_puts(fb, 21u, 22u, "EQ B/T:", C_LABEL, C_BG, 7u);
-    fb_put_i8_signed(fb, 21u, 30u, st->bass, C_VALUE, C_BG);
-    fb_puts(fb, 21u, 32u, "/", C_DIM, C_BG, 1u);
-    fb_put_i8_signed(fb, 21u, 33u, st->treble, C_VALUE, C_BG);
-
-    fb_puts(fb, 21u, 38u, "OUT:", C_LABEL, C_BG, 4u);
-    fb_puts(fb, 21u, 43u, st->route_str ? st->route_str : "both", C_VALUE, C_BG, 6u);
-
-    fb_puts(fb, 21u, 51u, "FRAMES:", C_LABEL, C_BG, 7u);
-    fb_put_u32(fb, 21u, 59u, st->frames, C_DIM, C_BG);
-
-    fb_puts(fb, 22u, 5u, "UNDERRUNS:", C_LABEL, C_BG, 10u);
-    fb_put_u32(fb, 22u, 16u, st->underruns, st->underruns ? 0xF44u : C_GREEN, C_BG);
-    fb_puts(fb, 22u, 26u, "RX_DROPS:", C_LABEL, C_BG, 9u);
-    fb_put_u32(fb, 22u, 36u, st->rx_drops, st->rx_drops ? 0xFB2u : C_GREEN, C_BG);
-    fb_puts(fb, 22u, 48u, "UPTIME:", C_LABEL, C_BG, 7u);
-    fb_put_u32(fb, 22u, 56u, st->uptime_s, C_DIM, C_BG);
-    fb_puts(fb, 22u, 65u, "s", C_DIM, C_BG, 1u);
-
-    /* Loaded Modules & Dynamic Codecs Card (rows 25..28) */
-    fb_draw_box(fb, 25u, 28u, C_BORDER, C_BG);
-    fb_puts(fb, 25u, 3u, " RUNTIME PLUGINS & DYNAMIC CODECS ", C_LABEL, C_BG, 36u);
-    fb_puts(fb, 26u, 3u, "MODS  :", C_LABEL, C_BG, 7u);
-    fb_puts(fb, 26u, 11u, (st->modules_str && st->modules_str[0]) ? st->modules_str : "(none)",
-            C_BADGE, C_BG, 66u);
-    fb_puts(fb, 27u, 3u, "CODECS:", C_LABEL, C_BG, 7u);
-    fb_puts(fb, 27u, 11u, (st->codecs_str && st->codecs_str[0]) ? st->codecs_str : "internal(wav,flac,mp3)",
-            C_GREEN, C_BG, 66u);
-
-    /* Footer line (row 29) */
-    fb_puts(fb, 29u, 2u, "DDC:", C_DIM, C_BG, 4u);
-    fb_puts(fb, 29u, 7u, g_vga_ddc_ok ? "EDID" : "NONE", g_vga_ddc_ok ? C_GREEN : C_DIM, C_BG, 5u);
-    fb_puts(fb, 29u, 15u, "MODE:", C_DIM, C_BG, 5u);
-    fb_puts(fb, 29u, 21u, vga_mode_name(g_vga_mode), C_VALUE, C_BG, 6u);
-    fb_puts(fb, 29u, 30u, "EXTS:", C_DIM, C_BG, 5u);
-    fb_puts(fb, 29u, 36u, (st->exts_str && st->exts_str[0]) ? st->exts_str : "wav,flac,mp3",
-            C_DIM, C_BG, 42u);
+    fb_puts(fb, 17u, 5u, "R ", C_LABEL, C_BG, 2u);
+    fb_draw_vu_bar(fb, 17u, 7u, 60u, st->peak_r, g_peak_hold_r, C_BG);
+    fb_put_u32(fb, 17u, 69u, (uint32_t)st->peak_r, C_DIM, C_BG);
 
     /* Flip VGA DMA base to new page (hardware latches cleanly on VBlank) */
     g_vga_page = next_page;

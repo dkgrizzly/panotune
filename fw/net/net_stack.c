@@ -203,9 +203,13 @@ static char to_lower_ascii(char c)
 uint32_t net_now_ms(void)
 {
 #ifdef NET_HOST_TEST
-    return g_host_time_us / 1000u;
+    return (uint32_t)(g_host_time_us / 1000u);
 #else
-    return REG_TIME_US_LO / 1000u;
+    uint32_t lo = REG_TIME_US_LO;
+    uint32_t hi = REG_TIME_US_HI;
+    uint32_t q  = lo / 1000u;
+    uint32_t r  = lo - q * 1000u;
+    return hi * 4294967u + q + ((hi * 296u + r) / 1000u);
 #endif
 }
 

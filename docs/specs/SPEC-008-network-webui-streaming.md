@@ -79,7 +79,7 @@ Zero-wait scratchpad (`0x3000_0000`, 16 KB) holds `mp3.pmod` hot scratch tables 
 | `POST /api/config/factory` | JSON `{"mac":"00:1C:02:BE:EF:99","flags":0,"ip":"...","mask":"...","gw":"..."}` (supports `?dry_run=1`) |
 | `POST /api/system/reboot` | Schedule clean SoC soft reset (`REG_SOFT_RESET`) after HTTP response completes |
 
-Socket lifecycle protections: `net_stack.c` bounds `TCP_FIN_WAIT_2` sockets with a 2 s `tw_deadline_ms` expiry and reclaims them alongside `TCP_TIME_WAIT`, while `http_server.c` times out idle `HCONN_RECV_HDR` connections after 5 s and caps concurrent SSE connections at 2.
+Socket lifecycle protections: `net_stack.c` bounds `TCP_FIN_WAIT_2` sockets with a 2 s `tw_deadline_ms` expiry and reclaims them alongside `TCP_TIME_WAIT`, derives monotonic 32-bit `net_now_ms()` milliseconds from the hardware-latched 64-bit `REG_TIME_US_LO`/`REG_TIME_US_HI` timer (preventing 71.58-minute rollover stalls in TCP timers, VU polling, and 10 Hz VGA refreshes), while `http_server.c` times out idle `HCONN_RECV_HDR` connections after 5 s and caps concurrent SSE connections at 2.
 
 ---
 

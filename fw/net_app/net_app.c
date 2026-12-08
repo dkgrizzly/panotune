@@ -380,13 +380,9 @@ static void stop_active_streams(void)
 
 static uint64_t k_time_us64(void)
 {
-    for (;;) {
-        uint32_t hi1 = REG_TIME_US_HI;
-        uint32_t lo  = REG_TIME_US_LO;
-        uint32_t hi2 = REG_TIME_US_HI;
-        if (hi1 == hi2)
-            return ((uint64_t)hi1 << 32) | lo;
-    }
+    uint32_t lo = REG_TIME_US_LO;
+    uint32_t hi = REG_TIME_US_HI;
+    return ((uint64_t)hi << 32) | lo;
 }
 
 static int k_tcp_state(int sock_id)
@@ -679,29 +675,11 @@ static void update_vga_display(uint32_t ms_now)
 {
     if (!vga_is_enabled() || vga_get_mode() == VGA_MODE_BARS)
         return;
-    char ip_s[20], mac_s[20], mods_s[80], codecs_s[96], exts_s[96];
+    char ip_s[20], mac_s[20];
     uint8_t mac[6];
     net_get_mac(mac);
     (void)jip(ip_s, 0u, sizeof(ip_s), net_get_ip());
     (void)jmac(mac_s, 0u, sizeof(mac_s), mac);
-
-    uint32_t mp = 0u;
-    mods_s[0] = 0;
-    for (uint32_t i = 0u; i < PMOD_MAX_SLOTS; i++) {
-        if (!g_pmod.slots[i].active) continue;
-        if (mp > 0u) mp = jstr(mods_s, mp, sizeof(mods_s), " ");
-        mp = jstr(mods_s, mp, sizeof(mods_s), g_pmod.slots[i].name);
-    }
-
-    uint32_t cp = jstr(codecs_s, 0u, sizeof(codecs_s), "wav");
-    for (uint32_t i = 0u; i < PMOD_MAX_CODECS; i++) {
-        const pmod_codec_ops_t *co = g_pmod.codecs[i].ops;
-        if (!g_pmod.codecs[i].active || !co || !co->name) continue;
-        cp = jstr(codecs_s, cp, sizeof(codecs_s), ", ");
-        cp = jstr(codecs_s, cp, sizeof(codecs_s), co->name);
-    }
-    (void)cp;
-    (void)pmod_codec_list_exts(&g_pmod, exts_s, sizeof(exts_s));
 
     vga_ui_state_t vs;
     vs.ip_str      = ip_s;
@@ -722,9 +700,9 @@ static void update_vga_display(uint32_t ms_now)
     vs.frames      = stream_get_frames_decoded();
     vs.underruns   = REG_AUD_UNDERRUNS;
     vs.rx_drops    = REG_ETH_RX_DROPS;
-    vs.modules_str = mods_s;
-    vs.codecs_str  = codecs_s;
-    vs.exts_str    = exts_s;
+    vs.modules_str = 0;
+    vs.codecs_str  = 0;
+    vs.exts_str    = 0;
     vs.usb_mounted = g_fs.mounted ? 1 : 0;
     vs.uptime_s    = ms_now / 1000u;
     vga_render_ui(&vs);
@@ -1653,7 +1631,7 @@ void app_main(void)
     vga_init();
 
     int announced_ip = 0;
-    uint32_t next_vu_ms = 0u;
+    uint32_t next_vu_ms = net_now_ms();
     for (;;) {
         net_poll();
         if (!announced_ip && net_is_ready()) {
