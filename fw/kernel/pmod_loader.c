@@ -284,6 +284,8 @@ void pmod_mgr_set_net_api(pmod_mgr_t *mgr, const pmod_kernel_api_t *net_api)
     mgr->api.stream_set_eos         = net_api->stream_set_eos;
     mgr->api.stream_in_avail        = net_api->stream_in_avail;
     mgr->api.stream_get_bytes_in    = net_api->stream_get_bytes_in;
+    mgr->api.net_get_ip             = net_api->net_get_ip;
+    mgr->api.net_mdns_register_svc  = net_api->net_mdns_register_svc;
 }
 
 static void patch_u(uint8_t *loc, uint32_t hi20)
@@ -674,7 +676,7 @@ void pmod_proto_poll_all(pmod_mgr_t *mgr)
         return;
     for (int i = 0; i < (int)PMOD_MAX_PROTOS; i++) {
         pmod_proto_entry_t *pe = &mgr->protos[i];
-        if (pe->active && pe->running && pe->ops && pe->ops->poll)
+        if (pe->active && pe->ops && pe->ops->poll)
             pe->ops->poll();
     }
 }

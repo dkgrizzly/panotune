@@ -66,6 +66,7 @@ Zero-wait scratchpad (`0x3000_0000`, 16 KB) holds MP3 decoder hot scratch tables
 | `POST /api/usb/delete` | Recursively delete the specified FAT32 file or folder (`{"path":"/..."};` blocks root `/`) |
 | `POST /api/stream/http` | JSON `{"url":"http://..."}` — start HTTP/Icecast/M3U/PLS stream (requires `icecast.pmod`; returns `400 proto_not_loaded` if unloaded) |
 | `POST /api/stream/slim` | JSON `{"host":"192.0.2.1","port":3483}` — connect to Lyrion Music Server (SlimProto; requires `slimproto.pmod`; returns `400 proto_not_loaded` if unloaded) |
+| `POST /api/stream/sendspin` | JSON `{"host":"","port":8927,"psk":"<64hex>","server_pk":"<64hex>"}` — configure Sendspin Noise `KKpsk2` pairing / listen (`host=""`) or outbound WebSocket connect (`sendspin.pmod`; `#p-sendspin` on `/network`) |
 | `GET /api/modules` | JSON loaded `*.pmod` slots, active codec/protocol hooks, override counts |
 | `POST /api/modules/upload?name=...` | Raw binary `.pmod` ELF image up to 256 KB; verifies header/CRC, relocates into `0x4010_0000` arena, calls `pmod_init` |
 | `GET /ws/upload` | RFC 6455 WebSocket paced stop-and-wait file upload (`kind`: `"usb"` FAT32 or `"pmod"`) with server `ack` progress & audio-priority scheduling |

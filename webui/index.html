@@ -131,6 +131,19 @@ nav a.act{color:var(--fg);background:#1e293b;border-color:var(--bd)}
         <button class="pri" id="rtpbtn" onclick="startRtp()">Listen UDP/RTP</button>
       </div>
     </div>
+    <div id="p-sendspin" class="hd">
+      <div class="row">
+        <input id="sshost" placeholder="Sendspin host (blank = mDNS listen)" style="flex:2">
+        <input id="ssport" value="8927" style="flex:1">
+      </div>
+      <div class="row">
+        <input id="sspsk" placeholder="Noise PSK hex (optional, 64 hex)" style="flex:1">
+        <input id="sspk" placeholder="Server PK hex (optional, 64 hex)" style="flex:1">
+      </div>
+      <div class="row">
+        <button class="pri" id="ssbtn" onclick="startSendspin()">Connect Sendspin</button>
+      </div>
+    </div>
     <div id="protostat" class="meta"></div>
   </section>
 
@@ -306,10 +319,14 @@ async function startRtp(){
   const r=await post('/api/stream/rtp',{port:+g('rtpport').value,rate:+g('rtprate').value,bits:16});
   g('protostat').textContent=r.ok?'Listening UDP/RTP port '+g('rtpport').value:'RTP: '+(r.error||'err');
 }
+async function startSendspin(){
+  const r=await post('/api/stream/sendspin',{host:g('sshost').value.trim(),port:+g('ssport').value,psk:g('sspsk').value.trim(),server_pk:g('sspk').value.trim()});
+  g('protostat').textContent=r.ok?(g('sshost').value.trim()?'Sendspin connecting...':'Sendspin listening :'+g('ssport').value):'Sendspin: '+(r.error||'err');
+}
 async function loadMods(){
   const d=await (await fetch('/api/modules')).json();
   const pr=d.protos||[];
-  const netProtos=['icecast','slimproto','snapcast','rtp_udp'];
+  const netProtos=['icecast','slimproto','snapcast','rtp_udp','sendspin'];
   for(const p of netProtos)g('p-'+p).classList.toggle('hd',!pr.includes(p));
   g('c-net').classList.toggle('hd',!netProtos.some(p=>pr.includes(p)));
   g('p-mpd').classList.toggle('hd',!pr.includes('mpd'));

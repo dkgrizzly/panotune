@@ -95,6 +95,8 @@ typedef struct {
     void     (*stream_set_eos)(void);
     uint32_t (*stream_in_avail)(void);
     uint32_t (*stream_get_bytes_in)(void);
+    uint32_t (*net_get_ip)(void);
+    void     (*net_mdns_register_svc)(const char *svc_type, uint16_t port, const char *txt);
 } pmod_kernel_api_t;
 
 typedef struct {

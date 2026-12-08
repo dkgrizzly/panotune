@@ -30,20 +30,22 @@
 | `REQ-AUD-001` | `IDT ICS307M` MUST generate bit-exact audio MCLKs (`11.2896 MHz` for 44.1/88.2 kHz and `12.288 MHz` for 48/96 kHz). | M3 |
 | `REQ-AUD-002` | I2S TX + LPDDR DMA engine MUST support 16-bit and 24-bit stereo PCM at 44.1 / 48 / 88.2 / 96 kHz with async BRAM FIFO, hardware micro-slip sync, and L/R VU/peak metering. | M3 |
 | `REQ-AUD-003` | `WM8750BL` I2C driver (`0x34`) MUST support master volume, mute, bass/treble EQ, and headphone-detect / software-override routing (headphone vs internal speaker). | M3 |
-| `REQ-AUD-004` | Built-in fixed-point codecs MUST decode **WAV/PCM** (16/24-bit), **MP3**, and **FLAC** in real time at `< 75%` CPU utilization at 25 MHz. | M3 |
+| `REQ-AUD-004` | Built-in fixed-point **WAV/PCM** (16/24-bit) remains internal in the base firmware, while all other codecs (`FLAC`, `MP3`, `Maxmod`, `Opus`, `Vorbis`, etc.) are loadable `*.pmod` codec plugins decoding in real time at `< 75%` CPU utilization at 25 MHz. | M3, M11–M13 |
 | `REQ-AUD-005` | Loadable **Maxmod tracker player module** (`maxmod.pmod`, using `blocksds/maxmod`) MUST play `.MOD`, `.XM`, `.S3M`, and `.IT` music files in real time at `< 75%` CPU @ 25 MHz via in-memory conversion and fixed-point software mixing. | M11 |
+| `REQ-AUD-006` | Dynamic Codec Plugin ABI (`exts` + `fourcc` + `probe`/`init`/`decode`/`reset`) MUST decouple codec registration from the base firmware (`flac.pmod` and `mp3.pmod` broken out from core, plus loadable **Opus** `opus.pmod` at `< 75%` CPU @ 25 MHz) so new codecs load without recompiling base firmware. | M12 |
+| `REQ-AUD-007` | Loadable **Ogg Vorbis decoder module** (`vorbis.pmod`) MUST decode `.ogg`/`.oga` (`OggS`/`vorbis`) streams and files cleanly via the dynamic codec plugin ABI at `< 75%` CPU @ 25 MHz. | M13 |
 
 ### USB Storage & Runtime Module Loader (`REQ-USB`, `REQ-MOD`)
 | ID | Requirement | Target Milestone |
 | :--- | :--- | :--- |
 | `REQ-USB-001` | Clean-room GPLv3 `ISP1760` + `USB2513` host controller + FatFs MUST enumerate all 3 USB ports, mount FAT32 USB drives, and support USB HID keyboard media keys. | M4 |
 | `REQ-USB-002` | Standalone controls via Pano push button (`R7`) and RGB LEDs MUST support auto-play on FAT32 mount and local play/pause/next/prev/mode control without Ethernet or VGA. | M4 |
-| `REQ-MOD-001` | Runtime ELF module loader (`*.pmod`) MUST dynamically load, link against the kernel export table, verify ABI/CRC, and unload/override codecs and protocols in LPDDR from `/panotune/modules/` OR Web UI HTTP upload. | M4–M5 |
+| `REQ-MOD-001` | Runtime ELF module loader (`*.pmod`) MUST dynamically load, link against the kernel export table, verify ABI/CRC, and unload/override codecs (with registered file extensions & FourCCs) and protocols in LPDDR from `/panotune/modules/` OR Web UI HTTP upload without recompiling base firmware. | M4–M5, M11–M13 |
 
 ### Network Streaming & Web UI (`REQ-NET`)
 | ID | Requirement | Target Milestone |
 | :--- | :--- | :--- |
-| `REQ-NET-001` | Clean-room GPLv3 10/100 MII Ethernet MAC + MDIO + dual-port BRAM rings (`KSZ8721BL`) with BRAM DHCP/APIPA/ARP/ICMP netboot + two-way UDP console (`M5a`), extended with lwIP (DHCP, AutoIP, DNS, mDNS `panotune.local`) (`M5b`). | M5a–M5b |
+| `REQ-NET-001` | Clean-room GPLv3 10/100 MII Ethernet MAC + MDIO + dual-port BRAM rings (`KSZ8721BL`) with BRAM DHCP/APIPA/ARP/ICMP netboot + two-way UDP console (`M5a`), extended with clean-room bare-metal TCP/IPv4 (DHCP, AutoIP/APIPA, DNS, mDNS `panotune.local` + DNS-SD) (`M5b`, `M9`). | M5a–M5b, M9 |
 | `REQ-NET-002` | Built-in gzip-compressed Web UI + JSON REST/SSE API MUST expose transport, volume/EQ, output routing, USB browser, URL/radio presets, protocol switching, `.pmod` upload, and Factory Config `PTCF` SPI flash save (MAC address `0x0F0000`, with built-in fallback MAC). | M5a–M5b |
 | `REQ-NET-003` | Loadable protocol modules MUST support **HTTP/Icecast/Shoutcast** (`icecast.pmod`: ICY metadata, M3U/PLS, chunked HTTP) and **SlimProto/Squeezelite** (`slimproto.pmod`: Lyrion Music Server). | M5 |
 | `REQ-NET-004` | Loadable protocol modules MUST provide **Snapcast client** (`snapcast.pmod`, PCM/FLAC time-synced) and **UDP/RTP PCM sink** (`rtp_udp.pmod`). | M6 |
@@ -130,10 +132,12 @@ Measured post-MAP/PAR utilization for current SoC gateware (M0–M6 + M10):
 - **M3**: Audio subsystem (`WM8750BL` + `IDT ICS307M` + I2S DMA/VU) & WAV/MP3/FLAC decoders
 - **M4**: USB host (`ISP1760` + `USB2513`), FAT32, local controls & runtime `*.pmod` ELF loader
 - **M5a**: 10/100 MII Ethernet MAC (`KSZ8721BL`), MDIO, `PTCF` SPI config reader, DHCP/APIPA/ARP/ICMP, and two-way UDP console & LPDDR netboot
-- **M5b**: lwIP TCP/IP stack, Web UI + Factory Config writer (`PTCF` MAC), REST/SSE API, HTTP/Icecast & SlimProto
+- **M5b**: Clean-room bare-metal TCP/IPv4 stack, Web UI + Factory Config writer (`PTCF` MAC), REST/SSE API, HTTP/Icecast & SlimProto
 - **M6**: Loadable protocol modules (`snapcast.pmod`, `rtp_udp.pmod`)
 - **M7**: Optional VGA tile/text display & VU visualizer (`TI THS8135`)
 - **M8**: Flash packer, full automated regression (`make test-all`), timing closure & hardware bringup kit
-- **M9**: Loadable Sendspin synchronized multi-room player module (`sendspin.pmod`, WebSocket + Noise `KKpsk2` + Kalman micro-slip sync, verified with `Sendspin/conformance`)
+- **M9**: Loadable Sendspin synchronized multi-room player module (`sendspin.pmod`, WebSocket + Noise `KKpsk2` + Kalman micro-slip sync)
 - **M10**: Loadable MPD control server module (`mpd.pmod`, TCP port 6600)
-- **M11**: Loadable Maxmod tracker music player module (`maxmod.pmod` via `blocksds/maxmod` for `.MOD`, `.XM`, `.S3M`, and `.IT` playback)
+- **M11**: Dynamic Codec Plugin ABI (recognized extensions + FourCCs, zero base-fw recompile) + loadable Maxmod tracker music player module (`maxmod.pmod` via `blocksds/maxmod` for `.MOD`, `.XM`, `.S3M`, and `.IT` playback)
+- **M12**: Breakout `flac.pmod` and `mp3.pmod` dynamic codec modules + loadable Opus decoder (`opus.pmod`), keeping only PCM/WAV internal
+- **M13**: Loadable Ogg Vorbis decoder module (`vorbis.pmod`) via dynamic codec registration

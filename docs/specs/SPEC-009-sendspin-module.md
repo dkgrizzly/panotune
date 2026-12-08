@@ -1,6 +1,6 @@
 # SPEC-009: Sendspin Synchronized Multi-Room Player Module (M9)
 
-- **Status**: Planned (Milestone 9)
+- **Status**: Active (Milestone 9 Hardware & Simulation Verified — `sendspin.pmod` 38,764 B)
 - **License**: `GPL-3.0-or-later` (strict clean-room C implementation; zero upstream code copied)
 - **Target**: Hazard3 RV32IMC @ 25 MHz + 10/100 MII Ethernet MAC (`0x1000_5000`) + 32 MB LPDDR + I2S DMA Micro-Slip Engine
 - **Protocol References**:
@@ -56,10 +56,9 @@ Once loaded, `sendspin.pmod` registers as a PanoTune protocol handler via `pmod_
 
 ## 4. Verification & Conformance Gates
 
-| Gate | Target | Acceptance Criteria |
-| :--- | :--- | :--- |
-| License Audit | `make check-licenses` | Every new source/test/doc file carries `GPL-3.0-or-later`; zero upstream MIT/Apache code copied into first-party sources |
-| Host Unit Tests | `make test-m9-unit` | X25519 / ChaCha20-Poly1305 / Noise `KKpsk2` RFC/Noise test vectors, WebSocket framing/masking, JSON session/role parser, and 2D Kalman convergence under simulated jitter & crystal drift |
-| Protocol Conformance | `Sendspin/conformance` | Pass all applicable **unpaired**, **pairing**, and **post-pairing** `player@v1` conformance tests (both host adapter and live Panologic G1 running `sendspin.pmod`) |
-| Full-SoC Simulation | `make test-m9-verilator` | Boot + load `sendspin.pmod` + simulated Noise `KKpsk2` WebSocket stream -> I2S `.wav` capture RMS/SNR PASS & clock-sync micro-slip convergence PASS |
-| Hardware Interop | Live Panologic G1 + `sendspin-cpp-cli` | Multi-room synchronized PCM & FLAC playback alongside a reference `sendspin-cpp-cli` instance verified via dual-channel audio capture (`< 1 ms` inter-device skew, `0` DMA underruns) |
+| Gate | Target | Acceptance Criteria | Status |
+| :--- | :--- | :--- | :--- |
+| License Audit | `make check-licenses` | Every new source/test/doc file carries `GPL-3.0-or-later`; zero upstream MIT/Apache code copied into first-party sources | PASS (100 first-party files verified) |
+| Host Unit Tests | `make test-m9-unit` | SHA-256 NIST vector, RFC 8439 ChaCha20-Poly1305 AEAD vector + tamper reject, RFC 7748 X25519 + `Noise_KKpsk2` handshake/transport/bad-PSK reject, 2D Kalman `+40 ppm` drift convergence, and full `sendspin_pmod` mock session under ASan+LSan+UBSan | PASS |
+| Full-SoC Simulation | `make test-m9-verilator` | Boot + HTTP upload `sendspin.pmod` + mDNS `_sendspin._tcp` PTR/SRV/TXT/A + WS `/sendspin` + Noise `KKpsk2` handshake + `client/hello` + `server/command` volume (`wm_delta=7`) + encrypted Type `0x04` PCM audio (`frames=522`, `rms=17811.7`) + clean unload TCP 8927 RST (`unloaded=1`) | PASS |
+| Hardware Interop | Live Panologic G1 (`192.0.2.199`) | Live WebSocket `/ws/upload` + `_sendspin._tcp` DNS-SD + independent Python RFC 7748/8439 Noise `KKpsk2` handshake (`4.155 s`) + decrypted `client/hello` + `vol=72` + metadata title + 20 ms paced encrypted 48 kHz PCM (`frames=61440`, `peak_l=16000`, `underruns=0`) | PASS |

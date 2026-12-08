@@ -544,6 +544,8 @@ static void init_pmod_net_api(void)
     ext.stream_set_eos          = stream_set_eos;
     ext.stream_in_avail         = stream_in_avail;
     ext.stream_get_bytes_in     = stream_get_bytes_in;
+    ext.net_get_ip              = net_get_ip;
+    ext.net_mdns_register_svc   = net_mdns_register_svc;
     pmod_mgr_set_net_api(&g_pmod, &ext);
 }
 
@@ -867,6 +869,48 @@ static int handle_api(const char *method, const char *path, const char *query,
         if (rc != 0) {
             *status_code_out = 400;
             uint32_t p = jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"bind_failed\",\"rc\":");
+            p = ji32(json_out, p, max_json, rc);
+            return (int)jstr(json_out, p, max_json, "}");
+        }
+        return (int)jstr(json_out, 0u, max_json, "{\"ok\":true}");
+    }
+
+    if (str_eq(method, "POST") && str_eq(path, "/api/stream/sendspin")) {
+        if (!pmod_has_proto(&g_pmod, "sendspin")) {
+            *status_code_out = 400;
+            return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"proto_not_loaded\"}");
+        }
+        char host[96] = "", spath[48] = "/sendspin", psk[72] = "", srvpk[72] = "";
+        int32_t port = 8927;
+        (void)http_json_get_str(jb, "host", host, sizeof(host));
+        (void)http_json_get_int(jb, "port", &port);
+        (void)http_json_get_str(jb, "path", spath, sizeof(spath));
+        (void)http_json_get_str(jb, "psk", psk, sizeof(psk));
+        (void)http_json_get_str(jb, "server_pk", srvpk, sizeof(srvpk));
+        if (port <= 0 || port > 65535)
+            port = 8927;
+        char arg[256];
+        uint32_t ap = 0u;
+        ap = jstr(arg, ap, sizeof(arg), host);
+        ap = jstr(arg, ap, sizeof(arg), ":");
+        ap = ji32(arg, ap, sizeof(arg), port);
+        if (spath[0]) {
+            ap = jstr(arg, ap, sizeof(arg), "|path=");
+            ap = jstr(arg, ap, sizeof(arg), spath);
+        }
+        if (psk[0]) {
+            ap = jstr(arg, ap, sizeof(arg), "|psk=");
+            ap = jstr(arg, ap, sizeof(arg), psk);
+        }
+        if (srvpk[0]) {
+            ap = jstr(arg, ap, sizeof(arg), "|srvpk=");
+            (void)jstr(arg, ap, sizeof(arg), srvpk);
+        }
+        stop_active_streams();
+        int rc = pmod_proto_start(&g_pmod, "sendspin", arg);
+        if (rc != 0) {
+            *status_code_out = 400;
+            uint32_t p = jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"start_failed\",\"rc\":");
             p = ji32(json_out, p, max_json, rc);
             return (int)jstr(json_out, p, max_json, "}");
         }

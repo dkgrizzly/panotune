@@ -1,0 +1,418 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// PanoTune Milestone 9 Host Unit Test (Crypto RFC Vectors, Noise KKpsk2, 2D Kalman, Sendspin PMOD)
+
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "pmod_loader.h"
+#include "sendspin_crypto.h"
+
+int  sendspin_pmod_init(const pmod_kernel_api_t *api);
+void sendspin_pmod_exit(void);
+void sendspin_test_set_pairing(const uint8_t srv_pub[32], const uint8_t psk[32], int enable_noise);
+void sendspin_test_inject_ws_open(int sock_id, int mode);
+uint32_t sendspin_test_slips_issued(void);
+void sendspin_test_kalman_init(void *k);
+void sendspin_test_kalman_update(void *k, int64_t t1, int64_t t2, int64_t t3, int64_t t4);
+int64_t sendspin_test_kalman_s2l(const void *k, int64_t srv_us);
+
+static void test_sha256_vector(void)
+{
+    static const uint8_t exp_abc[32] = {
+        0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea,
+        0x41, 0x41, 0x40, 0xde, 0x5d, 0xae, 0x22, 0x23,
+        0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17, 0x7a, 0x9c,
+        0xb4, 0x10, 0xff, 0x61, 0xf2, 0x00, 0x15, 0xad
+    };
+    uint8_t dig[32];
+    ss_sha256("abc", 3u, dig);
+    assert(memcmp(dig, exp_abc, 32u) == 0);
+}
+
+static void test_rfc8439_aead_vector(void)
+{
+    /* RFC 8439 Section 2.8.2 test vector */
+    static const uint8_t key[32] = {
+        0x80,0x81,0x82,0x83,0x84,0x85,0x86,0x87,0x88,0x89,0x8a,0x8b,0x8c,0x8d,0x8e,0x8f,
+        0x90,0x91,0x92,0x93,0x94,0x95,0x96,0x97,0x98,0x99,0x9a,0x9b,0x9c,0x9d,0x9e,0x9f
+    };
+    static const uint8_t nonce[12] = {
+        0x07,0x00,0x00,0x00,0x40,0x41,0x42,0x43,0x44,0x45,0x46,0x47
+    };
+    static const uint8_t aad[12] = {
+        0x50,0x51,0x52,0x53,0xc0,0xc1,0xc2,0xc3,0xc4,0xc5,0xc6,0xc7
+    };
+    static const char pt_str[] =
+        "Ladies and Gentlemen of the class of '99: If I could offer you only one tip for the future, sunscreen would be it.";
+    static const uint8_t exp_ct[114] = {
+        0xd3,0x1a,0x8d,0x34,0x64,0x8e,0x60,0xdb,0x7b,0x86,0xaf,0xbc,0x53,0xef,0x7e,0xc2,
+        0xa4,0xad,0xed,0x51,0x29,0x6e,0x08,0xfe,0xa9,0xe2,0xb5,0xa7,0x36,0xee,0x62,0xd6,
+        0x3d,0xbe,0xa4,0x5e,0x8c,0xa9,0x67,0x12,0x82,0xfa,0xfb,0x69,0xda,0x92,0x72,0x8b,
+        0x1a,0x71,0xde,0x0a,0x9e,0x06,0x0b,0x29,0x05,0xd6,0xa5,0xb6,0x7e,0xcd,0x3b,0x36,
+        0x92,0xdd,0xbd,0x7f,0x2d,0x77,0x8b,0x8c,0x98,0x03,0xae,0xe3,0x28,0x09,0x1b,0x58,
+        0xfa,0xb3,0x24,0xe4,0xfa,0xd6,0x75,0x94,0x55,0x85,0x80,0x8b,0x48,0x31,0xd7,0xbc,
+        0x3f,0xf4,0xde,0xf0,0x8e,0x4b,0x7a,0x9d,0xe5,0x76,0xd2,0x65,0x86,0xce,0xc6,0x4b,
+        0x61,0x16
+    };
+    static const uint8_t exp_tag[16] = {
+        0x1a,0xe1,0x0b,0x59,0x4f,0x09,0xe2,0x6a,0x7e,0x90,0x2e,0xcb,0xd0,0x60,0x06,0x91
+    };
+
+    uint8_t ct[130], dec[114];
+    ss_aead_encrypt(key, nonce, aad, 12u, (const uint8_t *)pt_str, 114u, ct);
+    assert(memcmp(ct, exp_ct, 114u) == 0);
+    assert(memcmp(ct + 114u, exp_tag, 16u) == 0);
+    assert(ss_aead_decrypt(key, nonce, aad, 12u, ct, 130u, dec) == 0);
+    assert(memcmp(dec, pt_str, 114u) == 0);
+
+    ct[10] ^= 1u;
+    assert(ss_aead_decrypt(key, nonce, aad, 12u, ct, 130u, dec) != 0);
+}
+
+static void test_rfc7748_x25519_and_noise_kkpsk2(void)
+{
+    /* RFC 7748 Section 6.1 vector */
+    static const uint8_t alice_priv[32] = {
+        0x77,0x07,0x6d,0x0a,0x73,0x18,0xa5,0x7d,0x3c,0x16,0xc1,0x72,0x51,0xb2,0x66,0x45,
+        0xdf,0x4c,0x2f,0x87,0xeb,0xc0,0x99,0x2a,0xb1,0x77,0xfb,0xa5,0x1d,0xb9,0x2c,0x2a
+    };
+    static const uint8_t bob_priv[32] = {
+        0x5d,0xab,0x08,0x7e,0x62,0x4a,0x8a,0x4b,0x79,0xe1,0x7f,0x8b,0x83,0x80,0x0e,0xe6,
+        0x6f,0x3b,0xb1,0x29,0x26,0x18,0xb6,0xfd,0x1c,0x2f,0x8b,0x27,0xff,0x88,0xe0,0xeb
+    };
+    static const uint8_t exp_shared[32] = {
+        0x4a,0x5d,0x9d,0x5b,0xa4,0xce,0x2d,0xe1,0x72,0x8e,0x3b,0xf4,0x80,0x35,0x0f,0x25,
+        0xe0,0x7e,0x21,0xc9,0x47,0xd1,0x9e,0x33,0x76,0xf0,0x9b,0x3c,0x1e,0x16,0x17,0x42
+    };
+    uint8_t alice_pub[32], bob_pub[32], sh1[32], sh2[32];
+    ss_x25519_base(alice_pub, alice_priv);
+    ss_x25519_base(bob_pub, bob_priv);
+    ss_x25519(sh1, alice_priv, bob_pub);
+    ss_x25519(sh2, bob_priv, alice_pub);
+    assert(memcmp(sh1, exp_shared, 32u) == 0);
+    assert(memcmp(sh2, exp_shared, 32u) == 0);
+
+    /* Noise KKpsk2 handshake + encrypted transport + wrong PSK rejection */
+    uint8_t psk[32], e_i[32], e_r[32];
+    for (int i = 0; i < 32; i++) {
+        psk[i] = (uint8_t)(0xA0 + i);
+        e_i[i] = (uint8_t)(0x11 + i);
+        e_r[i] = (uint8_t)(0x22 + i);
+    }
+    e_i[0] &= 248u; e_i[31] &= 127u; e_i[31] |= 64u;
+    e_r[0] &= 248u; e_r[31] &= 127u; e_r[31] |= 64u;
+
+    ss_noise_state_t ini, rsp;
+    ss_noise_init(&ini, 1, 0, 0u, alice_priv, bob_pub, psk);
+    ss_noise_init(&rsp, 0, 0, 0u, bob_priv, alice_pub, psk);
+
+    uint8_t msg1[64], msg2[64], pay[64];
+    uint32_t m1_len = 0u, m2_len = 0u, p_len = 0u;
+    ss_noise_write_msg1(&ini, e_i, 0, 0u, msg1, &m1_len);
+    assert(m1_len == 48u);
+    assert(ss_noise_read_msg1(&rsp, msg1, m1_len, pay, &p_len) == 0 && p_len == 0u);
+
+    ss_noise_write_msg2(&rsp, e_r, 0, 0u, msg2, &m2_len);
+    assert(m2_len == 48u);
+    assert(ss_noise_read_msg2(&ini, msg2, m2_len, pay, &p_len) == 0 && p_len == 0u);
+    assert(ini.hs_done == 1 && rsp.hs_done == 1);
+    assert(memcmp(ini.tx_key, rsp.rx_key, 32u) == 0);
+    assert(memcmp(ini.rx_key, rsp.tx_key, 32u) == 0);
+
+    const char *hello = "{\"type\":\"client/hello\"}";
+    uint8_t ct[64], pt[64];
+    uint32_t ct_len = 0u, pt_len = 0u;
+    assert(ss_noise_encrypt(&rsp, (const uint8_t *)hello, (uint32_t)strlen(hello), ct, &ct_len) == 0);
+    assert(ss_noise_decrypt(&ini, ct, ct_len, pt, &pt_len) == 0);
+    assert(pt_len == strlen(hello) && memcmp(pt, hello, pt_len) == 0);
+
+    /* Wrong PSK fails msg2 authentication cleanly */
+    psk[0] ^= 0xFFu;
+    ss_noise_state_t bad_ini;
+    ss_noise_init(&bad_ini, 1, 0, 0u, alice_priv, bob_pub, psk);
+    ss_noise_write_msg1(&bad_ini, e_i, 0, 0u, msg1, &m1_len);
+    assert(ss_noise_read_msg2(&bad_ini, msg2, m2_len, pay, &p_len) != 0);
+}
+
+static void test_kalman_convergence(void)
+{
+    uint8_t kbuf[128];
+    memset(kbuf, 0, sizeof(kbuf));
+    sendspin_test_kalman_init(kbuf);
+
+    /* Simulate +40 ppm server clock drift vs local + alternating +/- 400 us jitter */
+    int64_t t0_off = 5000000LL;
+    int64_t loc_us = 1000000LL;
+    int32_t jitter[4] = {400, -400, 200, -200};
+    for (int i = 0; i < 40; i++) {
+        int64_t true_off = t0_off + (loc_us * 40LL) / 1000000LL;
+        int64_t rtt = 2000LL;
+        int64_t j = jitter[i & 3];
+        int64_t t1 = loc_us;
+        int64_t t2 = t1 + true_off + 1000LL + j;
+        int64_t t3 = t2 + 100LL;
+        int64_t t4 = loc_us + rtt + 100LL;
+        sendspin_test_kalman_update(kbuf, t1, t2, t3, t4);
+        loc_us += 500000LL;
+    }
+    int64_t final_true_off = t0_off + ((loc_us - 500000LL) * 40LL) / 1000000LL;
+    int64_t srv_check = loc_us - 500000LL + final_true_off;
+    int64_t est_loc = sendspin_test_kalman_s2l(kbuf, srv_check);
+    int64_t err_us = est_loc - (loc_us - 500000LL);
+    assert(err_us > -150 && err_us < 150);
+}
+
+// -----------------------------------------------------------------------------
+// Mock Kernel API for sendspin_pmod End-to-End Test
+// -----------------------------------------------------------------------------
+static const pmod_proto_ops_t *m_proto = 0;
+static uint8_t  m_rx_buf[32768];
+static uint32_t m_rx_len = 0u;
+static uint8_t  m_tx_buf[32768];
+static uint32_t m_tx_len = 0u;
+static int      m_tcp_state = 5;
+static uint64_t m_time_us = 1000000ULL;
+static uint32_t m_pushed_len = 0u;
+static int      m_vol = 85, m_mute = 0, m_slip_cnt = 0;
+static int      m_hint_codec = -1;
+static uint32_t m_hint_sr = 0u;
+static char     m_title[128], m_mdns_svc[64];
+static uint16_t m_mdns_port = 0u;
+static uint32_t m_dma_fill = 0u;
+
+static void mock_log(const char *s) { (void)s; }
+static uint32_t mock_time_us(void) { return (uint32_t)m_time_us; }
+static uint64_t mock_time_us64(void) { return m_time_us; }
+static uint32_t mock_now_ms(void) { return (uint32_t)(m_time_us / 1000ULL); }
+static void mock_get_mac(uint8_t out[6])
+{
+    static const uint8_t mac[6] = {0x00, 0x1C, 0x02, 0xBE, 0xEF, 0x99};
+    memcpy(out, mac, 6u);
+}
+static int mock_reg_proto(const pmod_proto_ops_t *ops) { m_proto = ops; return 0; }
+static int mock_tcp_listen(uint16_t port, void (*cb)(int, void *), void *ctx)
+{
+    (void)port; (void)cb; (void)ctx;
+    return 0;
+}
+static void mock_tcp_unlisten(uint16_t port) { (void)port; }
+static int mock_tcp_send(int sock, const void *d, uint32_t len)
+{
+    (void)sock;
+    if (m_tx_len + len <= sizeof(m_tx_buf)) {
+        memcpy(m_tx_buf + m_tx_len, d, len);
+        m_tx_len += len;
+    }
+    return (int)len;
+}
+static int mock_tcp_recv(int sock, void *out, uint32_t max_len)
+{
+    (void)sock;
+    uint32_t n = (m_rx_len < max_len) ? m_rx_len : max_len;
+    if (n > 0u) {
+        memcpy(out, m_rx_buf, n);
+        memmove(m_rx_buf, m_rx_buf + n, m_rx_len - n);
+        m_rx_len -= n;
+    }
+    return (int)n;
+}
+static uint32_t mock_tcp_avail(int sock) { (void)sock; return m_rx_len; }
+static int mock_tcp_state(int sock) { (void)sock; return m_tcp_state; }
+static void mock_tcp_close(int sock) { (void)sock; m_tcp_state = 0; }
+static void mock_stream_reset(const char *p, const char *u) { (void)p; (void)u; }
+static void mock_stream_set_title(const char *t) { snprintf(m_title, sizeof(m_title), "%s", t); }
+static void mock_stream_hint(int c, uint32_t sr, uint8_t b, uint8_t ch, uint8_t be)
+{
+    (void)b; (void)ch; (void)be;
+    m_hint_codec = c; m_hint_sr = sr;
+}
+static uint32_t mock_push_bytes(const uint8_t *d, uint32_t len)
+{
+    (void)d;
+    m_pushed_len += len;
+    return len;
+}
+static void mock_stream_stop(void) {}
+static uint32_t mock_dma_fill(void) { return m_dma_fill; }
+static uint32_t mock_dma_size(void) { return 65536u; }
+static int mock_dma_slip(int8_t dir) { (void)dir; m_slip_cnt++; return 0; }
+static int mock_wm_vol(uint8_t pct) { m_vol = pct; return 0; }
+static int mock_wm_mute(int mute) { m_mute = mute; return 0; }
+static int mock_player_info(pmod_player_info_t *out)
+{
+    memset(out, 0, sizeof(*out));
+    out->vol = (uint8_t)m_vol;
+    out->mute = (uint8_t)m_mute;
+    return 0;
+}
+static void mock_mdns_reg(const char *svc, uint16_t port, const char *txt)
+{
+    (void)txt;
+    if (svc) { snprintf(m_mdns_svc, sizeof(m_mdns_svc), "%s", svc); m_mdns_port = port; }
+    else { m_mdns_svc[0] = 0; m_mdns_port = 0u; }
+}
+
+static void push_ws_frame_to_rx(uint8_t opcode, const uint8_t *pay, uint32_t len)
+{
+    uint32_t pos = m_rx_len;
+    m_rx_buf[pos++] = (uint8_t)(0x80u | opcode);
+    if (len < 126u) {
+        m_rx_buf[pos++] = (uint8_t)len;
+    } else {
+        m_rx_buf[pos++] = 126u;
+        m_rx_buf[pos++] = (uint8_t)(len >> 8);
+        m_rx_buf[pos++] = (uint8_t)(len & 0xFFu);
+    }
+    memcpy(m_rx_buf + pos, pay, len);
+    pos += len;
+    m_rx_len = pos;
+}
+
+static uint32_t pop_ws_frame_from_tx(uint8_t *out)
+{
+    assert(m_tx_len >= 2u);
+    uint32_t hlen = 2u;
+    uint32_t plen = m_tx_buf[1] & 0x7Fu;
+    if (plen == 126u) {
+        plen = ((uint32_t)m_tx_buf[2] << 8) | m_tx_buf[3];
+        hlen = 4u;
+    }
+    assert(m_tx_len >= hlen + plen);
+    memcpy(out, m_tx_buf + hlen, plen);
+    memmove(m_tx_buf, m_tx_buf + hlen + plen, m_tx_len - (hlen + plen));
+    m_tx_len -= (hlen + plen);
+    return plen;
+}
+
+static void send_enc_json(ss_noise_state_t *ini, const char *j)
+{
+    uint8_t pt[512], ct[540];
+    uint32_t jl = (uint32_t)strlen(j), cl = 0u;
+    pt[0] = 0x00u; memcpy(pt + 1, j, jl);
+    assert(ss_noise_encrypt(ini, pt, jl + 1u, ct, &cl) == 0);
+    push_ws_frame_to_rx(0x02u, ct, cl);
+}
+
+static void test_sendspin_pmod_session(void)
+{
+    pmod_kernel_api_t api;
+    memset(&api, 0, sizeof(api));
+    api.abi_ver              = PMOD_ABI_VER;
+    api.api_size             = (uint32_t)sizeof(api);
+    api.log_puts             = mock_log;
+    api.time_us              = mock_time_us;
+    api.time_us64            = mock_time_us64;
+    api.net_now_ms           = mock_now_ms;
+    api.net_get_mac          = mock_get_mac;
+    api.register_proto       = mock_reg_proto;
+    api.net_tcp_listen       = mock_tcp_listen;
+    api.net_tcp_unlisten     = mock_tcp_unlisten;
+    api.net_tcp_send         = mock_tcp_send;
+    api.net_tcp_recv         = mock_tcp_recv;
+    api.net_tcp_avail        = mock_tcp_avail;
+    api.net_tcp_state        = mock_tcp_state;
+    api.net_tcp_close        = mock_tcp_close;
+    api.stream_reset         = mock_stream_reset;
+    api.stream_set_title     = mock_stream_set_title;
+    api.stream_set_hint      = mock_stream_hint;
+    api.stream_push_bytes    = mock_push_bytes;
+    api.stream_stop          = mock_stream_stop;
+    api.stream_get_dma_fill  = mock_dma_fill;
+    api.stream_get_dma_size  = mock_dma_size;
+    api.audio_dma_slip       = mock_dma_slip;
+    api.wm8750_set_volume    = mock_wm_vol;
+    api.wm8750_set_mute      = mock_wm_mute;
+    api.player_get_info      = mock_player_info;
+    api.net_mdns_register_svc = mock_mdns_reg;
+
+    assert(sendspin_pmod_init(&api) == 0);
+    assert(m_proto != 0 && strcmp(m_proto->name, "sendspin") == 0);
+    assert(strcmp(m_mdns_svc, "_sendspin._tcp") == 0 && m_mdns_port == 8927u);
+
+    uint8_t mac[6]; mock_get_mac(mac);
+    uint8_t unit_priv[32], unit_pub[32];
+    ss_derive_unit_key(mac, unit_priv, unit_pub);
+
+    uint8_t srv_priv[32], srv_pub[32], psk[32], e_i[32];
+    for (int i = 0; i < 32; i++) {
+        srv_priv[i] = (uint8_t)(0x30 + i);
+        psk[i]      = (uint8_t)(0x70 + i);
+        e_i[i]      = (uint8_t)(0x55 + i);
+    }
+    srv_priv[0] &= 248u; srv_priv[31] &= 127u; srv_priv[31] |= 64u;
+    e_i[0] &= 248u; e_i[31] &= 127u; e_i[31] |= 64u;
+    ss_x25519_base(srv_pub, srv_priv);
+
+    sendspin_test_set_pairing(srv_pub, psk, 1);
+    sendspin_test_inject_ws_open(1, 1 /* LISTEN */);
+    m_rx_len = m_tx_len = 0u; m_tcp_state = 5;
+
+    ss_noise_state_t ini;
+    ss_noise_init(&ini, 1, 0, 0u, srv_priv, unit_pub, psk);
+    uint8_t msg1[64], msg2[64], pay[64];
+    uint32_t m1l = 0u, m2l = 0u, pl = 0u;
+    ss_noise_write_msg1(&ini, e_i, 0, 0u, msg1, &m1l);
+    push_ws_frame_to_rx(0x02u, msg1, m1l);
+    m_proto->poll();
+
+    m2l = pop_ws_frame_from_tx(msg2);
+    assert(ss_noise_read_msg2(&ini, msg2, m2l, pay, &pl) == 0);
+
+    /* client/hello arrives encrypted in next WS frame */
+    uint8_t hello_ct[1024], hello_pt[1024];
+    uint32_t hcl = pop_ws_frame_from_tx(hello_ct);
+    uint32_t hpl = 0u;
+    assert(ss_noise_decrypt(&ini, hello_ct, hcl, hello_pt, &hpl) == 0);
+    assert(hello_pt[0] == 0x00u);
+    hello_pt[hpl] = 0;
+    assert(strstr((char *)(hello_pt + 1), "\"type\":\"client/hello\"") != 0);
+    assert(strstr((char *)(hello_pt + 1), "player@v1") != 0);
+
+    /* Send server/hello + server/command(volume=72) + server/state(title) + stream/start + audio */
+    send_enc_json(&ini, "{\"type\":\"server/hello\",\"payload\":{\"server_id\":\"srv1\"}}");
+    send_enc_json(&ini, "{\"type\":\"server/time\",\"payload\":{\"client_transmitted\":1000000,\"server_received\":1000500,\"server_transmitted\":1000600}}");
+    send_enc_json(&ini, "{\"type\":\"server/command\",\"payload\":{\"player\":{\"command\":\"volume\",\"volume\":72}}}");
+    send_enc_json(&ini, "{\"type\":\"server/state\",\"payload\":{\"metadata\":{\"title\":\"Sendspin Track\"}}}");
+    send_enc_json(&ini, "{\"type\":\"stream/start\",\"payload\":{\"player\":{\"codec\":\"pcm\",\"sample_rate\":48000,\"channels\":2,\"bit_depth\":16}}}");
+    for (int i = 0; i < 6; i++)
+        m_proto->poll();
+
+    assert(m_vol == 72);
+    assert(strcmp(m_title, "Sendspin Track") == 0);
+    assert(m_hint_codec == 1 && m_hint_sr == 48000u);
+
+    /* Send binary Type 4 audio chunks with 2ms drift so Kalman + micro-slip triggers */
+    m_dma_fill = 19200u;
+    for (int k = 0; k < 2; k++) {
+        m_time_us += 60000ULL;
+        uint8_t ach[200], act[232];
+        ach[0] = 0x04u;
+        uint64_t ts = m_time_us + 20000ULL;
+        ss_wr32be(ach + 1, (uint32_t)(ts >> 32));
+        ss_wr32be(ach + 5, (uint32_t)ts);
+        memset(ach + 9, 0x22, 160u);
+        uint32_t acl = 0u;
+        assert(ss_noise_encrypt(&ini, ach, 169u, act, &acl) == 0);
+        push_ws_frame_to_rx(0x02u, act, acl);
+        m_proto->poll();
+    }
+    assert(m_pushed_len == 320u);
+    assert(sendspin_test_slips_issued() >= 1u);
+
+    sendspin_pmod_exit();
+    assert(m_mdns_svc[0] == 0);
+}
+
+int main(void)
+{
+    test_sha256_vector();
+    test_rfc8439_aead_vector();
+    test_rfc7748_x25519_and_noise_kkpsk2();
+    test_kalman_convergence();
+    test_sendspin_pmod_session();
+    printf("ALL M9 HOST UNIT TESTS PASSED (Crypto, Noise KKpsk2, Kalman, sendspin.pmod)\n");
+    return 0;
+}

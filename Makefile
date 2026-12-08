@@ -414,6 +414,10 @@ fw-modules: $(BUILD_DIR)
 		-fno-jump-tables -fno-asynchronous-unwind-tables -Ifw/kernel -c fw/modules/mpd_pmod.c \
 		-o $(BUILD_DIR)/mpd.o
 	$(PYTHON) tools/pack_pmod.py $(BUILD_DIR)/mpd.o -o $(BUILD_DIR)/mpd.pmod
+	$(RV_GCC) $(RV_ARCH) -O2 -Wall -Werror -ffreestanding -nostdlib -fno-pic -mno-relax \
+		-fno-jump-tables -fno-asynchronous-unwind-tables -Ifw/kernel -Ifw/modules -c fw/modules/sendspin_pmod.c \
+		-o $(BUILD_DIR)/sendspin.o
+	$(PYTHON) tools/pack_pmod.py $(BUILD_DIR)/sendspin.o -o $(BUILD_DIR)/sendspin.pmod
 
 test-m6-unit: $(BUILD_DIR)
 	gcc -O2 -Wall -Werror $(HOST_SAN_FLAGS) -DPMOD_HOST_TEST -Ifw/kernel \
@@ -438,7 +442,24 @@ test-m10-unit: $(BUILD_DIR)
 		-o $(BUILD_DIR)/test_m10_unit
 	$(HOST_SAN_ENV) $(BUILD_DIR)/test_m10_unit
 
-test-host-san: test-m3-codecs test-m5b-unit test-m6-unit test-m10-unit
+test-m9-unit: $(BUILD_DIR)
+	gcc -O2 -Wall -Werror $(HOST_SAN_FLAGS) -DPMOD_HOST_TEST -Ifw/kernel -Ifw/modules \
+		tools/test_m9_unit.c fw/modules/sendspin_pmod.c \
+		-o $(BUILD_DIR)/test_m9_unit
+	$(HOST_SAN_ENV) $(BUILD_DIR)/test_m9_unit
+
+test-host-san: test-m3-codecs test-m5b-unit test-m6-unit test-m9-unit test-m10-unit
+
+test-m9-verilator: fw-boot fw-modules fw-net
+	$(VERILATOR) --cc --exe --build -j 4 -Wall -Wno-fatal \
+		-DSIMULATION $(HAZARD3_INC) \
+		--top-module soc_sim_top \
+		-GFLASH_INIT_HEX=\"build/flash_sim_m5b.hex\" \
+		sim/verilator/soc_sim_top.v $(SOC_RTL_SRCS) $(LPDDR_SRCS) \
+		sim/models/lpddr_model.v sim/models/m25p80_model.v \
+		sim/verilator/tb_soc_m9.cpp \
+		--Mdir $(BUILD_DIR)/obj_m9 -o tb_soc_m9
+	$(BUILD_DIR)/obj_m9/tb_soc_m9
 
 test-m10-verilator: fw-boot fw-modules fw-net
 	$(VERILATOR) --cc --exe --build -j 4 -Wall -Wno-fatal \

@@ -64,6 +64,7 @@ int      net_udp_send(uint32_t dst_ip, uint16_t src_port, uint16_t dst_port,
                       const uint8_t *data, uint32_t len);
 int      net_parse_ipv4(const char *s, uint32_t *ip_out);
 int      net_dns_resolve(const char *host, uint32_t *ip_out, uint32_t timeout_ms);
+void     net_mdns_register_svc(const char *svc_type, uint16_t port, const char *txt);
 
 // RFC 793 TCP Socket API
 int         net_tcp_listen(uint16_t port, net_tcp_accept_cb_t accept_cb, void *ctx);
