@@ -28,6 +28,7 @@
 #define R_RISCV_RVC_BRANCH   44u
 #define R_RISCV_RVC_JUMP     45u
 #define R_RISCV_RELAX        51u
+#define R_RISCV_32_PCREL     57u
 
 typedef struct __attribute__((packed)) {
     uint8_t  e_ident[16];
@@ -75,6 +76,49 @@ typedef struct __attribute__((packed)) {
 } elf32_rela_t;
 
 static pmod_mgr_t *g_active_mgr = 0;
+static int         g_loading_slot = -1;
+
+static void *k_memcpy(void *dst, const void *src, uint32_t n)
+{
+    uint8_t *d = (uint8_t *)dst;
+    const uint8_t *s = (const uint8_t *)src;
+    for (uint32_t i = 0u; i < n; i++)
+        d[i] = s[i];
+    return dst;
+}
+
+static void *k_memset(void *dst, int c, uint32_t n)
+{
+    uint8_t *d = (uint8_t *)dst;
+    for (uint32_t i = 0u; i < n; i++)
+        d[i] = (uint8_t)c;
+    return dst;
+}
+
+static void *k_memmove(void *dst, const void *src, uint32_t n)
+{
+    uint8_t *d = (uint8_t *)dst;
+    const uint8_t *s = (const uint8_t *)src;
+    if (d < s) {
+        for (uint32_t i = 0u; i < n; i++)
+            d[i] = s[i];
+    } else if (d > s) {
+        for (uint32_t i = n; i > 0u; i--)
+            d[i - 1u] = s[i - 1u];
+    }
+    return dst;
+}
+
+static int k_memcmp(const void *a, const void *b, uint32_t n)
+{
+    const uint8_t *pa = (const uint8_t *)a;
+    const uint8_t *pb = (const uint8_t *)b;
+    for (uint32_t i = 0u; i < n; i++) {
+        if (pa[i] != pb[i])
+            return (int)pa[i] - (int)pb[i];
+    }
+    return 0;
+}
 
 static void copy_name(char *dst, const char *src, uint32_t max_len)
 {
@@ -129,6 +173,27 @@ static int k_register_proto(const pmod_proto_ops_t *ops)
         return -1;
     copy_name(g_active_mgr->proto_name, ops->name, sizeof(g_active_mgr->proto_name));
     g_active_mgr->proto_overrides++;
+
+    int free_idx = -1;
+    for (int i = 0; i < (int)PMOD_MAX_PROTOS; i++) {
+        pmod_proto_entry_t *pe = &g_active_mgr->protos[i];
+        if (pe->active && pe->ops && pe->ops->name && str_eq(pe->ops->name, ops->name)) {
+            if (pe->running && pe->ops->stop)
+                pe->ops->stop();
+            pe->ops      = ops;
+            pe->slot_idx = (g_loading_slot >= 0) ? (uint8_t)g_loading_slot : 0xFFu;
+            pe->running  = 0u;
+            return 0;
+        }
+        if (!pe->active && free_idx < 0)
+            free_idx = i;
+    }
+    if (free_idx < 0)
+        return -2;
+    g_active_mgr->protos[free_idx].active   = 1u;
+    g_active_mgr->protos[free_idx].slot_idx = (g_loading_slot >= 0) ? (uint8_t)g_loading_slot : 0xFFu;
+    g_active_mgr->protos[free_idx].running  = 0u;
+    g_active_mgr->protos[free_idx].ops      = ops;
     return 0;
 }
 
@@ -170,6 +235,44 @@ void pmod_mgr_init(pmod_mgr_t *mgr, void (*log_puts_fn)(const char *s))
     mgr->api.crc32          = k_crc32;
     mgr->api.register_codec = k_register_codec;
     mgr->api.register_proto = k_register_proto;
+    mgr->api.api_size       = (uint32_t)sizeof(mgr->api);
+}
+
+void pmod_mgr_set_net_api(pmod_mgr_t *mgr, const pmod_kernel_api_t *net_api)
+{
+    if (!mgr || !net_api)
+        return;
+    mgr->api.api_size               = (uint32_t)sizeof(mgr->api);
+    mgr->api.time_us64              = net_api->time_us64;
+    mgr->api.net_now_ms             = net_api->net_now_ms;
+    mgr->api.net_get_mac            = net_api->net_get_mac;
+    mgr->api.net_parse_ipv4         = net_api->net_parse_ipv4;
+    mgr->api.net_dns_resolve        = net_api->net_dns_resolve;
+    mgr->api.net_udp_bind           = net_api->net_udp_bind;
+    mgr->api.net_udp_unbind         = net_api->net_udp_unbind;
+    mgr->api.net_udp_send           = net_api->net_udp_send;
+    mgr->api.net_tcp_connect        = net_api->net_tcp_connect;
+    mgr->api.net_tcp_listen         = net_api->net_tcp_listen;
+    mgr->api.net_tcp_send           = net_api->net_tcp_send;
+    mgr->api.net_tcp_recv           = net_api->net_tcp_recv;
+    mgr->api.net_tcp_peek           = net_api->net_tcp_peek;
+    mgr->api.net_tcp_avail          = net_api->net_tcp_avail;
+    mgr->api.net_tcp_tx_free        = net_api->net_tcp_tx_free;
+    mgr->api.net_tcp_state          = net_api->net_tcp_state;
+    mgr->api.net_tcp_close          = net_api->net_tcp_close;
+    mgr->api.net_tcp_abort          = net_api->net_tcp_abort;
+    mgr->api.stream_reset           = net_api->stream_reset;
+    mgr->api.stream_set_title       = net_api->stream_set_title;
+    mgr->api.stream_set_hint        = net_api->stream_set_hint;
+    mgr->api.stream_push_bytes      = net_api->stream_push_bytes;
+    mgr->api.stream_in_free         = net_api->stream_in_free;
+    mgr->api.stream_stop            = net_api->stream_stop;
+    mgr->api.stream_get_dma_fill    = net_api->stream_get_dma_fill;
+    mgr->api.stream_get_dma_size    = net_api->stream_get_dma_size;
+    mgr->api.audio_dma_slip         = net_api->audio_dma_slip;
+    mgr->api.audio_dma_frames_played = net_api->audio_dma_frames_played;
+    mgr->api.wm8750_set_volume      = net_api->wm8750_set_volume;
+    mgr->api.wm8750_set_mute        = net_api->wm8750_set_mute;
 }
 
 static void patch_u(uint8_t *loc, uint32_t hi20)
@@ -240,8 +343,17 @@ int pmod_load(pmod_mgr_t *mgr, const char *name, const uint8_t *img, uint32_t im
         eh->e_machine != EM_RISCV)
         return -6;
 
-    if (eh->e_shnum > 24u || eh->e_shoff + (uint32_t)eh->e_shnum * eh->e_shentsize > hdr->elf_size)
+    if (eh->e_shnum > 32u || eh->e_shoff + (uint32_t)eh->e_shnum * eh->e_shentsize > hdr->elf_size)
         return -7;
+
+    if (name && name[0]) {
+        for (int i = 0; i < (int)PMOD_MAX_SLOTS; i++) {
+            if (mgr->slots[i].active && str_eq(mgr->slots[i].name, name)) {
+                (void)pmod_unload(mgr, name);
+                break;
+            }
+        }
+    }
 
     int slot_idx = -1;
     for (int i = 0; i < (int)PMOD_MAX_SLOTS; i++) {
@@ -254,8 +366,8 @@ int pmod_load(pmod_mgr_t *mgr, const char *name, const uint8_t *img, uint32_t im
         return -8;
 
     const elf32_shdr_t *shdrs = (const elf32_shdr_t *)(elf + eh->e_shoff);
-    uint32_t sec_base[24];
-    for (uint32_t i = 0u; i < 24u; i++)
+    uint32_t sec_base[32];
+    for (uint32_t i = 0u; i < 32u; i++)
         sec_base[i] = 0u;
 
     uint32_t base = (mgr->arena_next + 15u) & ~15u;
@@ -310,8 +422,8 @@ int pmod_load(pmod_mgr_t *mgr, const char *name, const uint8_t *img, uint32_t im
     if (!init_addr)
         return -11;
 
-    uint32_t pcrel_p[64];
-    int32_t  pcrel_v[64];
+    uint32_t pcrel_p[256];
+    int32_t  pcrel_v[256];
     uint32_t n_pcrel = 0u;
 
     for (uint16_t i = 0u; i < eh->e_shnum; i++) {
@@ -334,10 +446,21 @@ int pmod_load(pmod_mgr_t *mgr, const char *name, const uint8_t *img, uint32_t im
             uint32_t P = sec_base[target_sec] + rel[r].r_offset;
             uint8_t *loc = (uint8_t *)P;
             uint32_t S = 0u;
-            if (syms[symi].st_shndx != 0u && syms[symi].st_shndx < eh->e_shnum)
+            if (syms[symi].st_shndx != 0u && syms[symi].st_shndx < eh->e_shnum) {
                 S = sec_base[syms[symi].st_shndx] + syms[symi].st_value;
-            else
-                return -13; // Unresolved external symbol
+            } else {
+                const char *sname = strtab + syms[symi].st_name;
+                if (str_eq(sname, "memcpy"))
+                    S = (uint32_t)(uintptr_t)k_memcpy;
+                else if (str_eq(sname, "memset"))
+                    S = (uint32_t)(uintptr_t)k_memset;
+                else if (str_eq(sname, "memmove"))
+                    S = (uint32_t)(uintptr_t)k_memmove;
+                else if (str_eq(sname, "memcmp"))
+                    S = (uint32_t)(uintptr_t)k_memcmp;
+                else
+                    return -13; // Unresolved external symbol
+            }
 
             int32_t A = rel[r].r_addend;
             int32_t SA = (int32_t)S + A;
@@ -345,6 +468,9 @@ int pmod_load(pmod_mgr_t *mgr, const char *name, const uint8_t *img, uint32_t im
             switch (rtype) {
                 case R_RISCV_32:
                     wr32_u(loc, (uint32_t)SA);
+                    break;
+                case R_RISCV_32_PCREL:
+                    wr32_u(loc, (uint32_t)(SA - (int32_t)P));
                     break;
                 case R_RISCV_BRANCH:
                     patch_b(loc, SA - (int32_t)P);
@@ -378,7 +504,7 @@ int pmod_load(pmod_mgr_t *mgr, const char *name, const uint8_t *img, uint32_t im
                     int32_t off = SA - (int32_t)P;
                     int32_t hi  = (off + 0x800) >> 12;
                     patch_u(loc, (uint32_t)hi);
-                    if (n_pcrel < 64u) {
+                    if (n_pcrel < 256u) {
                         pcrel_p[n_pcrel] = P;
                         pcrel_v[n_pcrel] = off;
                         n_pcrel++;
@@ -449,9 +575,18 @@ int pmod_load(pmod_mgr_t *mgr, const char *name, const uint8_t *img, uint32_t im
     sl->init_fn   = (int (*)(const pmod_kernel_api_t *))init_addr;
     sl->exit_fn   = (void (*)(void))exit_addr;
 
-    g_active_mgr = mgr;
+    g_active_mgr   = mgr;
+    g_loading_slot = slot_idx;
     int rc = sl->init_fn(&mgr->api);
+    g_loading_slot = -1;
     if (rc != 0) {
+        for (int i = 0; i < (int)PMOD_MAX_PROTOS; i++) {
+            if (mgr->protos[i].active && mgr->protos[i].slot_idx == (uint8_t)slot_idx) {
+                mgr->protos[i].active  = 0u;
+                mgr->protos[i].running = 0u;
+                mgr->protos[i].ops     = 0;
+            }
+        }
         sl->active = 0u;
         return -16;
     }
@@ -464,11 +599,83 @@ int pmod_unload(pmod_mgr_t *mgr, const char *name)
         return -1;
     for (int i = 0; i < (int)PMOD_MAX_SLOTS; i++) {
         if (mgr->slots[i].active && str_eq(mgr->slots[i].name, name)) {
+            for (int p = 0; p < (int)PMOD_MAX_PROTOS; p++) {
+                pmod_proto_entry_t *pe = &mgr->protos[p];
+                if (pe->active && pe->slot_idx == (uint8_t)i) {
+                    if (pe->running && pe->ops && pe->ops->stop)
+                        pe->ops->stop();
+                    pe->active  = 0u;
+                    pe->running = 0u;
+                    pe->ops     = 0;
+                }
+            }
             if (mgr->slots[i].exit_fn)
                 mgr->slots[i].exit_fn();
             mgr->slots[i].active = 0u;
+            int any_active = 0;
+            for (int j = 0; j < (int)PMOD_MAX_SLOTS; j++) {
+                if (mgr->slots[j].active) {
+                    any_active = 1;
+                    break;
+                }
+            }
+            if (!any_active)
+                mgr->arena_next = PMOD_ARENA_BASE;
             return 0;
         }
     }
     return -2;
+}
+
+int pmod_proto_start(pmod_mgr_t *mgr, const char *proto_name, const char *arg)
+{
+    if (!mgr || !proto_name)
+        return -1;
+    for (int i = 0; i < (int)PMOD_MAX_PROTOS; i++) {
+        pmod_proto_entry_t *pe = &mgr->protos[i];
+        if (pe->active && pe->ops && pe->ops->name && str_eq(pe->ops->name, proto_name)) {
+            if (!pe->ops->start)
+                return -2;
+            int rc = pe->ops->start(arg ? arg : "");
+            if (rc == 0)
+                pe->running = 1u;
+            return rc;
+        }
+    }
+    return -3;
+}
+
+void pmod_proto_stop_all(pmod_mgr_t *mgr)
+{
+    if (!mgr)
+        return;
+    for (int i = 0; i < (int)PMOD_MAX_PROTOS; i++) {
+        pmod_proto_entry_t *pe = &mgr->protos[i];
+        if (pe->active && pe->running && pe->ops && pe->ops->stop)
+            pe->ops->stop();
+        pe->running = 0u;
+    }
+}
+
+void pmod_proto_poll_all(pmod_mgr_t *mgr)
+{
+    if (!mgr)
+        return;
+    for (int i = 0; i < (int)PMOD_MAX_PROTOS; i++) {
+        pmod_proto_entry_t *pe = &mgr->protos[i];
+        if (pe->active && pe->running && pe->ops && pe->ops->poll)
+            pe->ops->poll();
+    }
+}
+
+int pmod_has_proto(const pmod_mgr_t *mgr, const char *proto_name)
+{
+    if (!mgr || !proto_name)
+        return 0;
+    for (int i = 0; i < (int)PMOD_MAX_PROTOS; i++) {
+        const pmod_proto_entry_t *pe = &mgr->protos[i];
+        if (pe->active && pe->ops && pe->ops->name && str_eq(pe->ops->name, proto_name))
+            return 1;
+    }
+    return 0;
 }

@@ -104,6 +104,25 @@ nav a.act{color:var(--fg);background:#1e293b;border-color:var(--bd)}
     <div class="row">
       <button class="pri" onclick="post('/api/stream/slim',{host:g('slimhost').value,port:+g('slimport').value})">Connect SlimProto</button>
     </div>
+    <div class="row">
+      <input id="snaphost" placeholder="Snapcast host (e.g. 192.0.2.1)" style="flex:2">
+      <input id="snapport" value="1704" style="flex:1">
+    </div>
+    <div class="row">
+      <button class="pri" id="snapbtn" onclick="startSnap()">Connect Snapcast</button>
+    </div>
+    <div class="row">
+      <input id="rtpport" value="5004" style="flex:1">
+      <select id="rtprate" style="flex:1">
+        <option value="48000">48 kHz L16</option>
+        <option value="44100">44.1 kHz L16</option>
+        <option value="96000">96 kHz L16</option>
+      </select>
+    </div>
+    <div class="row">
+      <button class="pri" id="rtpbtn" onclick="startRtp()">Listen UDP/RTP</button>
+    </div>
+    <div id="protostat" class="meta"></div>
   </section>
 
   <section id="c-usb" class="card hd">
@@ -246,8 +265,19 @@ async function confirmDel(){
   else{g('delerr').textContent='Delete failed: '+(r.error||'err')+(r.rc!==undefined?' (rc='+r.rc+')':'');g('delgo').disabled=false;g('delcan').disabled=false;}
 }
 document.addEventListener('keydown',ev=>{if(ev.key==='Escape'&&g('delmod').classList.contains('open'))closeDel();});
+async function startSnap(){
+  const r=await post('/api/stream/snapcast',{host:g('snaphost').value.trim(),port:+g('snapport').value});
+  g('protostat').textContent=r.ok?'Snapcast connecting...':'Snapcast: '+(r.error||'err');
+}
+async function startRtp(){
+  const r=await post('/api/stream/rtp',{port:+g('rtpport').value,rate:+g('rtprate').value,bits:16});
+  g('protostat').textContent=r.ok?'Listening UDP/RTP port '+g('rtpport').value:'RTP: '+(r.error||'err');
+}
 async function loadMods(){
   const d=await (await fetch('/api/modules')).json();
+  const pr=d.protos||[];
+  g('snapbtn').textContent='Connect Snapcast'+(pr.includes('snapcast')?'':' (.pmod needed)');
+  g('rtpbtn').textContent='Listen UDP/RTP'+(pr.includes('rtp_udp')?'':' (.pmod needed)');
   const ul=g('modlist');ul.innerHTML='';
   const mods=d.modules||[];
   if(!mods.length){ul.innerHTML='<li>None loaded</li>';return;}

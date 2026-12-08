@@ -79,14 +79,15 @@ LPDDR_SRCS     := \
 	rtl/mem/lpddr_ctrl.v
 
 .PHONY: help check-tools check-licenses smoke-sim smoke-synth smoke-bit smoke-prog \
-        rv32-check fw-boot fw-audio fw-usb fw-net test-m1-unit test-m1-boot test-m2-lpddr test-m2-boot \
+        rv32-check fw-boot fw-audio fw-usb fw-net fw-modules test-m1-unit test-m1-boot test-m2-lpddr test-m2-boot \
         test-m3-rtl test-m3-codecs test-m3-audio test-m4-bridge test-m4-usb test-m5a-mac test-m5a-netboot \
-        test-m5b-unit test-m5b-net soc-synth soc-bit soc-prog clean
+        test-m5b-unit test-m5b-net test-m6-unit test-m6-verilator soc-synth soc-bit soc-prog clean
 
 help:
 	@echo "PanoTune Build Targets (Users):"
 	@echo "  make soc-bit        - Build panotune_top.bit FPGA bitstream (Yosys + ISE 14.7)"
 	@echo "  make fw-net         - Build net_app.bin (TCP/IP, Web UI, Icecast, SlimProto)"
+	@echo "  make fw-modules     - Build loadable *.pmod modules (snapcast.pmod, rtp_udp.pmod)"
 	@echo "  make fw-audio       - Build audio_app.bin (Audio codecs & I2S test/playback)"
 	@echo "  make fw-usb         - Build usb_app.bin (Standalone USB host & FAT32 player)"
 	@echo "  make soc-prog       - Load panotune_top_jtag.bit into FPGA SRAM via DirtyJTAG"
@@ -108,6 +109,8 @@ help:
 	@echo "  make test-m5a-netboot - Run Verilator full-SoC DHCP/ARP/ICMP/UDP netboot test"
 	@echo "  make test-m5b-unit  - Run host TCP/IP/mDNS/HTTP/Icecast/SlimProto unit tests"
 	@echo "  make test-m5b-net   - Run Verilator full-SoC Web UI/SSE/PTCF/Icecast/SlimProto test"
+	@echo "  make test-m6-unit   - Run host M6 snapcast.pmod & rtp_udp.pmod unit tests"
+	@echo "  make test-m6-verilator - Run Verilator full-SoC snapcast & rtp_udp module test"
 	@echo "  make smoke-sim / smoke-synth / smoke-bit / smoke-prog - M0 bring-up targets"
 
 check-tools:
@@ -386,6 +389,33 @@ test-m5b-net: fw-boot fw-usb fw-net
 		sim/verilator/tb_soc_net.cpp \
 		--Mdir $(BUILD_DIR)/obj_m5b_net -o tb_soc_net
 	$(BUILD_DIR)/obj_m5b_net/tb_soc_net
+
+fw-modules: $(BUILD_DIR)
+	$(RV_GCC) $(RV_ARCH) -Os -Wall -Werror -ffreestanding -nostdlib -fno-pic -mno-relax \
+		-fno-jump-tables -fno-asynchronous-unwind-tables -Ifw/kernel -c fw/modules/snapcast_pmod.c \
+		-o $(BUILD_DIR)/snapcast.o
+	$(PYTHON) tools/pack_pmod.py $(BUILD_DIR)/snapcast.o -o $(BUILD_DIR)/snapcast.pmod
+	$(RV_GCC) $(RV_ARCH) -Os -Wall -Werror -ffreestanding -nostdlib -fno-pic -mno-relax \
+		-fno-jump-tables -fno-asynchronous-unwind-tables -Ifw/kernel -c fw/modules/rtp_udp_pmod.c \
+		-o $(BUILD_DIR)/rtp_udp.o
+	$(PYTHON) tools/pack_pmod.py $(BUILD_DIR)/rtp_udp.o -o $(BUILD_DIR)/rtp_udp.pmod
+
+test-m6-unit: $(BUILD_DIR)
+	gcc -O2 -Wall -Werror -DPMOD_HOST_TEST -Ifw/kernel \
+		tools/test_m6_unit.c fw/modules/snapcast_pmod.c fw/modules/rtp_udp_pmod.c \
+		-o $(BUILD_DIR)/test_m6_unit
+	$(BUILD_DIR)/test_m6_unit
+
+test-m6-verilator: fw-boot fw-modules fw-net
+	$(VERILATOR) --cc --exe --build -j 4 -Wall -Wno-fatal \
+		-DSIMULATION $(HAZARD3_INC) \
+		--top-module soc_sim_top \
+		-GFLASH_INIT_HEX=\"build/flash_sim_m5b.hex\" \
+		sim/verilator/soc_sim_top.v $(SOC_RTL_SRCS) $(LPDDR_SRCS) \
+		sim/models/lpddr_model.v sim/models/m25p80_model.v \
+		sim/verilator/tb_soc_m6.cpp \
+		--Mdir $(BUILD_DIR)/obj_m6 -o tb_soc_m6
+	$(BUILD_DIR)/obj_m6/tb_soc_m6
 
 soc-synth: fw-boot
 	$(YOSYS) -q -l $(BUILD_DIR)/soc_synth.log -p "\

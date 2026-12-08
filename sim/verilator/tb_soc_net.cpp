@@ -330,7 +330,7 @@ int main(int argc, char **argv)
         http_cli.start_client(phy, cli_port++, 80, std::move(p));
     };
 
-    for (uint64_t cyc = 0; cyc < 24000000ULL && st != S_DONE; cyc++) {
+    for (uint64_t cyc = 0; cyc < 34000000ULL && st != S_DONE; cyc++) {
         if (cyc == 10) top->rst_n = 1;
         for (uint32_t p = 0; p < 8u; p++) {
             mclk_acc += mclk_inc;

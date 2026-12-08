@@ -57,7 +57,8 @@ make test-m1-unit test-m2-lpddr test-m2-boot \
      test-m3-rtl test-m3-codecs test-m3-audio \
      test-m4-bridge test-m4-usb \
      test-m5a-mac test-m5a-netboot \
-     test-m5b-unit test-m5b-net
+     test-m5b-unit test-m5b-net \
+     test-m6-unit test-m6-verilator
 ```
 
 If your PR modifies Verilog RTL, constraints (`constraints/*.ucf`), or clocking, you MUST also rebuild the FPGA bitstream and verify `0 timing errors`:
@@ -79,6 +80,7 @@ If your change adds or fulfills specification requirements, update [docs/specs/C
 | ISP1760 bridge / USB / FAT32 / `.pmod` | `make test-m4-bridge test-m4-usb` |
 | 10/100 MII Ethernet MAC / netboot | `make test-m5a-mac test-m5a-netboot` |
 | TCP/IP, Web UI, REST/SSE, streaming | `make test-m5b-unit test-m5b-net` |
+| Loadable streaming modules (`snapcast.pmod`, `rtp_udp.pmod`) | `make test-m6-unit test-m6-verilator` |
 
 ---
 

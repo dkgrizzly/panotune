@@ -11,7 +11,7 @@
 #define NET_TCP_TX_SIZE     16384u
 #define NET_RING_ARENA_BASE 0x40300000u
 #define NET_MAX_LISTENERS   4u
-#define NET_MAX_UDP_BINDS   4u
+#define NET_MAX_UDP_BINDS   8u
 
 typedef enum {
     TCP_CLOSED = 0,
@@ -58,6 +58,7 @@ uint32_t net_tx_count(void);
 
 // UDP & DNS API
 int      net_udp_bind(uint16_t port, net_udp_rx_cb_t cb, void *ctx);
+void     net_udp_unbind(uint16_t port);
 int      net_udp_send(uint32_t dst_ip, uint16_t src_port, uint16_t dst_port,
                       const uint8_t *data, uint32_t len);
 int      net_parse_ipv4(const char *s, uint32_t *ip_out);

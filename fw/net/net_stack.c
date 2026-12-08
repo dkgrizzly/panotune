@@ -1339,6 +1339,17 @@ int net_udp_bind(uint16_t port, net_udp_rx_cb_t cb, void *ctx)
     return -1;
 }
 
+void net_udp_unbind(uint16_t port)
+{
+    for (uint32_t i = 0u; i < NET_MAX_UDP_BINDS; i++) {
+        if (g_udp_binds[i].active && g_udp_binds[i].port == port) {
+            g_udp_binds[i].active = 0u;
+            g_udp_binds[i].cb     = 0;
+            g_udp_binds[i].ctx    = 0;
+        }
+    }
+}
+
 int net_tcp_listen(uint16_t port, net_tcp_accept_cb_t accept_cb, void *ctx)
 {
     for (uint32_t i = 0u; i < NET_MAX_LISTENERS; i++) {

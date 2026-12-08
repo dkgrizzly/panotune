@@ -376,7 +376,80 @@ static void stop_active_streams(void)
     g_usb_playing = 0;
     proto_http_stop();
     proto_slim_stop();
+    pmod_proto_stop_all(&g_pmod);
     stream_stop();
+}
+
+static uint64_t k_time_us64(void)
+{
+    for (;;) {
+        uint32_t hi1 = REG_TIME_US_HI;
+        uint32_t lo  = REG_TIME_US_LO;
+        uint32_t hi2 = REG_TIME_US_HI;
+        if (hi1 == hi2)
+            return ((uint64_t)hi1 << 32) | lo;
+    }
+}
+
+static int k_tcp_state(int sock_id)
+{
+    return (int)net_tcp_state(sock_id);
+}
+
+static void k_stream_hint(int codec, uint32_t sample_rate, uint8_t bits, uint8_t channels, uint8_t big_endian)
+{
+    stream_set_hint((stream_codec_t)codec, sample_rate, bits, channels, big_endian);
+}
+
+static int k_wm8750_set_volume(uint8_t pct)
+{
+    if (pct > 100u)
+        pct = 100u;
+    g_vol = pct;
+    return g_wm_ok ? wm8750_set_volume(pct) : 0;
+}
+
+static int k_wm8750_set_mute(int mute)
+{
+    g_mute = mute ? 1 : 0;
+    return g_wm_ok ? wm8750_set_mute(g_mute) : 0;
+}
+
+static void init_pmod_net_api(void)
+{
+    pmod_kernel_api_t ext;
+    memset(&ext, 0, sizeof(ext));
+    ext.time_us64               = k_time_us64;
+    ext.net_now_ms              = net_now_ms;
+    ext.net_get_mac             = net_get_mac;
+    ext.net_parse_ipv4          = net_parse_ipv4;
+    ext.net_dns_resolve         = net_dns_resolve;
+    ext.net_udp_bind            = net_udp_bind;
+    ext.net_udp_unbind          = net_udp_unbind;
+    ext.net_udp_send            = net_udp_send;
+    ext.net_tcp_connect         = net_tcp_connect;
+    ext.net_tcp_listen          = net_tcp_listen;
+    ext.net_tcp_send            = net_tcp_send;
+    ext.net_tcp_recv            = net_tcp_recv;
+    ext.net_tcp_peek            = net_tcp_peek;
+    ext.net_tcp_avail           = net_tcp_avail;
+    ext.net_tcp_tx_free         = net_tcp_tx_free;
+    ext.net_tcp_state           = k_tcp_state;
+    ext.net_tcp_close           = net_tcp_close;
+    ext.net_tcp_abort           = net_tcp_abort;
+    ext.stream_reset            = stream_reset;
+    ext.stream_set_title        = stream_set_title;
+    ext.stream_set_hint         = k_stream_hint;
+    ext.stream_push_bytes       = stream_push_bytes;
+    ext.stream_in_free          = stream_in_free;
+    ext.stream_stop             = stream_stop;
+    ext.stream_get_dma_fill     = stream_get_dma_fill;
+    ext.stream_get_dma_size     = stream_get_dma_size;
+    ext.audio_dma_slip          = audio_dma_slip;
+    ext.audio_dma_frames_played = audio_dma_frames_played;
+    ext.wm8750_set_volume       = k_wm8750_set_volume;
+    ext.wm8750_set_mute         = k_wm8750_set_mute;
+    pmod_mgr_set_net_api(&g_pmod, &ext);
 }
 
 typedef struct {
@@ -621,6 +694,91 @@ static int handle_api(const char *method, const char *path, const char *query,
         return (int)jstr(json_out, 0u, max_json, "{\"ok\":true}");
     }
 
+    if (str_eq(method, "POST") && str_eq(path, "/api/stream/proto")) {
+        char pname[24] = "";
+        char parg[128] = "";
+        if (http_json_get_str(jb, "proto", pname, sizeof(pname)) < 1) {
+            *status_code_out = 400;
+            return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"bad_proto\"}");
+        }
+        (void)http_json_get_str(jb, "arg", parg, sizeof(parg));
+        if (!pmod_has_proto(&g_pmod, pname)) {
+            *status_code_out = 400;
+            return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"proto_not_loaded\"}");
+        }
+        stop_active_streams();
+        int rc = pmod_proto_start(&g_pmod, pname, parg);
+        if (rc != 0) {
+            *status_code_out = 400;
+            uint32_t p = jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"start_failed\",\"rc\":");
+            p = ji32(json_out, p, max_json, rc);
+            return (int)jstr(json_out, p, max_json, "}");
+        }
+        return (int)jstr(json_out, 0u, max_json, "{\"ok\":true}");
+    }
+
+    if (str_eq(method, "POST") && str_eq(path, "/api/stream/snapcast")) {
+        char host[96] = "";
+        int32_t port = 1704;
+        if (http_json_get_str(jb, "host", host, sizeof(host)) < 1) {
+            *status_code_out = 400;
+            return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"bad_host\"}");
+        }
+        (void)http_json_get_int(jb, "port", &port);
+        if (port <= 0 || port > 65535) port = 1704;
+        if (!pmod_has_proto(&g_pmod, "snapcast")) {
+            *status_code_out = 400;
+            return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"proto_not_loaded\"}");
+        }
+        char arg[112];
+        uint32_t ap = jstr(arg, 0u, sizeof(arg), host);
+        int has_colon = 0;
+        for (uint32_t i = 0u; host[i]; i++) {
+            if (host[i] == ':') { has_colon = 1; break; }
+        }
+        if (!has_colon) {
+            ap = jstr(arg, ap, sizeof(arg), ":");
+            (void)ji32(arg, ap, sizeof(arg), port);
+        }
+        stop_active_streams();
+        int rc = pmod_proto_start(&g_pmod, "snapcast", arg);
+        if (rc != 0) {
+            *status_code_out = 400;
+            uint32_t p = jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"connect_failed\",\"rc\":");
+            p = ji32(json_out, p, max_json, rc);
+            return (int)jstr(json_out, p, max_json, "}");
+        }
+        return (int)jstr(json_out, 0u, max_json, "{\"ok\":true}");
+    }
+
+    if (str_eq(method, "POST") && str_eq(path, "/api/stream/rtp")) {
+        int32_t port = 5004, rate = 48000, bits = 16, raw = 0;
+        (void)http_json_get_int(jb, "port", &port);
+        (void)http_json_get_int(jb, "rate", &rate);
+        (void)http_json_get_int(jb, "bits", &bits);
+        (void)http_json_get_int(jb, "raw",  &raw);
+        if (!pmod_has_proto(&g_pmod, "rtp_udp")) {
+            *status_code_out = 400;
+            return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"proto_not_loaded\"}");
+        }
+        char arg[48];
+        uint32_t ap = ji32(arg, 0u, sizeof(arg), port);
+        ap = jstr(arg, ap, sizeof(arg), ":");
+        ap = ji32(arg, ap, sizeof(arg), rate);
+        ap = jstr(arg, ap, sizeof(arg), ":");
+        ap = ji32(arg, ap, sizeof(arg), bits);
+        if (raw) (void)jstr(arg, ap, sizeof(arg), ":raw");
+        stop_active_streams();
+        int rc = pmod_proto_start(&g_pmod, "rtp_udp", arg);
+        if (rc != 0) {
+            *status_code_out = 400;
+            uint32_t p = jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"bind_failed\",\"rc\":");
+            p = ji32(json_out, p, max_json, rc);
+            return (int)jstr(json_out, p, max_json, "}");
+        }
+        return (int)jstr(json_out, 0u, max_json, "{\"ok\":true}");
+    }
+
     if (str_eq(method, "GET") && str_eq(path, "/api/modules")) {
         uint32_t p = 0u;
         p = jstr(json_out, p, max_json, "{\"modules\":[");
@@ -630,6 +788,16 @@ static int handle_api(const char *method, const char *path, const char *query,
             if (!first) p = jstr(json_out, p, max_json, ",");
             p = jstr(json_out, p, max_json, "\"");
             p = jesc(json_out, p, max_json, g_pmod.slots[i].name);
+            p = jstr(json_out, p, max_json, "\"");
+            first = 0;
+        }
+        p = jstr(json_out, p, max_json, "],\"protos\":[");
+        first = 1;
+        for (uint32_t i = 0u; i < PMOD_MAX_PROTOS; i++) {
+            if (!g_pmod.protos[i].active || !g_pmod.protos[i].ops || !g_pmod.protos[i].ops->name) continue;
+            if (!first) p = jstr(json_out, p, max_json, ",");
+            p = jstr(json_out, p, max_json, "\"");
+            p = jesc(json_out, p, max_json, g_pmod.protos[i].ops->name);
             p = jstr(json_out, p, max_json, "\"");
             first = 0;
         }
@@ -645,7 +813,7 @@ static int handle_api(const char *method, const char *path, const char *query,
         char mname[24] = "upload.pmod";
         (void)http_query_get_param(query, "name", mname, sizeof(mname));
         int rc = pmod_load(&g_pmod, mname, body, body_len);
-        if (rc != 0) {
+        if (rc < 0) {
             *status_code_out = 400;
             uint32_t p = jstr(json_out, 0u, max_json, "{\"ok\":false,\"rc\":");
             p = ji32(json_out, p, max_json, rc);
@@ -844,6 +1012,14 @@ static void on_udp_ctrl(uint32_t src_ip, uint16_t src_port,
                     (void)fat32_list_dir(&g_fs, lpath, console_ls_cb, &lc);
                     tpay = lc.pos ? lc.pos : jstr((char *)(rsp + 16), 0u, sizeof(rsp) - 16u, "(empty)\n");
                 }
+            } else if (str_starts(cbuf, "proto snapcast ")) {
+                stop_active_streams();
+                int rc = pmod_proto_start(&g_pmod, "snapcast", cbuf + 15);
+                tpay = jstr((char *)(rsp + 16), 0u, sizeof(rsp) - 16u, rc == 0 ? "SNAPCAST OK\n" : "SNAPCAST ERR\n");
+            } else if (str_starts(cbuf, "proto rtp ")) {
+                stop_active_streams();
+                int rc = pmod_proto_start(&g_pmod, "rtp_udp", cbuf + 10);
+                tpay = jstr((char *)(rsp + 16), 0u, sizeof(rsp) - 16u, rc == 0 ? "RTP OK\n" : "RTP ERR\n");
             } else {
                 tpay = jstr((char *)(rsp + 16), 0u, sizeof(rsp) - 16u, "ok\n");
             }
@@ -897,7 +1073,7 @@ static void ws_finalize_upload(void)
         (void)http_ws_send_text(conn, msg, p);
     } else if (g_up_kind == 2) {
         int rc = pmod_load(&g_pmod, g_up_name, (const uint8_t *)HTTP_STAGING_ADDR, g_up_written);
-        if (rc != 0) {
+        if (rc < 0) {
             uint32_t p = jstr(msg, 0u, sizeof(msg), "{\"ok\":false,\"error\":\"pmod_load\",\"rc\":");
             p = ji32(msg, p, sizeof(msg), rc);
             p = jstr(msg, p, sizeof(msg), "}");
@@ -1100,6 +1276,7 @@ void app_main(void)
     app_log("PANOTUNE M5b NET RECEIVER START\n");
 
     pmod_mgr_init(&g_pmod, app_log);
+    init_pmod_net_api();
     (void)idt_set_rate_family(0);
     (void)idt_wait_lock(12288u, 300u);
     g_wm_ok = (wm8750_init(48000u, 0) == 0);
@@ -1185,6 +1362,7 @@ void app_main(void)
         }
         proto_http_poll();
         proto_slim_poll();
+        pmod_proto_poll_all(&g_pmod);
         usb_stream_pump();
         usb_hid_service();
         stream_pump();
