@@ -27,7 +27,7 @@
 | Ethernet 10/100 MII | `0x1000_5000` | 4 KB | `eth_mac` | `KSZ8721BL` MII MAC, MDIO (`irq_in[1]`), 4x RX + 2x TX BRAM rings (SPEC-005) |
 | Text-Only VGA (`THS8135`) | `0x1000_6000` | 8 KB | `vga_text_ctrl` | `640×480` 4096-color `80×30` text DMA (`ARB_VGA`), DDC I2C, `irq_in[4]`, `0x1000_7000` 2 KB font BRAM (`2x RAMB16`) |
 | USB Host (`ISP1760`+`USB2513`) | `0x2000_0000` | 512 KB | `isp1760_bridge` | 16-bit async `ISP1760BE` window (`0x2000_0000`) + bridge/I2C regs (`0x2004_0000`), `irq_in[2]` (SPEC-006) |
-| Scratchpad SRAM | `0x3000_0000` | 16 KB | `boot_sram` (`u_scratch_sram`, `PORTB_SHARED_RW=0`) | Zero-wait-state data BRAM scratchpad (`8x RAMB16`, MP3 decoder hot state + temporary `0x3000_4000` inner-loop stack trampoline; main stack lives in cached LPDDR `>650 KB`) |
+| Scratchpad SRAM | `0x3000_0000` | 16 KB | `boot_sram` (`u_scratch_sram`, `PORTB_SHARED_RW=0`) | Zero-wait-state data BRAM scratchpad (`8x RAMB16`, `mp3.pmod` direct scratchpad state `0x3000_0000..0x3000_39CC` + temporary `0x3000_4000` inner-loop stack trampoline; main stack lives in cached LPDDR `>650 KB`) |
 | LPDDR (Cached) | `0x4000_0000` | 32 MB | `icache` / `dcache` | I-bus -> `icache`, D-bus -> `dcache` |
 | LPDDR (Uncached) | `0x6000_0000` | 32 MB | `dcache` (bypass) | Direct uncached access on `mem_*`; coherent with `dcache` lines on writes |
 

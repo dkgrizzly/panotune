@@ -693,7 +693,7 @@ static void update_vga_display(uint32_t ms_now)
         mp = jstr(mods_s, mp, sizeof(mods_s), g_pmod.slots[i].name);
     }
 
-    uint32_t cp = jstr(codecs_s, 0u, sizeof(codecs_s), "wav/mp3");
+    uint32_t cp = jstr(codecs_s, 0u, sizeof(codecs_s), "wav");
     for (uint32_t i = 0u; i < PMOD_MAX_CODECS; i++) {
         const pmod_codec_ops_t *co = g_pmod.codecs[i].ops;
         if (!g_pmod.codecs[i].active || !co || !co->name) continue;
@@ -1045,7 +1045,7 @@ static int handle_api(const char *method, const char *path, const char *query,
             p = jstr(json_out, p, max_json, "\"}");
             first = 0;
         }
-        p = jstr(json_out, p, max_json, "],\"exts\":[\"wav\",\"pcm\",\"mp3\"");
+        p = jstr(json_out, p, max_json, "],\"exts\":[\"wav\",\"pcm\"");
         char ext_csv[256];
         (void)pmod_codec_list_exts(&g_pmod, ext_csv, sizeof(ext_csv));
         const char *ep = ext_csv;
@@ -1057,7 +1057,7 @@ static int handle_api(const char *method, const char *path, const char *query,
             while (*ep && *ep != ',' && *ep != ' ' && el + 1u < sizeof(et))
                 et[el++] = *ep++;
             et[el] = 0;
-            if (!el || str_eq(et, "wav") || str_eq(et, "pcm") || str_eq(et, "mp3"))
+            if (!el || str_eq(et, "wav") || str_eq(et, "pcm"))
                 continue;
             p = jstr(json_out, p, max_json, ",\"");
             p = jesc(json_out, p, max_json, et);

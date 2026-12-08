@@ -90,7 +90,7 @@ LPDDR_SRCS     := \
         test-m3-rtl test-m3-codecs test-m3-audio test-m4-bridge test-m4-usb test-m5a-mac test-m5a-netboot \
         test-m5b-unit test-m5b-net test-m6-unit test-m6-verilator test-m7-rtl test-m7-verilator \
         test-m10-unit test-m10-verilator test-m9-unit test-m9-verilator test-m11-unit test-m11-verilator \
-        test-m12a-unit test-m12a-verilator \
+        test-m12a-unit test-m12a-verilator test-m12b-unit test-m12b-verilator \
         test-host-san soc-synth soc-bit soc-prog clean
 
 help:
@@ -127,6 +127,8 @@ help:
 	@echo "  make test-m11-verilator - Run Verilator full-SoC maxmod.pmod tracker module test"
 	@echo "  make test-m12a-unit - Run host M12a flac.pmod unit tests"
 	@echo "  make test-m12a-verilator - Run Verilator full-SoC flac.pmod streaming test"
+	@echo "  make test-m12b-unit - Run host M12b mp3.pmod unit tests"
+	@echo "  make test-m12b-verilator - Run Verilator full-SoC mp3.pmod streaming test"
 	@echo "  make smoke-sim / smoke-synth / smoke-bit / smoke-prog - M0 bring-up targets"
 
 check-tools:
@@ -366,7 +368,6 @@ NET_FW_SRCS := \
 	fw/drivers/vga_console.c \
 	fw/kernel/pmod_loader.c \
 	fw/codecs/codec_wav.c \
-	fw/codecs/codec_mp3.c \
 	fw/net/net_stack.c \
 	fw/net/http_server.c \
 	fw/net/stream_engine.c
@@ -440,6 +441,11 @@ fw-modules: $(BUILD_DIR)
 		-c fw/modules/flac_pmod.c -o $(BUILD_DIR)/flac.o
 	@test -z "$$($(RV_PREFIX)nm -u $(BUILD_DIR)/flac.o)" || (echo "ERROR: Undefined symbols in flac.o:" && $(RV_PREFIX)nm -u $(BUILD_DIR)/flac.o && exit 1)
 	$(PYTHON) tools/pack_pmod.py $(BUILD_DIR)/flac.o -o $(BUILD_DIR)/flac.pmod
+	$(RV_GCC) $(RV_ARCH) -O2 -Wall -Werror -ffreestanding -nostdlib -fno-pic -mno-relax \
+		-fno-jump-tables -fno-asynchronous-unwind-tables -Ifw/kernel -Ifw/codecs \
+		-c fw/modules/mp3_pmod.c -o $(BUILD_DIR)/mp3.o
+	@test -z "$$($(RV_PREFIX)nm -u $(BUILD_DIR)/mp3.o)" || (echo "ERROR: Undefined symbols in mp3.o:" && $(RV_PREFIX)nm -u $(BUILD_DIR)/mp3.o && exit 1)
+	$(PYTHON) tools/pack_pmod.py $(BUILD_DIR)/mp3.o -o $(BUILD_DIR)/mp3.pmod
 
 test-m6-unit: $(BUILD_DIR)
 	gcc -O2 -Wall -Werror $(HOST_SAN_FLAGS) -DPMOD_HOST_TEST -Ifw/kernel \
@@ -470,7 +476,24 @@ test-m9-unit: $(BUILD_DIR)
 		-o $(BUILD_DIR)/test_m9_unit
 	$(HOST_SAN_ENV) $(BUILD_DIR)/test_m9_unit
 
-test-host-san: test-m3-codecs test-m5b-unit test-m6-unit test-m9-unit test-m10-unit test-m11-unit test-m12a-unit
+test-host-san: test-m3-codecs test-m5b-unit test-m6-unit test-m9-unit test-m10-unit test-m11-unit test-m12a-unit test-m12b-unit
+
+test-m12b-unit: fw-audio
+	gcc -std=gnu11 -O2 -Wall -Werror $(HOST_SAN_FLAGS) -DPMOD_HOST_TEST -Ifw/kernel -Ifw/boot -Ifw/codecs -I$(BUILD_DIR) \
+		tools/test_m12b_unit.c fw/kernel/pmod_loader.c fw/modules/mp3_pmod.c \
+		-o $(BUILD_DIR)/test_m12b_unit
+	$(HOST_SAN_ENV) $(BUILD_DIR)/test_m12b_unit
+
+test-m12b-verilator: fw-boot fw-audio fw-modules fw-net
+	$(VERILATOR) --cc --exe --build -j 4 -Wall -Wno-fatal \
+		-DSIMULATION $(HAZARD3_INC) \
+		--top-module soc_sim_top \
+		-GFLASH_INIT_HEX=\"build/flash_sim_m5b.hex\" \
+		sim/verilator/soc_sim_top.v $(SOC_RTL_SRCS) $(LPDDR_SRCS) \
+		sim/models/lpddr_model.v sim/models/m25p80_model.v \
+		sim/verilator/tb_soc_m12b.cpp \
+		--Mdir $(BUILD_DIR)/obj_m12b -o tb_soc_m12b
+	$(BUILD_DIR)/obj_m12b/tb_soc_m12b
 
 test-m12a-unit: fw-audio
 	gcc -std=gnu11 -O2 -Wall -Werror $(HOST_SAN_FLAGS) -DPMOD_HOST_TEST -Ifw/kernel -Ifw/boot -Ifw/codecs -I$(BUILD_DIR) \

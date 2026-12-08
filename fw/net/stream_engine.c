@@ -8,7 +8,6 @@
 #include "wm8750.h"
 #include "audio_dma.h"
 #include "codec_wav.h"
-#include "codec_mp3.h"
 
 #define STREAM_IN_ADDR        0x40400000u
 #define STREAM_IN_SIZE        (256u * 1024u)
@@ -31,7 +30,6 @@ static uint32_t       g_in_fill = 0u;
 static uint32_t       g_in_pos  = 0u;
 static uint32_t       g_skip_bytes = 0u;
 
-static mp3_dec_t      g_mp3;
 static uint32_t       g_pcm_tmp[STREAM_PCM_TMP_FRAMES];
 
 static stream_state_t g_state   = STREAM_IDLE;
@@ -337,10 +335,6 @@ void stream_set_hint_name(const char *codec_or_fourcc, uint32_t sample_rate,
             return;
         }
     }
-    if (se_str_eq_ci(codec_or_fourcc, "mp3") || se_str_eq_ci(codec_or_fourcc, "mpeg")) {
-        stream_set_hint(STREAM_CODEC_MP3, sample_rate, bits, channels, big_endian);
-        return;
-    }
     stream_set_hint(STREAM_CODEC_AUTO, sample_rate, bits, channels, big_endian);
 }
 
@@ -434,17 +428,6 @@ static int try_probe_codec(void)
         }
     }
 
-    if (av < 2048u && !g_eos)
-        return 0;
-    if (mp3_init(&g_mp3, p, av) == 0) {
-        g_codec      = STREAM_CODEC_MP3;
-        g_sr         = g_mp3.sample_rate;
-        g_in_pos    += g_mp3.pos;
-        if (g_in_pos >= g_in_fill)
-            g_in_pos = g_in_fill = 0u;
-        g_dec_inited = 1;
-        return 1;
-    }
     if (av >= 8192u && !g_eos) {
         g_in_pos += av - 3u;
         if (g_in_pos >= g_in_fill)
@@ -495,7 +478,8 @@ void stream_pump(void)
     if (g_state == STREAM_IDLE || g_state == STREAM_PAUSED)
         return;
 
-    // Decode into circular DMA ring, yielding between FLAC/MP3 frames for net_poll()
+    // Decode into circular DMA ring, batching up to 2048 small dynamic frames before yielding
+    uint32_t dyn_frames_this_pump = 0u;
     for (int iter = 0; iter < 4; iter++) {
         uint32_t q = dma_sync_queued();
         uint32_t max_blk_bytes = 8192u;
@@ -523,6 +507,8 @@ void stream_pump(void)
 
         uint32_t produced = 0u;
         uint32_t dyn_cons = 0u;
+        int      direct_dma = 0;
+        uint32_t wr_idx = g_dma_wr_off >> 2;
         if (g_codec == STREAM_CODEC_DYNAMIC) {
             if (!g_dyn_codec || !g_dyn_codec->decode || g_dyn_eof)
                 break;
@@ -538,8 +524,16 @@ void stream_pump(void)
             uint8_t *cp = (uint8_t *)&cinfo;
             for (uint32_t ci = 0u; ci < sizeof(cinfo); ci++)
                 cp[ci] = 0u;
+            uint32_t  contig  = STREAM_DMA_FRAMES - wr_idx;
+            uint32_t *out_buf = g_pcm_tmp;
+            uint32_t  out_cap = STREAM_PCM_TMP_FRAMES;
+            if (g_dec_inited && g_dyn_max_blk > 0u && g_dyn_max_blk <= 4096u && contig >= g_dyn_max_blk) {
+                direct_dma = 1;
+                out_buf    = (uint32_t *)(uintptr_t)(0x61000000u + g_dma_wr_off);
+                out_cap    = contig;
+            }
             const uint8_t *cur = av ? (g_in_buf + g_in_pos) : 0;
-            int n = g_dyn_codec->decode(cur, av, g_eos, g_pcm_tmp, STREAM_PCM_TMP_FRAMES, &cinfo);
+            int n = g_dyn_codec->decode(cur, av, g_eos, out_buf, out_cap, &cinfo);
             uint32_t cons = cinfo.consumed;
             if (cons > av)
                 cons = av;
@@ -562,66 +556,6 @@ void stream_pump(void)
                 produced = (uint32_t)n;
         } else if (g_codec == STREAM_CODEC_PCM) {
             produced = decode_pcm_chunk(1024u);
-        } else if (g_codec == STREAM_CODEC_MP3) {
-            if (!g_dec_inited) {
-                skip_id3v2_tags();
-                av = stream_in_avail();
-                if (av < 2048u && !g_eos)
-                    break;
-                if (av == 0u)
-                    break;
-                if (mp3_init(&g_mp3, g_in_buf + g_in_pos, av) != 0) {
-                    if (g_eos) {
-                        g_in_pos  = 0u;
-                        g_in_fill = 0u;
-                    } else if (av >= 8192u) {
-                        g_in_pos += av - 3u;
-                    }
-                    break;
-                }
-                g_sr         = g_mp3.sample_rate;
-                g_in_pos    += g_mp3.pos;
-                if (g_in_pos >= g_in_fill) {
-                    g_in_pos  = 0u;
-                    g_in_fill = 0u;
-                }
-                g_dec_inited = 1;
-            }
-            skip_id3v2_tags();
-            av = stream_in_avail();
-            if (av < 1536u && !g_eos)
-                break;
-            if (av == 0u)
-                break;
-            g_mp3.buf = g_in_buf + g_in_pos;
-            g_mp3.len = av;
-            g_mp3.pos = 0u;
-            int n = mp3_decode_frame(&g_mp3, g_pcm_tmp);
-            if (g_mp3.pos > 0u)
-                g_in_pos += g_mp3.pos;
-            if (g_in_pos >= g_in_fill) {
-                g_in_pos  = 0u;
-                g_in_fill = 0u;
-            }
-            if (n > 0) {
-                g_sr     = g_mp3.sample_rate;
-                produced = (uint32_t)n;
-            } else {
-                if (g_eos) {
-                    g_in_pos  = 0u;
-                    g_in_fill = 0u;
-                    break;
-                }
-                if (g_mp3.pos == 0u && av >= 4096u) {
-                    g_in_pos++;
-                    if (g_in_pos >= g_in_fill) {
-                        g_in_pos  = 0u;
-                        g_in_fill = 0u;
-                    }
-                    continue;
-                }
-                break;
-            }
         }
 
         if (produced == 0u) {
@@ -629,11 +563,25 @@ void stream_pump(void)
                 continue;
             break;
         }
-        if (produced >= 2048u)
+        if (direct_dma) {
+            if (produced >= 2048u)
+                net_poll_rx();
+            g_dma_wr_off  = ((wr_idx + produced) & (STREAM_DMA_FRAMES - 1u)) << 2;
+            g_frames_dec += produced;
+            g_dma_queued += produced << 2;
+            if (g_dma_queued > STREAM_DMA_BYTES)
+                g_dma_queued = STREAM_DMA_BYTES;
+        } else {
+            if (produced >= 2048u)
+                net_poll_rx();
+            write_dma_frames(g_pcm_tmp, produced);
+        }
+        if (g_codec == STREAM_CODEC_DYNAMIC) {
+            dyn_frames_this_pump += produced;
+            if (dyn_frames_this_pump >= 2048u)
+                break;
             net_poll_rx();
-        write_dma_frames(g_pcm_tmp, produced);
-        if (g_codec == STREAM_CODEC_MP3 || g_codec == STREAM_CODEC_DYNAMIC)
-            break;
+        }
     }
 
     if (g_eos && stream_in_avail() == 0u && g_skip_bytes > 0u)

@@ -12,26 +12,55 @@
 #endif
 
 // Hot DSP buffers & LUTs placed in 0-wait-state 16 KB scratchpad SRAM on RV32IMC
-static struct {
-    int16_t qx[2][1024];        // 4096 B: doubled Q14 polyphase synthesis FIFO ring
-    int16_t overlap[2][32][18]; // 2304 B: Q12 IMDCT overlap buffer
-    int16_t d_pair[480];        //  960 B: transposed exact Q14 synth window
-    int16_t d_p0[16];           //   32 B: Q14 p=0 window taps
-    int16_t d_p16[8];           //   16 B: Q14 p=16 window taps
-    uint8_t reserv[1024];       // 1024 B: circular bit reservoir
-    int32_t lee_c16[16];        //   64 B: Q27 stage-1 twiddles
-    int32_t lee_c8[8];          //   32 B: Q27 stage-2 twiddles
-    int32_t lee_c4[4];          //   16 B: Q27 stage-3 twiddles
-    int32_t inv_o[9];           //   36 B: Q27 fast IMDCT-36 inv_o
-    int32_t inv_a[9];           //   36 B: Q27 fast IMDCT-36 inv_a
-    int32_t inv_b[9];           //   36 B: Q27 fast IMDCT-36 inv_b
-    int32_t wa0[9];             //   36 B: Q27 fused win0 * inv_a (lo half)
-    int32_t wa1[9];             //   36 B: Q27 fused -win0 * inv_a (hi half)
-    int32_t wb0[9];             //   36 B: Q27 fused win0 * inv_b (lo half)
-    int32_t wb1[9];             //   36 B: Q27 fused win0 * inv_b (hi half)
-    int32_t xr[2][576];         // 4608 B: dequantized & IMDCT spectral samples
-    int16_t scratch_576[576];   // 1152 B: single-granule PCM / Huffman scratch
-} g_mp3_sram MP3_SCRATCH;
+typedef struct {
+    uint16_t part2_3_length;
+    uint16_t big_values;
+    uint8_t  global_gain;
+    uint8_t  scalefac_compress;
+    uint8_t  win_switch;
+    uint8_t  block_type;
+    uint8_t  mixed_block;
+    uint8_t  table_select[3];
+    uint8_t  subblock_gain[3];
+    uint8_t  region0_count;
+    uint8_t  region1_count;
+    uint8_t  preflag;
+    uint8_t  scalefac_scale;
+    uint8_t  count1table_select;
+    uint8_t  scf[40];
+} gr_info_t;
+
+typedef struct {
+    int16_t   qx[2][1024];        // 4096 B: doubled Q14 polyphase synthesis FIFO ring
+    int16_t   overlap[2][32][18]; // 2304 B: Q12 IMDCT overlap buffer
+    int16_t   d_pair[480];        //  960 B: transposed exact Q14 synth window
+    int16_t   d_p0[16];           //   32 B: Q14 p=0 window taps
+    int16_t   d_p16[8];           //   16 B: Q14 p=16 window taps
+    uint8_t   reserv[1024];       // 1024 B: circular bit reservoir
+    int32_t   lee_c16[16];        //   64 B: Q27 stage-1 twiddles
+    int32_t   lee_c8[8];          //   32 B: Q27 stage-2 twiddles
+    int32_t   lee_c4[4];          //   16 B: Q27 stage-3 twiddles
+    int32_t   inv_o[9];           //   36 B: Q27 fast IMDCT-36 inv_o
+    int32_t   inv_a[9];           //   36 B: Q27 fast IMDCT-36 inv_a
+    int32_t   inv_b[9];           //   36 B: Q27 fast IMDCT-36 inv_b
+    int32_t   wa0[9];             //   36 B: Q27 fused win0 * inv_a (lo half)
+    int32_t   wa1[9];             //   36 B: Q27 fused -win0 * inv_a (hi half)
+    int32_t   wb0[9];             //   36 B: Q27 fused win0 * inv_b (lo half)
+    int32_t   wb1[9];             //   36 B: Q27 fused win0 * inv_b (hi half)
+    int32_t   xr[2][576];         // 4608 B: dequantized & IMDCT spectral samples
+    int16_t   scratch_576[576];   // 1152 B: single-granule PCM / Huffman scratch
+    gr_info_t gr[2][2];           //  240 B: side-info granule descriptors
+} mp3_sram_t;
+
+typedef uint32_t __attribute__((may_alias)) mp3_u32_alias_t;
+_Static_assert(sizeof(mp3_sram_t) <= 0x3B00u, "MP3 scratchpad leaves < 1280B for stack");
+_Static_assert((offsetof(mp3_dec_t, main_buf) & 3u) == 0u, "main_buf 4B align");
+
+#if defined(__riscv) && defined(PANOTUNE_PMOD)
+#define g_mp3_sram (*(mp3_sram_t *)0x30000000u)
+#else
+static mp3_sram_t g_mp3_sram MP3_SCRATCH;
+#endif
 
 static void zero_mem(void *dst, uint32_t n)
 {
@@ -108,7 +137,7 @@ static inline uint32_t bs_peek(const mp3_bs_t *bs, int n)
     return val;
 }
 
-static inline uint32_t bs_get(mp3_bs_t *bs, int n)
+static __attribute__((noinline)) uint32_t bs_get(mp3_bs_t *bs, int n)
 {
     uint32_t v = bs_peek(bs, n);
     bs->bit_pos += (uint32_t)n;
@@ -268,29 +297,9 @@ int mp3_init(mp3_dec_t *d, const uint8_t *buf, uint32_t len)
 // -----------------------------------------------------------------------------
 // Side Information, Scalefactors & Huffman Decoding
 // -----------------------------------------------------------------------------
-typedef struct {
-    uint16_t part2_3_length;
-    uint16_t big_values;
-    uint8_t  global_gain;
-    uint8_t  scalefac_compress;
-    uint8_t  win_switch;
-    uint8_t  block_type;
-    uint8_t  mixed_block;
-    uint8_t  table_select[3];
-    uint8_t  subblock_gain[3];
-    uint8_t  region0_count;
-    uint8_t  region1_count;
-    uint8_t  preflag;
-    uint8_t  scalefac_scale;
-    uint8_t  count1table_select;
-    uint8_t  scf[40];
-} gr_info_t;
-
-static gr_info_t g_mp3_gr[2][2];
-
-static void parse_side_info(const mp3_hdr_t *hdr, const uint8_t *side,
-                            uint32_t *main_data_begin, uint8_t scfsi[2][4],
-                            gr_info_t gr[2][2])
+static __attribute__((noinline)) void parse_side_info(const mp3_hdr_t *hdr, const uint8_t *side,
+                                                      uint32_t *main_data_begin, uint8_t scfsi[2][4],
+                                                      gr_info_t gr[2][2])
 {
     mp3_bs_t bs = { side, 0u, hdr->side_bytes * 8u };
     *main_data_begin = bs_get(&bs, hdr->mpeg1 ? 9 : 8);
@@ -337,9 +346,9 @@ static void parse_side_info(const mp3_hdr_t *hdr, const uint8_t *side,
     }
 }
 
-static void decode_scalefactors(const mp3_hdr_t *hdr, mp3_bs_t *bs,
-                                int g, int ch, const uint8_t scfsi[2][4],
-                                gr_info_t *gi, const gr_info_t *prev_gi)
+static __attribute__((noinline)) void decode_scalefactors(const mp3_hdr_t *hdr, mp3_bs_t *bs,
+                                                          int g, int ch, const uint8_t scfsi[2][4],
+                                                          gr_info_t *gi, const gr_info_t *prev_gi)
 {
     static const uint8_t slen1_tab[16] = { 0,0,0,0, 3,1,1,1, 2,2,2,3, 3,3,4,4 };
     static const uint8_t slen2_tab[16] = { 0,1,2,3, 0,1,2,3, 1,2,3,1, 2,3,2,3 };
@@ -561,29 +570,35 @@ static __attribute__((noinline)) void huffman_and_requant(
 })
 
     int i = 0;
-    while (i < big_cnt && rem_bits > 0) {
-        int tid = (i < r1) ? gi->table_select[0]
-                : (i < r2) ? gi->table_select[1]
-                           : gi->table_select[2];
-        int x = 0, y = 0;
-        if (tid != 0 && tid != 4 && tid != 14) {
+    for (int reg = 0; reg < 3 && i < big_cnt && rem_bits > 0; reg++) {
+        int reg_end = (reg == 0) ? r1 : (reg == 1) ? r2 : big_cnt;
+        int tid = gi->table_select[reg];
+        if (tid == 0 || tid == 4 || tid == 14) {
+            while (i < reg_end) {
+                qbuf[i++] = 0;
+                if (i < 576)
+                    qbuf[i++] = 0;
+            }
+            continue;
+        }
+        const int16_t *htab = g_mp3_huff_tabs + g_mp3_huff_tabindex[tid];
+        int lb = g_mp3_linbits[tid];
+        while (i < reg_end && rem_bits > 0) {
             BB_REFILL();
-            int base = g_mp3_huff_tabindex[tid];
-            int16_t t = g_mp3_huff_tabs[base + (int)BB_PEEK(5)];
+            int16_t t = htab[(int)BB_PEEK(5)];
             if (t < 0) {
                 BB_DROP(5);
                 do {
                     int nb = 16 - ((-t) & 15);
-                    int tgt = base + (((-t) >> 4) + 1) * 2;
-                    t = g_mp3_huff_tabs[tgt + (int)BB_PEEK(nb)];
+                    int tgt = (((-t) >> 4) + 1) * 2;
+                    t = htab[tgt + (int)BB_PEEK(nb)];
                     if (t < 0)
                         BB_DROP(nb);
                 } while (t < 0);
             }
             BB_DROP(t >> 8);
-            x = t & 0xF;
-            y = (t >> 4) & 0xF;
-            int lb = g_mp3_linbits[tid];
+            int x = t & 0xF;
+            int y = (t >> 4) & 0xF;
             if (x | y) {
                 BB_REFILL();
                 if (x) {
@@ -602,10 +617,10 @@ static __attribute__((noinline)) void huffman_and_requant(
                     if (neg) y = -y;
                 }
             }
+            qbuf[i++] = (int16_t)x;
+            if (i < 576)
+                qbuf[i++] = (int16_t)y;
         }
-        qbuf[i++] = (int16_t)x;
-        if (i < 576)
-            qbuf[i++] = (int16_t)y;
     }
 
     // Count1 quad region (ISO/IEC 11172-3 Table B.7 Tables 32 & 33)
@@ -1000,18 +1015,43 @@ static __attribute__((noinline)) int imdct_hybrid(const gr_info_t *gi, int32_t x
         if (bt == 2) {
             for (int i = 0; i < 36; i++)
                 raw[i] = 0;
-            const int32_t *w12 = g_mp3_win_q31 + 2 * 36;
+            const int32_t k1 =  280302864; /* sin( 1*pi/24) Q31 */
+            const int32_t k2 =  821806414; /* sin( 3*pi/24) Q31 */
+            const int32_t k3 = 1307305214; /* sin( 5*pi/24) Q31 */
+            const int32_t k4 = 1703713326; /* sin( 7*pi/24) Q31 */
+            const int32_t k5 = 1984016188; /* sin( 9*pi/24) Q31 */
+            const int32_t k6 = 2129111628; /* sin(11*pi/24) Q31 */
             for (int w = 0; w < 3; w++) {
                 const int32_t *in6 = &xr[sb * 18 + w * 6];
+                if ((in6[0] | in6[1] | in6[2] | in6[3] | in6[4] | in6[5]) == 0)
+                    continue;
+                int32_t x0 = in6[0] >> 2, x1 = in6[1] >> 2, x2 = in6[2] >> 2;
+                int32_t x3 = in6[3] >> 2, x4 = in6[4] >> 2, x5 = in6[5] >> 2;
+                int32_t sa = x0 - x3 - x4;
+                int32_t sb_v = -x1 + x2 + x5;
+                int32_t a0 = mul_q31_h(x0, k3) - mul_q31_h(x1, k5) - mul_q31_h(x2, k1)
+                           + mul_q31_h(x3, k6) - mul_q31_h(x4, k2) - mul_q31_h(x5, k4);
+                int32_t a1 = mul_q31_h(sa, k2) + mul_q31_h(sb_v, k5);
+                int32_t a2 = mul_q31_h(x0, k1) - mul_q31_h(x1, k2) + mul_q31_h(x2, k3)
+                           - mul_q31_h(x3, k4) + mul_q31_h(x4, k5) - mul_q31_h(x5, k6);
+                int32_t b0 = -mul_q31_h(x0, k4) + mul_q31_h(x1, k2) + mul_q31_h(x2, k6)
+                           +  mul_q31_h(x3, k1) - mul_q31_h(x4, k5) - mul_q31_h(x5, k3);
+                int32_t b1 = mul_q31_h(sb_v, k2) - mul_q31_h(sa, k5);
+                int32_t b2 = -mul_q31_h(x0, k6) - mul_q31_h(x1, k5) - mul_q31_h(x2, k4)
+                           -  mul_q31_h(x3, k3) - mul_q31_h(x4, k2) - mul_q31_h(x5, k1);
                 int off = 6 + w * 6;
-                for (int n = 0; n < 12; n++) {
-                    int64_t acc = 0;
-                    const int32_t *row = g_mp3_imdct12_q30 + n * 6;
-                    for (int k = 0; k < 6; k++)
-                        acc += (int64_t)in6[k] * (int64_t)row[k];
-                    int32_t s = mul_q31_h((int32_t)(acc >> 30), w12[n]);
-                    raw[off + n] += s;
-                }
+                raw[off +  0] += (int32_t)((uint32_t)mul_q31_h( a0, k1) << 2);
+                raw[off +  1] += (int32_t)((uint32_t)mul_q31_h( a1, k2) << 2);
+                raw[off +  2] += (int32_t)((uint32_t)mul_q31_h( a2, k3) << 2);
+                raw[off +  3] += (int32_t)((uint32_t)mul_q31_h(-a2, k4) << 2);
+                raw[off +  4] += (int32_t)((uint32_t)mul_q31_h(-a1, k5) << 2);
+                raw[off +  5] += (int32_t)((uint32_t)mul_q31_h(-a0, k6) << 2);
+                raw[off +  6] += (int32_t)((uint32_t)mul_q31_h( b0, k6) << 2);
+                raw[off +  7] += (int32_t)((uint32_t)mul_q31_h( b1, k5) << 2);
+                raw[off +  8] += (int32_t)((uint32_t)mul_q31_h( b2, k4) << 2);
+                raw[off +  9] += (int32_t)((uint32_t)mul_q31_h( b2, k3) << 2);
+                raw[off + 10] += (int32_t)((uint32_t)mul_q31_h( b1, k2) << 2);
+                raw[off + 11] += (int32_t)((uint32_t)mul_q31_h( b0, k1) << 2);
             }
             for (int i = 0; i < 18; i++) {
                 int32_t v = raw[i] + (int32_t)((uint32_t)(int32_t)overlap[sb][i] << 12);
@@ -1191,6 +1231,8 @@ static __attribute__((noinline)) void polyphase_synth(
                     + (int32_t)ep0[384] * (int32_t)dp0[12] - (int32_t)op0[384] * (int32_t)dp0[13]
                     + (int32_t)ep0[448] * (int32_t)dp0[14] - (int32_t)op0[448] * (int32_t)dp0[15];
         v0 = sat16_fast((acc + (1 << 12)) >> 13);
+        if (stereo_out)
+            dst_lr_row[0] = ((uint32_t)(uint16_t)v0 << 16) | (uint32_t)(uint16_t)pcm_l_row[0];
     }
     {
         const int16_t *op16 = qx + off + 32u;
@@ -1204,6 +1246,8 @@ static __attribute__((noinline)) void polyphase_synth(
                     -  (int32_t)op16[384] * (int32_t)dp16[6]
                     -  (int32_t)op16[448] * (int32_t)dp16[7];
         v16 = sat16_fast((acc + (1 << 12)) >> 13);
+        if (stereo_out)
+            dst_lr_row[16] = ((uint32_t)(uint16_t)v16 << 16) | (uint32_t)(uint16_t)pcm_l_row[16];
     }
 
     const int16_t *ep = ep0 + 1;
@@ -1229,19 +1273,17 @@ static __attribute__((noinline)) void polyphase_synth(
             pcm_l_row[32 - p] = sat16_fast((acc_hi + (1 << 12)) >> 13);
         }
     } else {
-        dst_lr_row[0]  = ((uint32_t)(uint16_t)v0  << 16) | (uint32_t)(uint16_t)pcm_l_row[0];
-        dst_lr_row[16] = ((uint32_t)(uint16_t)v16 << 16) | (uint32_t)(uint16_t)pcm_l_row[16];
         uint32_t *dlo = dst_lr_row + 1;
         uint32_t *dhi = dst_lr_row + 31;
         const int16_t *plo = pcm_l_row + 1;
         const int16_t *phi = pcm_l_row + 31;
         uint32_t prev_hi = 0u;
         for (int p = 1; p < 16; p++, ep++, op--, dp += 32, dlo++, dhi--, plo++, phi--) {
-            if (p > 1)
-                dhi[1] = prev_hi;
             int32_t acc_lo = 0;
             int32_t acc_hi = 0;
             SYN_TAP(0); SYN_TAP(1); SYN_TAP(2); SYN_TAP(3);
+            if (p > 1)
+                dhi[1] = prev_hi;
             SYN_TAP(4); SYN_TAP(5); SYN_TAP(6); SYN_TAP(7);
             int16_t vlo = sat16_fast((acc_lo + (1 << 12)) >> 13);
             *dlo = ((uint32_t)(uint16_t)vlo << 16) | (uint32_t)(uint16_t)(*plo);
@@ -1325,7 +1367,7 @@ static __attribute__((noinline, used)) int mp3_decode_frame_inner(mp3_dec_t *d, 
 
     uint32_t main_data_begin = 0u;
     uint8_t scfsi[2][4] = {{0}};
-    parse_side_info(&hdr, frame + hdr.hdr_bytes, &main_data_begin, scfsi, g_mp3_gr);
+    parse_side_info(&hdr, frame + hdr.hdr_bytes, &main_data_begin, scfsi, g_mp3_sram.gr);
 
     uint32_t payload_off = hdr.hdr_bytes + hdr.side_bytes;
     uint32_t payload_len = (hdr.frame_bytes > payload_off) ? (hdr.frame_bytes - payload_off) : 0u;
@@ -1347,12 +1389,48 @@ static __attribute__((noinline, used)) int mp3_decode_frame_inner(mp3_dec_t *d, 
         main_len = payload_len;
     } else {
         uint32_t rd = d->reserv_wr - main_data_begin;
-        for (uint32_t i = 0u; i < main_data_begin; i++)
-            d->main_buf[i] = g_mp3_sram.reserv[(rd + i) & (sizeof(g_mp3_sram.reserv) - 1u)];
-        for (uint32_t i = 0u; i < payload_len; i++)
-            d->main_buf[main_data_begin + i] = payload[i];
+        uint32_t tot = main_data_begin + payload_len;
+        mp3_u32_alias_t *dst32 = (mp3_u32_alias_t *)(void *)d->main_buf;
+        uint32_t i = 0u;
+        for (; i + 4u <= main_data_begin; i += 4u) {
+            uint32_t b0 = g_mp3_sram.reserv[(rd + i + 0u) & (sizeof(g_mp3_sram.reserv) - 1u)];
+            uint32_t b1 = g_mp3_sram.reserv[(rd + i + 1u) & (sizeof(g_mp3_sram.reserv) - 1u)];
+            uint32_t b2 = g_mp3_sram.reserv[(rd + i + 2u) & (sizeof(g_mp3_sram.reserv) - 1u)];
+            uint32_t b3 = g_mp3_sram.reserv[(rd + i + 3u) & (sizeof(g_mp3_sram.reserv) - 1u)];
+            *dst32++ = b0 | (b1 << 8) | (b2 << 16) | (b3 << 24);
+        }
+        uint32_t wacc = 0u;
+        uint32_t wc = 0u;
+        for (; i < main_data_begin; i++) {
+            wacc |= (uint32_t)g_mp3_sram.reserv[(rd + i) & (sizeof(g_mp3_sram.reserv) - 1u)] << (wc * 8u);
+            wc++;
+        }
+        uint32_t pi = 0u;
+        while (wc > 0u && pi < payload_len) {
+            wacc |= (uint32_t)payload[pi++] << (wc * 8u);
+            wc++;
+            if (wc == 4u) {
+                *dst32++ = wacc;
+                wacc = 0u;
+                wc = 0u;
+            }
+        }
+        for (; pi + 4u <= payload_len; pi += 4u) {
+            uint32_t b0 = payload[pi + 0u];
+            uint32_t b1 = payload[pi + 1u];
+            uint32_t b2 = payload[pi + 2u];
+            uint32_t b3 = payload[pi + 3u];
+            *dst32++ = b0 | (b1 << 8) | (b2 << 16) | (b3 << 24);
+        }
+        uint8_t *dst8 = (uint8_t *)dst32;
+        if (wc > 0u) {
+            for (uint32_t b = 0u; b < wc; b++)
+                *dst8++ = (uint8_t)(wacc >> (b * 8u));
+        }
+        for (; pi < payload_len; pi++)
+            *dst8++ = payload[pi];
         main_ptr = d->main_buf;
-        main_len = main_data_begin + payload_len;
+        main_len = tot;
     }
 
     // Append current frame payload into circular reservoir
@@ -1366,20 +1444,20 @@ static __attribute__((noinline, used)) int mp3_decode_frame_inner(mp3_dec_t *d, 
     for (int g = 0; g < hdr.n_gr; g++) {
         for (int ch = 0; ch < hdr.channels; ch++) {
             uint32_t part2_3_start = bs.bit_pos;
-            uint32_t part2_3_end = part2_3_start + (uint32_t)g_mp3_gr[g][ch].part2_3_length;
+            uint32_t part2_3_end = part2_3_start + (uint32_t)g_mp3_sram.gr[g][ch].part2_3_length;
             if (part2_3_end > bs.end_bit)
                 part2_3_end = bs.end_bit;
-            decode_scalefactors(&hdr, &bs, g, ch, scfsi, &g_mp3_gr[g][ch], &g_mp3_gr[0][ch]);
-            huffman_and_requant(&hdr, &bs, part2_3_end, &g_mp3_gr[g][ch], scratch_576, xr[ch], &rzero[ch]);
+            decode_scalefactors(&hdr, &bs, g, ch, scfsi, &g_mp3_sram.gr[g][ch], &g_mp3_sram.gr[0][ch]);
+            huffman_and_requant(&hdr, &bs, part2_3_end, &g_mp3_sram.gr[g][ch], scratch_576, xr[ch], &rzero[ch]);
         }
 
         if (hdr.channels == 2)
-            apply_stereo(&hdr, &g_mp3_gr[g][0], &g_mp3_gr[g][1], xr, rzero);
+            apply_stereo(&hdr, &g_mp3_sram.gr[g][0], &g_mp3_sram.gr[g][1], xr, rzero);
 
         uint32_t *dst = out_lr16 + g * 576;
         for (int ch = 0; ch < hdr.channels; ch++) {
-            apply_antialias(&g_mp3_gr[g][ch], xr[ch], rzero[ch]);
-            int max_sb = imdct_hybrid(&g_mp3_gr[g][ch], xr[ch], g_mp3_sram.overlap[ch],
+            apply_antialias(&g_mp3_sram.gr[g][ch], xr[ch], rzero[ch]);
+            int max_sb = imdct_hybrid(&g_mp3_sram.gr[g][ch], xr[ch], g_mp3_sram.overlap[ch],
                                       &d->prev_active_sb[ch], rzero[ch]);
             if (hdr.channels == 1) {
                 mp3_synth_channel(g_mp3_sram.qx[0], &d->qmf_off[0], xr[0], max_sb, scratch_576, dst, 2);

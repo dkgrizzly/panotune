@@ -32,7 +32,7 @@
 | `REQ-AUD-003` | `WM8750BL` I2C driver (`0x34`) MUST support master volume, mute, bass/treble EQ, and headphone-detect / software-override routing (headphone vs internal speaker). | M3 |
 | `REQ-AUD-004` | Built-in fixed-point **WAV/PCM** (16/24-bit) remains internal in the base firmware, while all other codecs (`FLAC`, `MP3`, `Maxmod`, `Opus`, `Vorbis`, etc.) are loadable `*.pmod` codec plugins decoding in real time at `< 75%` CPU utilization at 25 MHz. | M3, M11–M13 |
 | `REQ-AUD-005` | Loadable **Maxmod tracker player module** (`maxmod.pmod`, using `blocksds/maxmod`) MUST play `.MOD`, `.XM`, `.S3M`, and `.IT` music files in real time at `< 75%` CPU @ 25 MHz via in-memory conversion and fixed-point software mixing. | M11 |
-| `REQ-AUD-006` | Dynamic Codec Plugin ABI (`exts` + `fourcc` + `probe`/`init`/`decode`/`reset`) MUST decouple codec registration from the base firmware (`flac.pmod` and `mp3.pmod` broken out from core, plus loadable **Opus** `opus.pmod` at `< 75%` CPU @ 25 MHz) so new codecs load without recompiling base firmware. | M12 |
+| `REQ-AUD-006` | Dynamic Codec Plugin ABI (`exts` + `fourcc` + `probe`/`init`/`decode`/`reset`) MUST decouple codec registration from the base firmware (`flac.pmod` and `mp3.pmod` broken out from core in M12a/M12b, plus loadable **Opus** `opus.pmod` in M12c at `< 75%` CPU @ 25 MHz) so new codecs load without recompiling base firmware. | M12 |
 | `REQ-AUD-007` | Loadable **Ogg Vorbis decoder module** (`vorbis.pmod`) MUST decode `.ogg`/`.oga` (`OggS`/`vorbis`) streams and files cleanly via the dynamic codec plugin ABI at `< 75%` CPU @ 25 MHz. | M13 |
 
 ### USB Storage & Runtime Module Loader (`REQ-USB`, `REQ-MOD`)
@@ -66,7 +66,7 @@ Measured post-MAP/PAR utilization for current SoC gateware (M0–M7 + M9–M11):
 | Subsystem / Resource | Slice FF (of 29,504) | LUT4 (of 29,504) | `RAMB16` (of 36) | `MULT18X18` (of 36) | `DCM_SP` (of 8) | Notes |
 | :--- | ---: | ---: | ---: | ---: | ---: | :--- |
 | Hazard3 RV32IMC + `icache` (16 KB) + `dcache` (8 KB WT) | — | — | 14 | 4 | — | `u_icache=9` (`8` data + `1` tag), `u_dcache=5` (`4` data + `1` tag) |
-| Zero-Wait Scratchpad (`u_scratch_sram`, 16 KB) | — | — | 8 | — | — | `PORTB_SHARED_RW=0`; MP3 hot state + inner stack trampoline |
+| Zero-Wait Scratchpad (`u_scratch_sram`, 16 KB) | — | — | 8 | — | — | `PORTB_SHARED_RW=0`; `mp3.pmod` hot state (`0x3000_0000..0x3000_39CC`, `14,796 B`) + inner stack trampoline |
 | 10/100 MII Ethernet MAC (`u_eth_mac`) | — | — | 6 | — | — | `4 × 2 KB` RX ring + `2 × 2 KB` TX ring (`RAMB16_S9_S36`) |
 | Boot SRAM (`u_boot_sram`, 8 KB) | — | — | 4 | — | — | `PORTB_SHARED_RW=1` (saves `4 RAMB16` vs dual-port read duplication) |
 | Audio I2S TX + DMA CDC FIFO (`u_audio_i2s`) | — | — | 2 | — | — | `1024 × 32` (`4 KB`) async CDC BRAM (`dp_bram_1024x32_cdc`, `2 × RAMB16_S18_S18`) |
@@ -83,7 +83,7 @@ Measured post-MAP/PAR utilization for current SoC gateware (M0–M7 + M9–M11):
 | Offset Range | Size | Contents |
 | :--- | ---: | :--- |
 | `0x000000 – 0x0BFFFF` | 768 KB | XC3S1600E Bitstream (~746 KB uncompressed) |
-| `0x0C0000 – 0x0EFFFF` | 192 KB | LZ4-compressed core firmware + gzipped Web UI (`105,785 B` `net_app.ptfw` with `flac.pmod` broken out) |
+| `0x0C0000 – 0x0EFFFF` | 192 KB | LZ4-compressed core firmware + gzipped Web UI (`82,543 B` `net_app.ptfw` with `flac.pmod` & `mp3.pmod` broken out; only WAV/PCM internal) |
 | `0x0F0000 – 0x0FFFFF` | 64 KB | Persistent configuration sector (network, presets, EQ, default protocol) |
 
 ### MT46H8M32LFB5-6 Mobile LPDDR (32 MB at `0x4000_0000`, uncached `0x6000_0000`)
@@ -111,7 +111,7 @@ Measured post-MAP/PAR utilization for current SoC gateware (M0–M7 + M9–M11):
 | `0x1000_5000` | 4 KB | Ethernet 10/100 MII MAC, MDIO, TX/RX BRAM Rings (`6x RAMB16`) |
 | `0x1000_6000` | 8 KB | Optional Text-Only VGA Controller (`640×480` 4096-color, `2x RAMB16`, `0x1000_7000` font BRAM, M7) |
 | `0x2000_0000` | 512 KB | NXP `ISP1760` 16-bit Async Parallel Host Window + USB2513 Bridge |
-| `0x3000_0000` | 16 KB | Zero-Wait Scratchpad SRAM (`8x RAMB16`; MP3 hot state + `0x3000_4000` stack trampoline) |
+| `0x3000_0000` | 16 KB | Zero-Wait Scratchpad SRAM (`8x RAMB16`; `mp3.pmod` hot state + `0x3000_4000` stack trampoline) |
 | `0x4000_0000` | 32 MB | Mobile LPDDR SDRAM (cached via `16 KB I$` / `8 KB WT D$`; uncached alias at `0x6000_0000`) |
 
 ---

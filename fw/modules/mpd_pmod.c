@@ -493,8 +493,8 @@ static int exec_single_cmd(mpd_client_t *c, int argc, char *argv[MPD_MAX_ARGS])
     }
 
     if (s_eq(cmd, "decoders")) {
-        static const char *const decs[] = { "wav", "pcm", "mp3" };
-        for (uint32_t i = 0u; i < 3u; i++) {
+        static const char *const decs[] = { "wav", "pcm" };
+        for (uint32_t i = 0u; i < 2u; i++) {
             tx_kv_str("plugin", decs[i]);
             tx_kv_str("suffix", decs[i]);
         }
@@ -512,7 +512,7 @@ static int exec_single_cmd(mpd_client_t *c, int argc, char *argv[MPD_MAX_ARGS])
                 while (*p && *p != ',' && *p != ' ' && tl + 1u < sizeof(tok))
                     tok[tl++] = *p++;
                 tok[tl] = 0;
-                if (tl && !s_eq(tok, "wav") && !s_eq(tok, "pcm") && !s_eq(tok, "mp3")) {
+                if (tl && !s_eq(tok, "wav") && !s_eq(tok, "pcm")) {
                     tx_kv_str("plugin", tok);
                     tx_kv_str("suffix", tok);
                 }
