@@ -31,6 +31,7 @@
 | `REQ-AUD-002` | I2S TX + LPDDR DMA engine MUST support 16-bit and 24-bit stereo PCM at 44.1 / 48 / 88.2 / 96 kHz with async BRAM FIFO, hardware micro-slip sync, and L/R VU/peak metering. | M3 |
 | `REQ-AUD-003` | `WM8750BL` I2C driver (`0x34`) MUST support master volume, mute, bass/treble EQ, and headphone-detect / software-override routing (headphone vs internal speaker). | M3 |
 | `REQ-AUD-004` | Built-in fixed-point codecs MUST decode **WAV/PCM** (16/24-bit), **MP3**, and **FLAC** in real time at `< 75%` CPU utilization at 25 MHz. | M3 |
+| `REQ-AUD-005` | Loadable **Maxmod tracker player module** (`maxmod.pmod`, using `blocksds/maxmod`) MUST play `.MOD`, `.XM`, `.S3M`, and `.IT` music files in real time at `< 75%` CPU @ 25 MHz via in-memory conversion and fixed-point software mixing. | M11 |
 
 ### USB Storage & Runtime Module Loader (`REQ-USB`, `REQ-MOD`)
 | ID | Requirement | Target Milestone |
@@ -45,7 +46,9 @@
 | `REQ-NET-001` | Clean-room GPLv3 10/100 MII Ethernet MAC + MDIO + dual-port BRAM rings (`KSZ8721BL`) with BRAM DHCP/APIPA/ARP/ICMP netboot + two-way UDP console (`M5a`), extended with lwIP (DHCP, AutoIP, DNS, mDNS `panotune.local`) (`M5b`). | M5a–M5b |
 | `REQ-NET-002` | Built-in gzip-compressed Web UI + JSON REST/SSE API MUST expose transport, volume/EQ, output routing, USB browser, URL/radio presets, protocol switching, `.pmod` upload, and Factory Config `PTCF` SPI flash save (MAC address `0x0F0000`, with built-in fallback MAC). | M5a–M5b |
 | `REQ-NET-003` | Built-in streaming protocols MUST support **HTTP/Icecast/Shoutcast** (ICY metadata, M3U/PLS) and **SlimProto/Squeezelite** (Lyrion Music Server). | M5 |
-| `REQ-NET-004` | Loadable protocol modules MUST provide **Snapcast client** (`snapcast.pmod`, PCM/FLAC time-synced), **MPD control server** (`mpd.pmod`, port 6600), and **UDP/RTP PCM sink** (`rtp_udp.pmod`). | M6 |
+| `REQ-NET-004` | Loadable protocol modules MUST provide **Snapcast client** (`snapcast.pmod`, PCM/FLAC time-synced) and **UDP/RTP PCM sink** (`rtp_udp.pmod`). | M6 |
+| `REQ-NET-005` | Loadable **Sendspin player module** (`sendspin.pmod`) MUST implement `player@v1` (plus optional `metadata@v1`/`controller@v1`) over WebSocket + mandatory Noise `KKpsk2`, `_sendspin._tcp` mDNS discovery, and 2D Kalman + hardware micro-slip sync passing `Sendspin/conformance`. | M9 |
+| `REQ-NET-006` | Loadable **MPD control server module** (`mpd.pmod`, TCP port 6600) MUST expose standard MPD client protocol control for playback, queue, library, and volume. | M10 |
 
 ### Optional VGA Display (`REQ-VGA`)
 | ID | Requirement | Target Milestone |
@@ -123,6 +126,9 @@
 - **M4**: USB host (`ISP1760` + `USB2513`), FAT32, local controls & runtime `*.pmod` ELF loader
 - **M5a**: 10/100 MII Ethernet MAC (`KSZ8721BL`), MDIO, `PTCF` SPI config reader, DHCP/APIPA/ARP/ICMP, and two-way UDP console & LPDDR netboot
 - **M5b**: lwIP TCP/IP stack, Web UI + Factory Config writer (`PTCF` MAC), REST/SSE API, HTTP/Icecast & SlimProto
-- **M6**: Loadable protocol modules (`snapcast.pmod`, `mpd.pmod`, `rtp_udp.pmod`)
+- **M6**: Loadable protocol modules (`snapcast.pmod`, `rtp_udp.pmod`)
 - **M7**: Optional VGA tile/text display & VU visualizer (`TI THS8135`)
 - **M8**: Flash packer, full automated regression (`make test-all`), timing closure & hardware bringup kit
+- **M9**: Loadable Sendspin synchronized multi-room player module (`sendspin.pmod`, WebSocket + Noise `KKpsk2` + Kalman micro-slip sync, verified with `Sendspin/conformance`)
+- **M10**: Loadable MPD control server module (`mpd.pmod`, TCP port 6600)
+- **M11**: Loadable Maxmod tracker music player module (`maxmod.pmod` via `blocksds/maxmod` for `.MOD`, `.XM`, `.S3M`, and `.IT` playback)

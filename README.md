@@ -13,9 +13,12 @@
 | **M4** | USB Host (`ISP1760` + `USB2513`), FAT32, HID Media Keys & `*.pmod` Module Loader | Complete (Hardware Verified) |
 | **M5a** | 10/100 MII Ethernet MAC (`KSZ8721BL`), MDIO, `PTCF` Config & UDP Netboot/Console | Complete (Hardware Verified) |
 | **M5b** | Bare-Metal TCP/IP, mDNS (`panotune.local`), Gzipped Web UI, REST/SSE, Icecast & SlimProto | Complete (Hardware Verified) |
-| **M6** | Loadable Streaming Protocol Modules (`snapcast.pmod`, `mpd.pmod`, `rtp_udp.pmod`) | Planned |
+| **M6** | Loadable Streaming Protocol Modules (`snapcast.pmod`, `rtp_udp.pmod`) | Planned |
 | **M7** | Optional Tile/Text VGA Display & Live VU Visualizer (`TI THS8135`) | Planned |
 | **M8** | Unified SPI Flash Production Image, Full Integration & Final Release | Planned |
+| **M9** | Loadable Sendspin Synchronized Multi-Room Player Module (`sendspin.pmod`) | Planned |
+| **M10** | Loadable MPD Control Server Module (`mpd.pmod`, port 6600) | Planned |
+| **M11** | Loadable Maxmod Tracker Music Player Module (`maxmod.pmod`: `.MOD`, `.XM`, `.S3M`, `.IT`) | Planned |
 
 See [docs/specs/COMPLIANCE.md](docs/specs/COMPLIANCE.md) for per-requirement verification details.
 
@@ -87,6 +90,8 @@ Full developer toolchain setup, licensing/privacy rules, and the mandatory pre-P
 - [docs/specs/SPEC-006-usb-host-storage.md](docs/specs/SPEC-006-usb-host-storage.md) — `ISP1760` + `USB2513` USB host & FAT32 subsystem
 - [docs/specs/SPEC-007-audio-subsystem.md](docs/specs/SPEC-007-audio-subsystem.md) — `IDT ICS307M`, `WM8750BL`, and I2S DMA subsystem
 - [docs/specs/SPEC-008-network-webui-streaming.md](docs/specs/SPEC-008-network-webui-streaming.md) — Bare-metal TCP/IP, Web UI REST/SSE API, and streaming engines
+- [docs/specs/SPEC-009-sendspin-module.md](docs/specs/SPEC-009-sendspin-module.md) — Loadable Sendspin synchronized multi-room player module (`sendspin.pmod`)
+- [docs/specs/SPEC-010-maxmod-tracker-module.md](docs/specs/SPEC-010-maxmod-tracker-module.md) — Loadable Maxmod tracker music player module (`maxmod.pmod`: `.MOD`, `.XM`, `.S3M`, `.IT`)
 
 ---
 

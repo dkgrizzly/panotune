@@ -53,20 +53,25 @@ Zero-wait scratchpad (`0x3000_0000`, 16 KB) holds MP3 decoder hot scratch tables
 
 | Method & Path | Response / Effect |
 | :--- | :--- |
-| `GET /` | Gzip-compressed Web UI (`Content-Encoding: gzip`, `text/html; charset=utf-8`) |
+| `GET /` | Gzip-compressed Web UI Player page (`Content-Encoding: gzip`, `text/html; charset=utf-8`): Now Playing, Audio/EQ, Network Streaming, and Runtime Modules |
+| `GET /files` | Gzip-compressed Web UI USB Files page (linked in UI header): FAT32 directory browser & track playback + Now Playing controls |
+| `GET /factory` | Gzip-compressed Web UI Factory Config page (unlisted URL): SPI Flash `PTCF` MAC/static-IP editor & Reboot |
 | `GET /api/status` | JSON telemetry: IP, MAC, state, protocol, codec, rate, title, url, vol, mute, eq, route, VU peaks, underruns, bytes, frames |
 | `GET /api/events` | Server-Sent Events (`text/event-stream`), pushing status JSON on connect & every ~200 ms |
 | `POST /api/transport` | JSON `{"action":"play"|"pause"|"stop"}` |
 | `POST /api/audio` | JSON fields `volume` (`0..100`), `mute` (`0|1`), `bass` (`-6..+6`), `treble` (`-6..+6`), `route` (`both|hp|spk`) |
-| `GET /api/usb/files` | JSON array of discovered FAT32 audio files (empty when no drive attached) |
-| `POST /api/usb/play` | Start playback of selected USB path or `builtin` clip |
+| `GET /api/usb/files` | JSON directory listing (`?path=/...&rescan=1`) with `mounted`, `devs`, `blocks`, `vendor`, `entries`, and `files` |
+| `POST /api/usb/play` | Start playback of selected FAT32 path or `builtin` clip |
+| `POST /api/usb/delete` | Recursively delete the specified FAT32 file or folder (`{"path":"/..."};` blocks root `/`) |
 | `POST /api/stream/http` | JSON `{"url":"http://..."}` — start HTTP/Icecast/M3U/PLS stream |
 | `POST /api/stream/slim` | JSON `{"host":"192.0.2.1","port":3483}` — connect to Lyrion Music Server (SlimProto) |
 | `GET /api/modules` | JSON loaded `*.pmod` slots, active codec/protocol hooks, override counts |
 | `POST /api/modules/upload?name=...` | Raw binary `.pmod` ELF image up to 256 KB; verifies header/CRC, relocates into `0x4010_0000` arena, calls `pmod_init` |
+| `GET /ws/upload` | RFC 6455 WebSocket paced stop-and-wait file upload (`kind`: `"usb"` FAT32 or `"pmod"`) with server `ack` progress & audio-priority scheduling |
 | `POST /api/modules/unload` | JSON `{"name":"..."}` — unloads module cleanly |
-| `GET /api/config` | Current `PTCF` MAC/flags/static IP/mask/gw & valid CRC status |
+| `GET /api/config` | Current `PTCF` MAC/flags/static IP/mask/gw, valid CRC status, and SPI flash `res`/`rdid`/`rdsr` |
 | `POST /api/config/factory` | JSON `{"mac":"00:1C:02:BE:EF:99","flags":0,"ip":"...","mask":"...","gw":"..."}` (supports `?dry_run=1`) |
+| `POST /api/system/reboot` | Schedule clean SoC soft reset (`REG_SOFT_RESET`) after HTTP response completes |
 
 ---
 
