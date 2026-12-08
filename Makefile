@@ -79,26 +79,36 @@ LPDDR_SRCS     := \
 	rtl/mem/lpddr_ctrl.v
 
 .PHONY: help check-tools check-licenses smoke-sim smoke-synth smoke-bit smoke-prog \
-        rv32-check fw-boot fw-audio fw-usb test-m1-unit test-m1-boot test-m2-lpddr test-m2-boot \
-        test-m3-rtl test-m3-codecs test-m3-audio test-m4-bridge test-m4-usb test-m5a-mac test-m5a-netboot soc-synth soc-bit soc-prog clean
+        rv32-check fw-boot fw-audio fw-usb fw-net test-m1-unit test-m1-boot test-m2-lpddr test-m2-boot \
+        test-m3-rtl test-m3-codecs test-m3-audio test-m4-bridge test-m4-usb test-m5a-mac test-m5a-netboot \
+        test-m5b-unit test-m5b-net soc-synth soc-bit soc-prog clean
 
 help:
-	@echo "PanoTune Build Targets:"
-	@echo "  make check-tools    - Verify all required gateware/firmware/programmer tools"
+	@echo "PanoTune Build Targets (Users):"
+	@echo "  make soc-bit        - Build panotune_top.bit FPGA bitstream (Yosys + ISE 14.7)"
+	@echo "  make fw-net         - Build net_app.bin (TCP/IP, Web UI, Icecast, SlimProto)"
+	@echo "  make fw-audio       - Build audio_app.bin (Audio codecs & I2S test/playback)"
+	@echo "  make fw-usb         - Build usb_app.bin (Standalone USB host & FAT32 player)"
+	@echo "  make soc-prog       - Load panotune_top_jtag.bit into FPGA SRAM via DirtyJTAG"
+	@echo "  make clean          - Remove build/ and obj_dir/ artifacts"
+	@echo ""
+	@echo "PanoTune Verification Targets (Developers — see CONTRIBUTING.md):"
+	@echo "  make check-tools    - Verify all developer gateware/firmware/sim tools"
 	@echo "  make check-licenses - Audit SPDX GPL-3.0-or-later compliance"
-	@echo "  make smoke-sim      - Run Milestone 0 Icarus Verilog smoke testbench"
-	@echo "  make smoke-synth    - Synthesize Milestone 0 smoke_top with Yosys"
-	@echo "  make smoke-bit      - Place, route, time & generate smoke_top.bit (ISE 14.7 CLI)"
-	@echo "  make smoke-prog     - Load smoke_top.bit into XC3S1600E SRAM via DirtyJTAG"
 	@echo "  make rv32-check     - Verify RV32IMC + picolibc compilation & ELF32 output"
-	@echo "  make fw-boot        - Build 8 KB bootloader + LZ4-packed M1 test_app"
-	@echo "  make test-m1-unit   - Run Milestone 1 Icarus Verilog unit tests (caches + periphs)"
+	@echo "  make test-m1-unit   - Run Milestone 1 Icarus unit tests (caches + periphs)"
 	@echo "  make test-m2-lpddr  - Run Milestone 2 JEDEC Mobile LPDDR stress testbench"
 	@echo "  make test-m2-boot   - Run Verilator full-SoC + LPDDR LZ4 boot + CRC fault tests"
-	@echo "  make soc-synth      - Synthesize Milestone 2 panotune_top with Yosys"
-	@echo "  make soc-bit        - Build & time panotune_top.bit (ISE 14.7 CLI)"
-	@echo "  make soc-prog       - Load panotune_top.bit into XC3S1600E SRAM via DirtyJTAG"
-	@echo "  make clean          - Remove build/ and obj_dir/ artifacts"
+	@echo "  make test-m3-rtl    - Run Milestone 3 audio I2S/I2C/IDT RTL unit testbench"
+	@echo "  make test-m3-codecs - Verify fixed-point WAV/FLAC/MP3 accuracy & SNR"
+	@echo "  make test-m3-audio  - Run Verilator full-SoC audio CPU%% & .wav capture"
+	@echo "  make test-m4-bridge - Run Milestone 4 ISP1760 AHB bridge Icarus testbench"
+	@echo "  make test-m4-usb    - Run Verilator full-SoC USB/FAT32/HID/.pmod test"
+	@echo "  make test-m5a-mac   - Run Milestone 5a Ethernet MAC + MDIO Icarus testbench"
+	@echo "  make test-m5a-netboot - Run Verilator full-SoC DHCP/ARP/ICMP/UDP netboot test"
+	@echo "  make test-m5b-unit  - Run host TCP/IP/mDNS/HTTP/Icecast/SlimProto unit tests"
+	@echo "  make test-m5b-net   - Run Verilator full-SoC Web UI/SSE/PTCF/Icecast/SlimProto test"
+	@echo "  make smoke-sim / smoke-synth / smoke-bit / smoke-prog - M0 bring-up targets"
 
 check-tools:
 	@echo "=== Checking PanoTune Toolchain ==="
@@ -322,6 +332,56 @@ test-m5a-netboot: fw-boot
 		sim/verilator/tb_soc_eth.cpp \
 		--Mdir $(BUILD_DIR)/obj_m5a_eth -o tb_soc_eth
 	$(BUILD_DIR)/obj_m5a_eth/tb_soc_eth
+
+NET_FW_SRCS := \
+	fw/net_app/net_app_start.S \
+	fw/net_app/net_app.c \
+	fw/drivers/idt_ics307.c \
+	fw/drivers/wm8750.c \
+	fw/drivers/audio_dma.c \
+	fw/drivers/spi_flash.c \
+	fw/kernel/pmod_loader.c \
+	fw/codecs/codec_wav.c \
+	fw/codecs/codec_flac.c \
+	fw/codecs/codec_mp3.c \
+	fw/net/net_stack.c \
+	fw/net/http_server.c \
+	fw/net/stream_engine.c \
+	fw/net/proto_http_stream.c \
+	fw/net/proto_slimproto.c
+
+fw-net: $(BUILD_DIR)
+	$(PYTHON) tools/mk_webui.py webui/index.html -o $(BUILD_DIR)/webui_assets.h
+	$(RV_GCC) $(RV_ARCH) -O2 -Wall -Werror -ffreestanding -nostdlib \
+		-Ifw/boot -Ifw/drivers -Ifw/kernel -Ifw/codecs -Ifw/net -I$(BUILD_DIR) -Wl,-T,fw/net_app/net_app.ld \
+		$(NET_FW_SRCS) -o $(BUILD_DIR)/net_app.elf
+	$(RV_OBJCOPY) -O binary $(BUILD_DIR)/net_app.elf $(BUILD_DIR)/net_app.bin
+	$(RV_SIZE) $(BUILD_DIR)/net_app.elf
+	$(PYTHON) tools/pack_fw.py $(BUILD_DIR)/net_app.bin -o $(BUILD_DIR)/net_app.ptfw
+	$(RV_GCC) $(RV_ARCH) -O2 -Wall -Werror -ffreestanding -nostdlib -DSIM_M5B_SELFTEST \
+		-Ifw/boot -Ifw/drivers -Ifw/kernel -Ifw/codecs -Ifw/net -I$(BUILD_DIR) -Wl,-T,fw/net_app/net_app.ld \
+		$(NET_FW_SRCS) -o $(BUILD_DIR)/net_app_sim.elf
+	$(RV_OBJCOPY) -O binary $(BUILD_DIR)/net_app_sim.elf $(BUILD_DIR)/net_app_sim.bin
+	$(PYTHON) tools/pack_fw.py $(BUILD_DIR)/net_app_sim.bin -o $(BUILD_DIR)/net_app_sim.ptfw \
+		--flash-hex $(BUILD_DIR)/flash_sim_m5b.hex
+
+test-m5b-unit: $(BUILD_DIR)
+	gcc -O2 -Wall -Werror -DNET_HOST_TEST -Ifw/net -Ifw/boot \
+		tools/test_m5b_unit.c fw/net/net_stack.c fw/net/http_server.c \
+		fw/net/proto_http_stream.c fw/net/proto_slimproto.c \
+		-o $(BUILD_DIR)/test_m5b_unit
+	$(BUILD_DIR)/test_m5b_unit
+
+test-m5b-net: fw-boot fw-usb fw-net
+	$(VERILATOR) --cc --exe --build -j 4 -Wall -Wno-fatal \
+		-DSIMULATION $(HAZARD3_INC) \
+		--top-module soc_sim_top \
+		-GFLASH_INIT_HEX=\"build/flash_sim_m5b.hex\" \
+		sim/verilator/soc_sim_top.v $(SOC_RTL_SRCS) $(LPDDR_SRCS) \
+		sim/models/lpddr_model.v sim/models/m25p80_model.v \
+		sim/verilator/tb_soc_net.cpp \
+		--Mdir $(BUILD_DIR)/obj_m5b_net -o tb_soc_net
+	$(BUILD_DIR)/obj_m5b_net/tb_soc_net
 
 soc-synth: fw-boot
 	$(YOSYS) -q -l $(BUILD_DIR)/soc_synth.log -p "\

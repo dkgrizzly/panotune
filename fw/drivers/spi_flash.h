@@ -1,0 +1,16 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// PanoTune M25P80 SPI Flash Driver & Sector-Locked PTCF Config Writer (0x0F0000)
+
+#ifndef SPI_FLASH_H
+#define SPI_FLASH_H
+
+#include <stdint.h>
+#include "panotune_regs.h"
+
+void     spi_flash_read(uint32_t addr, uint8_t *dst, uint32_t len);
+uint32_t spi_flash_crc32(const uint8_t *data, uint32_t len);
+int      ptcf_validate_mac(const uint8_t mac[6]);
+int      ptcf_load(panotune_cfg_t *cfg);
+int      ptcf_save(const panotune_cfg_t *cfg_in, int dry_run);
+
+#endif

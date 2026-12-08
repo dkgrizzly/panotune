@@ -19,6 +19,8 @@ int wm8750_set_rate(uint32_t sample_rate_hz, int is_24bit);
 int wm8750_set_volume(uint8_t vol_pct);
 int wm8750_set_mute(int mute);
 int wm8750_set_eq(int8_t bass_db, int8_t treble_db);
-int wm8750_set_route(wm8750_route_t route);
+int     wm8750_set_route(wm8750_route_t route);
+uint8_t wm8750_get_volume(void);
+int     wm8750_get_mute(void);
 
 #endif

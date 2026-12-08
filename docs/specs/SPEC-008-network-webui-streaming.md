@@ -1,0 +1,79 @@
+# SPEC-008: PanoTune Networking Stack, Gzipped Web UI, REST/SSE API & Streaming (M5b)
+
+- **Status**: Active (Milestone 5b)
+- **License**: `GPL-3.0-or-later` (100% clean-room C, HTML/CSS/JS, and Python)
+- **Target**: Hazard3 RV32IMC @ 25 MHz + 10/100 MII Ethernet MAC (`0x1000_5000`) + 32 MB LPDDR + `M25P80`
+
+---
+
+## 1. Architecture Overview
+
+Milestone 5b adds a clean-room bare-metal TCP/IP stack (`fw/net/net_stack.c`), a single-page gzip-compressed Web UI (`webui/index.html`) served over a REST/SSE HTTP server (`fw/net/http_server.c`), a sector-locked `M25P80` `PTCF` factory configuration writer (`fw/drivers/spi_flash.c`), Web UI `.pmod` ELF upload (`fw/kernel/pmod_loader.c`), and two built-in streaming protocols: **HTTP/Icecast** (`fw/net/proto_http_stream.c`) and **SlimProto/Squeezelite** (`fw/net/proto_slimproto.c`), both feeding a shared LPDDR-backed codec/DMA pipeline (`fw/net/stream_engine.c`).
+
+---
+
+## 2. Clean-Room Bare-Metal TCP/IP Stack (`net_stack`)
+
+- **L2/L3**: Ethernet II, 16-entry ARP cache with automatic request/reply & gateway routing, IPv4 (checksummed TX/RX), ICMP Echo Reply.
+- **UDP**:
+  - **DHCP** client (`DISCOVER`/`OFFER`/`REQUEST`/`ACK`) with **APIPA (`169.254.x.x`)** fallback and zero-delay reuse of `boot_info_t` static/DHCP leases when netbooted.
+  - **DNS** A-record resolver (dotted-quad fast path + UDP/53 query to gateway/DNS).
+  - **mDNS Responder (`224.0.0.251:5353`)**: responds to A/ANY queries for `panotune.local` with a `TTL=120` DNS A-record carrying the active IPv4 address (example: `192.0.2.199`).
+  - **Custom UDP bindings**: retains PanoTune UDP/5054 console alongside TCP services.
+- **RFC 793 TCP (`NET_MAX_TCP_SOCKS = 8`)**:
+  - Each socket has LPDDR-backed RX (`32 KB`) and TX (`16 KB`) rings at `0x4030_0000..0x4037_FFFF`.
+  - Supports passive listen, active connect, 12-byte pseudo-header checksum, MSS `1460`, sliding RX window advertisement, ACK piggybacking/generation, `250 ms` backoff retransmission, and FIN/RST/TIME_WAIT lifecycle.
+
+---
+
+## 3. LPDDR Memory Partitioning (`net_app`)
+
+| Address Range (Cached) | Uncached Alias | Size | Usage |
+| :--- | :--- | ---: | :--- |
+| `0x4000_0000 – 0x400F_FFFF` | — | 1 MB | `net_app` `.text`/`.rodata`/`.data`/`.bss` |
+| `0x4010_0000 – 0x402F_FFFF` | — | 2 MB | Runtime `*.pmod` arena (`pmod_loader.c`) |
+| `0x4030_0000 – 0x4037_FFFF` | — | 512 KB | TCP RX/TX socket rings (8 × 48 KB) |
+| `0x4038_0000 – 0x403B_FFFF` | — | 256 KB | HTTP POST `.pmod` upload staging buffer |
+| `0x4040_0000 – 0x4043_FFFF` | — | 256 KB | Streaming compressed audio ring (`stream_engine`) |
+| `0x4100_0000 – 0x4100_FFFF` | `0x6100_0000` | 64 KB | Audio I2S DMA circular PCM buffer (`AUD_DMA`) |
+| `0x41FF_C000 – 0x41FF_FFFF` | `0x61FF_C000` | 16 KB | Boot/netboot scratch & `boot_info_t` |
+
+Zero-wait scratchpad (`0x3000_0000`, 16 KB) holds MP3 decoder hot scratch tables + stack (`__stack_top = 0x3000_4000`).
+
+---
+
+## 4. `PTCF` SPI Flash Writer (`0x0F0000`, `REQ-NET-002`)
+
+- `spi_flash.c` restricts erase/program operations strictly to `PTCF_FLASH_OFFSET` (`0x0F0000`, final 64 KB sector of `M25P80`) so FPGA bitstream (`0x000000..0x0BFFFF`) and firmware (`0x0C0000..0x0EFFFF`) sectors are write-protected by design.
+- Validates non-zero unicast MAC (`!(mac[0] & 1)`), populates `magic = 0x46435450`, `version = 1`, computes IEEE CRC-32, issues `WREN (0x06)` -> `SE (0xD8)` -> poll `RDSR (0x05)` WIP -> `WREN` -> `PP (0x02)` -> poll WIP -> read-back verify. Supports `?dry_run=1` for read-only verification on live hardware.
+
+---
+
+## 5. Gzipped Web UI & REST / SSE API (`TCP/80`)
+
+| Method & Path | Response / Effect |
+| :--- | :--- |
+| `GET /` | Gzip-compressed Web UI (`Content-Encoding: gzip`, `text/html; charset=utf-8`) |
+| `GET /api/status` | JSON telemetry: IP, MAC, state, protocol, codec, rate, title, url, vol, mute, eq, route, VU peaks, underruns, bytes, frames |
+| `GET /api/events` | Server-Sent Events (`text/event-stream`), pushing status JSON on connect & every ~200 ms |
+| `POST /api/transport` | JSON `{"action":"play"|"pause"|"stop"}` |
+| `POST /api/audio` | JSON fields `volume` (`0..100`), `mute` (`0|1`), `bass` (`-6..+6`), `treble` (`-6..+6`), `route` (`both|hp|spk`) |
+| `GET /api/usb/files` | JSON array of discovered FAT32 audio files (empty when no drive attached) |
+| `POST /api/usb/play` | Start playback of selected USB path or `builtin` clip |
+| `POST /api/stream/http` | JSON `{"url":"http://..."}` — start HTTP/Icecast/M3U/PLS stream |
+| `POST /api/stream/slim` | JSON `{"host":"192.0.2.1","port":3483}` — connect to Lyrion Music Server (SlimProto) |
+| `GET /api/modules` | JSON loaded `*.pmod` slots, active codec/protocol hooks, override counts |
+| `POST /api/modules/upload?name=...` | Raw binary `.pmod` ELF image up to 256 KB; verifies header/CRC, relocates into `0x4010_0000` arena, calls `pmod_init` |
+| `POST /api/modules/unload` | JSON `{"name":"..."}` — unloads module cleanly |
+| `GET /api/config` | Current `PTCF` MAC/flags/static IP/mask/gw & valid CRC status |
+| `POST /api/config/factory` | JSON `{"mac":"00:1C:02:BE:EF:99","flags":0,"ip":"...","mask":"...","gw":"..."}` (supports `?dry_run=1`) |
+
+---
+
+## 6. Streaming Protocols (`REQ-NET-003`)
+
+- **HTTP / Icecast (`proto_http_stream.c`)**:
+  - Sends HTTP/1.0 `GET` with `Icy-MetaData: 1`, handles `HTTP/1.x 200`, `ICY 200 OK`, up to 3 `301`/`302` `Location:` redirects, parses `.m3u` (`#EXTM3U`) and `.pls` (`[playlist]` / `File1=`) playlists, and de-interleaves `icy-metaint` metadata blocks to extract live `StreamTitle='...';`.
+- **SlimProto / Squeezelite (`proto_slimproto.c`)**:
+  - Connects to LMS control port (`3483`), transmits `HELO` (Device ID `12`, MAC, `Model=panotune,ModelName=PanoTune,MaxSampleRate=96000,pcm,flc,mp3`).
+  - Handles `strm` commands (`s` start, `q` stop, `p` pause, `u` unpause, `t` status, `f` flush), `audg` digital gain -> `WM8750BL` volume/mute mapping, `vers`, and `setd`; streams audio over secondary TCP HTTP connection (`stream_ip:stream_port`) and emits `STMc`, `STMs`, `STMt`, `STMf`, `STMp`, `STMr`, `STMd`, `STMu`.

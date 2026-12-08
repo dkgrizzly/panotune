@@ -1,0 +1,146 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// PanoTune M25P80 SPI Flash Driver & Sector-Locked PTCF Config Writer (0x0F0000)
+
+#include "spi_flash.h"
+
+static inline uint8_t flash_xfer8(uint8_t v)
+{
+    REG_SPI_TXRX = (uint32_t)v;
+    while (REG_SPI_STATUS & SPI_BUSY) {
+    }
+    return (uint8_t)REG_SPI_TXRX;
+}
+
+static inline void flash_cs(int assert)
+{
+    REG_SPI_CTRL = (1u << 8) | (assert ? SPI_CS_ASSERT : 0u);
+}
+
+uint32_t spi_flash_crc32(const uint8_t *data, uint32_t len)
+{
+    uint32_t crc = 0xFFFFFFFFu;
+    for (uint32_t i = 0u; i < len; i++) {
+        crc ^= (uint32_t)data[i];
+        for (int b = 0; b < 8; b++) {
+            uint32_t mask = -(crc & 1u);
+            crc = (crc >> 1) ^ (0xEDB88320u & mask);
+        }
+    }
+    return ~crc;
+}
+
+int ptcf_validate_mac(const uint8_t mac[6])
+{
+    if ((mac[0] & 0x01u) != 0u)
+        return 0; // multicast/broadcast bit set
+    uint32_t any = 0u;
+    for (int i = 0; i < 6; i++)
+        any |= mac[i];
+    return any != 0u;
+}
+
+void spi_flash_read(uint32_t addr, uint8_t *dst, uint32_t len)
+{
+    flash_cs(1);
+    (void)flash_xfer8(0x03u);
+    (void)flash_xfer8((uint8_t)(addr >> 16));
+    (void)flash_xfer8((uint8_t)(addr >> 8));
+    (void)flash_xfer8((uint8_t)addr);
+    for (uint32_t i = 0u; i < len; i++)
+        dst[i] = flash_xfer8(0xFFu);
+    flash_cs(0);
+}
+
+static uint8_t flash_rdsr(void)
+{
+    flash_cs(1);
+    (void)flash_xfer8(0x05u);
+    uint8_t sr = flash_xfer8(0xFFu);
+    flash_cs(0);
+    return sr;
+}
+
+static void flash_wren(void)
+{
+    flash_cs(1);
+    (void)flash_xfer8(0x06u);
+    flash_cs(0);
+}
+
+static int flash_wait_ready(uint32_t timeout_us)
+{
+    uint32_t t0 = REG_TIME_US_LO;
+    for (;;) {
+        if ((flash_rdsr() & 0x01u) == 0u)
+            return 0;
+        if ((REG_TIME_US_LO - t0) > timeout_us)
+            return -1;
+    }
+}
+
+int ptcf_load(panotune_cfg_t *cfg)
+{
+    if (!cfg)
+        return -1;
+    spi_flash_read(PTCF_FLASH_OFFSET, (uint8_t *)cfg, (uint32_t)sizeof(*cfg));
+    if (cfg->magic != PTCF_MAGIC || cfg->version != PTCF_VERSION)
+        return -2;
+    uint32_t c = spi_flash_crc32((const uint8_t *)cfg, (uint32_t)(sizeof(*cfg) - 4u));
+    if (c != cfg->crc32)
+        return -3;
+    if (!ptcf_validate_mac(cfg->mac))
+        return -4;
+    return 0;
+}
+
+int ptcf_save(const panotune_cfg_t *cfg_in, int dry_run)
+{
+    if (!cfg_in || !ptcf_validate_mac(cfg_in->mac))
+        return -1;
+
+    panotune_cfg_t c = *cfg_in;
+    c.magic     = PTCF_MAGIC;
+    c.version   = PTCF_VERSION;
+    c.reserved0 = 0u;
+    c.crc32     = spi_flash_crc32((const uint8_t *)&c, (uint32_t)(sizeof(c) - 4u));
+
+    if (dry_run)
+        return 0;
+
+    // Hard-locked solely to PTCF_FLASH_OFFSET (0x0F0000); bitstream/fw sectors are untouched.
+    const uint32_t addr = PTCF_FLASH_OFFSET;
+
+    flash_wren();
+    flash_cs(1);
+    (void)flash_xfer8(0xD8u); // 64 KB Sector Erase
+    (void)flash_xfer8((uint8_t)(addr >> 16));
+    (void)flash_xfer8((uint8_t)(addr >> 8));
+    (void)flash_xfer8((uint8_t)addr);
+    flash_cs(0);
+    if (flash_wait_ready(4000000u) != 0)
+        return -2;
+
+    flash_wren();
+    flash_cs(1);
+    (void)flash_xfer8(0x02u); // Page Program (32 bytes)
+    (void)flash_xfer8((uint8_t)(addr >> 16));
+    (void)flash_xfer8((uint8_t)(addr >> 8));
+    (void)flash_xfer8((uint8_t)addr);
+    const uint8_t *p = (const uint8_t *)&c;
+    for (uint32_t i = 0u; i < (uint32_t)sizeof(c); i++)
+        (void)flash_xfer8(p[i]);
+    flash_cs(0);
+    if (flash_wait_ready(50000u) != 0)
+        return -3;
+
+    panotune_cfg_t rb;
+    if (ptcf_load(&rb) != 0)
+        return -4;
+    const uint8_t *pa = (const uint8_t *)&c;
+    const uint8_t *pb = (const uint8_t *)&rb;
+    for (uint32_t i = 0u; i < (uint32_t)sizeof(c); i++) {
+        if (pa[i] != pb[i])
+            return -5;
+    }
+    return 0;
+}

@@ -1,0 +1,173 @@
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>PanoTune Network Audio Receiver</title>
+<style>
+:root{--bg:#0f1419;--card:#19212a;--fg:#e8eef4;--mut:#8b9bb0;--acc:#38bdf8;--ok:#34d399;--bd:#2a3542}
+*{box-sizing:border-box;font-family:system-ui,-apple-system,sans-serif}
+body{margin:0;background:var(--bg);color:var(--fg);padding:16px}
+.wrap{max-width:920px;margin:0 auto;display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px}
+header{max-width:920px;margin:0 auto 14px;display:flex;justify-content:space-between;align-items:center}
+h1{font-size:1.25rem;margin:0;color:var(--acc)}
+h2{font-size:.95rem;margin:0 0 10px;color:var(--mut);text-transform:uppercase;letter-spacing:.05em}
+.card{background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:14px}
+.row{display:flex;gap:8px;align-items:center;margin:8px 0;flex-wrap:wrap}
+button{background:#23303d;color:var(--fg);border:1px solid var(--bd);border-radius:6px;padding:6px 12px;cursor:pointer}
+button:hover{border-color:var(--acc)}
+button.pri{background:#0284c7;border-color:#0284c7}
+input,select{background:#0d1218;color:var(--fg);border:1px solid var(--bd);border-radius:6px;padding:6px 8px;width:100%}
+label{font-size:.82rem;color:var(--mut);display:block;width:100%}
+.bar{height:10px;background:#0b1015;border-radius:5px;overflow:hidden;flex:1}
+.fill{height:100%;background:linear-gradient(90deg,var(--ok),var(--acc));width:0%;transition:width .12s}
+.meta{font-size:.9rem;line-height:1.45}
+.pill{font-size:.75rem;padding:2px 8px;border-radius:99px;background:#1e293b;color:var(--acc)}
+ul{list-style:none;padding:0;margin:6px 0;font-size:.85rem}
+li{padding:4px 0;border-bottom:1px solid #222d38;display:flex;justify-content:space-between;align-items:center}
+</style>
+</head>
+<body>
+<header>
+  <h1>PanoTune</h1>
+  <span id="netpill" class="pill">connecting...</span>
+</header>
+<div class="wrap">
+  <section class="card">
+    <h2>Now Playing</h2>
+    <div class="meta">
+      <div><strong id="title">Idle</strong></div>
+      <div>State: <span id="state">-</span> | Proto: <span id="proto">-</span></div>
+      <div>Codec: <span id="codec">-</span> @ <span id="rate">0</span> Hz</div>
+      <div>Frames: <span id="frames">0</span> | Underruns: <span id="underruns">0</span></div>
+    </div>
+    <div class="row"><span>L</span><div class="bar"><div id="vul" class="fill"></div></div></div>
+    <div class="row"><span>R</span><div class="bar"><div id="vur" class="fill"></div></div></div>
+    <div class="row">
+      <button class="pri" onclick="post('/api/transport',{action:'play'})">Play</button>
+      <button onclick="post('/api/transport',{action:'pause'})">Pause</button>
+      <button onclick="post('/api/transport',{action:'stop'})">Stop</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Audio &amp; EQ (WM8750BL)</h2>
+    <label>Volume: <span id="vol_v">85</span>%
+      <input id="vol" type="range" min="0" max="100" value="85" onchange="sendAudio()">
+    </label>
+    <label>Bass (-6..+6): <span id="bass_v">0</span>
+      <input id="bass" type="range" min="-6" max="6" value="0" onchange="sendAudio()">
+    </label>
+    <label>Treble (-6..+6): <span id="treb_v">0</span>
+      <input id="treb" type="range" min="-6" max="6" value="0" onchange="sendAudio()">
+    </label>
+    <div class="row">
+      <select id="route" onchange="sendAudio()">
+        <option value="both">Both (Headphone + Speaker)</option>
+        <option value="hp">Headphone Only</option>
+        <option value="spk">Internal Speaker Only</option>
+      </select>
+      <button id="mutebtn" onclick="toggleMute()">Mute</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>Network Streaming</h2>
+    <label>HTTP / Icecast / M3U / PLS URL
+      <input id="httpurl" placeholder="http://192.0.2.1:8000/radio.m3u">
+    </label>
+    <div class="row">
+      <button class="pri" onclick="post('/api/stream/http',{url:g('httpurl').value})">Connect HTTP/Icecast</button>
+    </div>
+    <div class="row">
+      <input id="slimhost" placeholder="LMS host (e.g. 192.0.2.1)" style="flex:2">
+      <input id="slimport" value="3483" style="flex:1">
+    </div>
+    <div class="row">
+      <button class="pri" onclick="post('/api/stream/slim',{host:g('slimhost').value,port:+g('slimport').value})">Connect SlimProto</button>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>USB Library &amp; Modules (.pmod)</h2>
+    <div class="row">
+      <button onclick="loadUsb()">Refresh USB</button>
+      <button onclick="post('/api/usb/play',{path:'builtin'})">Play Built-in Clip</button>
+    </div>
+    <ul id="usblist"></ul>
+    <label>Upload Runtime Module (.pmod)
+      <input id="pmodfile" type="file" accept=".pmod">
+    </label>
+    <div class="row">
+      <button onclick="uploadPmod()">Upload .pmod</button>
+      <button onclick="loadMods()">Refresh Modules</button>
+    </div>
+    <ul id="modlist"></ul>
+  </section>
+
+  <section class="card">
+    <h2>Factory Config (SPI Flash PTCF)</h2>
+    <label>MAC Address <input id="cfgmac" placeholder="00:1C:02:BE:EF:99"></label>
+    <label>Static IP (optional) <input id="cfgip" placeholder="0.0.0.0"></label>
+    <label>Netmask <input id="cfgmask" placeholder="255.255.255.0"></label>
+    <label>Gateway <input id="cfggw" placeholder="0.0.0.0"></label>
+    <div class="row">
+      <button class="pri" onclick="saveCfg(0)">Save to Flash</button>
+      <button onclick="saveCfg(1)">Validate (Dry Run)</button>
+    </div>
+    <div id="cfgmsg" class="meta"></div>
+  </section>
+</div>
+<script>
+const g=id=>document.getElementById(id);
+let muted=0;
+async function post(u,obj){
+  const r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(obj)});
+  return r.json().catch(()=>({}));
+}
+function applyStatus(s){
+  g('netpill').textContent=(s.ip||'-')+' ('+(s.mac||'')+')';
+  g('title').textContent=s.title||'Idle';
+  g('state').textContent=s.state;g('proto').textContent=s.proto;
+  g('codec').textContent=s.codec;g('rate').textContent=s.rate;
+  g('frames').textContent=s.frames;g('underruns').textContent=s.underruns;
+  g('vul').style.width=Math.min(100,Math.round((s.peak_l||0)*100/32767))+'%';
+  g('vur').style.width=Math.min(100,Math.round((s.peak_r||0)*100/32767))+'%';
+  muted=s.mute?1:0;g('mutebtn').textContent=muted?'Unmute':'Mute';
+}
+function sendAudio(){
+  const v=+g('vol').value,b=+g('bass').value,t=+g('treb').value;
+  g('vol_v').textContent=v;g('bass_v').textContent=b;g('treb_v').textContent=t;
+  post('/api/audio',{volume:v,bass:b,treble:t,mute:muted,route:g('route').value});
+}
+function toggleMute(){muted=muted?0:1;sendAudio();}
+async function loadUsb(){
+  const d=await (await fetch('/api/usb/files')).json();
+  g('usblist').innerHTML=(d.files||[]).map(f=>`<li>${f}<button onclick="post('/api/usb/play',{path:'${f}'})">Play</button></li>`).join('')||'<li>No USB drive mounted</li>';
+}
+async function loadMods(){
+  const d=await (await fetch('/api/modules')).json();
+  g('modlist').innerHTML=(d.modules||[]).map(m=>`<li>${m}<button onclick="post('/api/modules/unload',{name:'${m}'}).then(loadMods)">Unload</button></li>`).join('')||'<li>None loaded</li>';
+}
+async function uploadPmod(){
+  const f=g('pmodfile').files[0];if(!f)return;
+  await fetch('/api/modules/upload?name='+encodeURIComponent(f.name),{method:'POST',body:await f.arrayBuffer()});
+  loadMods();
+}
+async function loadCfg(){
+  const c=await (await fetch('/api/config')).json();
+  g('cfgmac').value=c.mac||'';g('cfgip').value=c.ip||'0.0.0.0';
+  g('cfgmask').value=c.mask||'255.255.255.0';g('cfggw').value=c.gw||'0.0.0.0';
+}
+async function saveCfg(dry){
+  const r=await post('/api/config/factory'+(dry?'?dry_run=1':''),{mac:g('cfgmac').value,ip:g('cfgip').value,mask:g('cfgmask').value,gw:g('cfggw').value,flags:g('cfgip').value&&g('cfgip').value!=='0.0.0.0'?1:0});
+  g('cfgmsg').textContent=JSON.stringify(r);
+}
+fetch('/api/status').then(r=>r.json()).then(applyStatus).catch(()=>{});
+loadMods();loadUsb();loadCfg();
+const es=new EventSource('/api/events');
+es.onmessage=e=>{try{applyStatus(JSON.parse(e.data));}catch(_){}};
+</script>
+</body>
+</html>

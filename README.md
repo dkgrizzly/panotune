@@ -12,7 +12,7 @@
 | **M3** | Audio Subsystem (`IDT ICS307M`, `WM8750BL`, I2S DMA + VU/Slip) & WAV/FLAC/MP3 Codecs | Complete (Hardware Verified) |
 | **M4** | USB Host (`ISP1760` + `USB2513`), FAT32, HID Media Keys & `*.pmod` Module Loader | Complete (Hardware Verified) |
 | **M5a** | 10/100 MII Ethernet MAC (`KSZ8721BL`), MDIO, `PTCF` Config & UDP Netboot/Console | Complete (Hardware Verified) |
-| **M5b** | Bare-Metal TCP/IP, mDNS (`panotune.local`), Gzipped Web UI, REST/SSE, Icecast & SlimProto | Verification In Progress |
+| **M5b** | Bare-Metal TCP/IP, mDNS (`panotune.local`), Gzipped Web UI, REST/SSE, Icecast & SlimProto | Complete (Hardware Verified) |
 | **M6** | Loadable Streaming Protocol Modules (`snapcast.pmod`, `mpd.pmod`, `rtp_udp.pmod`) | Planned |
 | **M7** | Optional Tile/Text VGA Display & Live VU Visualizer (`TI THS8135`) | Planned |
 | **M8** | Unified SPI Flash Production Image, Full Integration & Final Release | Planned |

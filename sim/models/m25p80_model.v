@@ -30,10 +30,13 @@ module m25p80_model #(
     reg [31:0] byte_pos = 32'd0;
     reg [7:0]  cmd      = 8'd0;
     reg [23:0] addr     = 24'd0;
+    reg        wel      = 1'b0;
 
     // Sample MOSI on rising edge; async reset when spi_cs_n is high
     always @(posedge spi_clk or posedge spi_cs_n) begin
         if (spi_cs_n) begin
+            if (cmd == 8'hD8 || cmd == 8'h02)
+                wel <= 1'b0;
             bit_cnt  <= 3'd0;
             byte_pos <= 32'd0;
             cmd      <= 8'd0;
@@ -45,19 +48,29 @@ module m25p80_model #(
                 bit_cnt <= 3'd0;
                 begin : byte_done
                     reg [7:0] full_byte;
+                    integer   er_i;
                     full_byte = {rx_byte[6:0], spi_mosi};
                     if (byte_pos == 32'd0) begin
                         cmd <= full_byte;
                         if (full_byte == 8'h9F)
                             tx_byte <= 8'h20;
+                        else if (full_byte == 8'h05)
+                            tx_byte <= {6'd0, wel, 1'b0};
                         else
                             tx_byte <= 8'hFF;
+                        if (full_byte == 8'h06)
+                            wel <= 1'b1;
+                        else if (full_byte == 8'h04)
+                            wel <= 1'b0;
                     end else begin
                         case (cmd)
                             8'h9F: begin
                                 if (byte_pos == 32'd1)      tx_byte <= 8'h20;
                                 else if (byte_pos == 32'd2) tx_byte <= 8'h14;
                                 else                        tx_byte <= 8'h00;
+                            end
+                            8'h05: begin
+                                tx_byte <= {6'd0, wel, 1'b0};
                             end
                             8'h03: begin
                                 if (byte_pos == 32'd1) begin
@@ -71,6 +84,32 @@ module m25p80_model #(
                                 end else begin
                                     tx_byte <= mem[addr[19:0]];
                                     addr    <= addr + 24'd1;
+                                end
+                            end
+                            8'hD8: begin
+                                if (byte_pos == 32'd1) begin
+                                    addr[23:16] <= full_byte;
+                                end else if (byte_pos == 32'd2) begin
+                                    addr[15:8] <= full_byte;
+                                end else if (byte_pos == 32'd3) begin
+                                    addr[7:0] <= full_byte;
+                                    if (wel) begin
+                                        for (er_i = 0; er_i < 65536; er_i = er_i + 1)
+                                            mem[{addr[19:16], er_i[15:0]}] <= 8'hFF;
+                                    end
+                                end
+                            end
+                            8'h02: begin
+                                if (byte_pos == 32'd1) begin
+                                    addr[23:16] <= full_byte;
+                                end else if (byte_pos == 32'd2) begin
+                                    addr[15:8] <= full_byte;
+                                end else if (byte_pos == 32'd3) begin
+                                    addr[7:0] <= full_byte;
+                                end else begin
+                                    if (wel)
+                                        mem[addr[19:0]] <= mem[addr[19:0]] & full_byte;
+                                    addr[7:0] <= addr[7:0] + 8'd1;
                                 end
                             end
                             default: tx_byte <= 8'hFF;

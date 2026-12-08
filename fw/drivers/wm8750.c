@@ -25,7 +25,9 @@
 #define WM_R40_LOUT2_VOL   0x28u
 #define WM_R41_ROUT2_VOL   0x29u
 
-static wm8750_route_t g_route = WM8750_ROUTE_BOTH;
+static wm8750_route_t g_route  = WM8750_ROUTE_BOTH;
+static uint8_t        g_volume = 75u;
+static int            g_mute   = 0;
 
 static int i2c_wait(void)
 {
@@ -129,6 +131,7 @@ int wm8750_set_volume(uint8_t vol_pct)
 {
     if (vol_pct > 100u)
         vol_pct = 100u;
+    g_volume = vol_pct;
     // Map 0..100% -> 0 (mute) or 0x30..0x79 (-73 dB .. 0 dB)
     uint16_t code = (vol_pct == 0u) ? 0u : (uint16_t)(0x30u + (((uint32_t)vol_pct * (0x79u - 0x30u)) / 100u));
     uint16_t regv = 0x180u | code; // Zero-cross + Volume Update
@@ -141,7 +144,18 @@ int wm8750_set_volume(uint8_t vol_pct)
 
 int wm8750_set_mute(int mute)
 {
-    return wm8750_write_reg(WM_R5_ADC_DAC_CTRL, mute ? 0x008u : 0x000u);
+    g_mute = (mute != 0);
+    return wm8750_write_reg(WM_R5_ADC_DAC_CTRL, g_mute ? 0x008u : 0x000u);
+}
+
+uint8_t wm8750_get_volume(void)
+{
+    return g_volume;
+}
+
+int wm8750_get_mute(void)
+{
+    return g_mute;
 }
 
 int wm8750_set_eq(int8_t bass_db, int8_t treble_db)
