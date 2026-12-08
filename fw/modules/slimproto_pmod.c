@@ -82,8 +82,10 @@ static int tag_eq(const uint8_t *a, const char *b)
 
 void slimproto_build_helo(const uint8_t mac[6], uint8_t *out_pkt, uint32_t *out_len)
 {
-    static const char caps[] = "Model=panotune,ModelName=PanoTune,MaxSampleRate=96000,pcm,flc,mp3";
-    uint32_t clen = (uint32_t)(sizeof(caps) - 1u);
+    static const char base_caps[] = "Model=panotune,ModelName=PanoTune,MaxSampleRate=96000,pcm,mp3";
+    int has_flac = (!g_api || !g_api->codec_has || g_api->codec_has("flac")) ? 1 : 0;
+    uint32_t blen = (uint32_t)(sizeof(base_caps) - 1u);
+    uint32_t clen = blen + (has_flac ? 4u : 0u);
     uint32_t plen = 36u + clen;
     for (uint32_t i = 0u; i < 8u + plen; i++)
         out_pkt[i] = 0u;
@@ -99,8 +101,14 @@ void slimproto_build_helo(const uint8_t mac[6], uint8_t *out_pkt, uint32_t *out_
     for (int i = 0; i < 16; i++)
         p[8 + i] = (uint8_t)(mac[i % 6] ^ (uint8_t)(0xA0u + (uint8_t)i));
     p[34] = 'E'; p[35] = 'N';
-    for (uint32_t i = 0u; i < clen; i++)
-        p[36u + i] = (uint8_t)caps[i];
+    for (uint32_t i = 0u; i < blen; i++)
+        p[36u + i] = (uint8_t)base_caps[i];
+    if (has_flac) {
+        p[36u + blen + 0u] = ',';
+        p[36u + blen + 1u] = 'f';
+        p[36u + blen + 2u] = 'l';
+        p[36u + blen + 3u] = 'c';
+    }
     *out_len = 8u + plen;
 }
 

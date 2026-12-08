@@ -566,13 +566,15 @@ static void send_client_hello(void)
     p = app_str(g_tx_json, p, sizeof(g_tx_json),
                 "{\"codec\":\"pcm\",\"channels\":2,\"sample_rate\":48000,\"bit_depth\":16},");
     p = app_str(g_tx_json, p, sizeof(g_tx_json),
-                "{\"codec\":\"pcm\",\"channels\":2,\"sample_rate\":44100,\"bit_depth\":16},");
+                "{\"codec\":\"pcm\",\"channels\":2,\"sample_rate\":44100,\"bit_depth\":16}");
+    if (!g_api || !g_api->codec_has || g_api->codec_has("flac")) {
+        p = app_str(g_tx_json, p, sizeof(g_tx_json),
+                    ",{\"codec\":\"flac\",\"channels\":2,\"sample_rate\":48000,\"bit_depth\":16},");
+        p = app_str(g_tx_json, p, sizeof(g_tx_json),
+                    "{\"codec\":\"flac\",\"channels\":2,\"sample_rate\":44100,\"bit_depth\":16}");
+    }
     p = app_str(g_tx_json, p, sizeof(g_tx_json),
-                "{\"codec\":\"flac\",\"channels\":2,\"sample_rate\":48000,\"bit_depth\":16},");
-    p = app_str(g_tx_json, p, sizeof(g_tx_json),
-                "{\"codec\":\"flac\",\"channels\":2,\"sample_rate\":44100,\"bit_depth\":16}],");
-    p = app_str(g_tx_json, p, sizeof(g_tx_json),
-                "\"buffer_capacity\":262144,\"supported_commands\":[\"volume\",\"mute\"]}}}");
+                "],\"buffer_capacity\":262144,\"supported_commands\":[\"volume\",\"mute\"]}}}");
     ss_send_json(g_tx_json, p);
     g_hello_sent = 1;
 }

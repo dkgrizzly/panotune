@@ -8,15 +8,15 @@
 #include "wm8750.h"
 #include "audio_dma.h"
 #include "codec_wav.h"
-#include "codec_flac.h"
 #include "codec_mp3.h"
 
-#define STREAM_IN_ADDR      0x40400000u
-#define STREAM_IN_SIZE      (256u * 1024u)
-#define STREAM_DMA_PHYS     0x41000000u
-#define STREAM_DMA_UNCACHED ((volatile uint32_t *)0x61000000u)
-#define STREAM_DMA_BYTES    65536u
-#define STREAM_DMA_FRAMES   (STREAM_DMA_BYTES / 4u)
+#define STREAM_IN_ADDR        0x40400000u
+#define STREAM_IN_SIZE        (256u * 1024u)
+#define STREAM_DMA_PHYS       0x41000000u
+#define STREAM_DMA_UNCACHED   ((volatile uint32_t *)0x61000000u)
+#define STREAM_DMA_BYTES      65536u
+#define STREAM_DMA_FRAMES     (STREAM_DMA_BYTES / 4u)
+#define STREAM_PCM_TMP_FRAMES 8192u
 
 #ifdef SIM_M5B_SELFTEST
 #define STREAM_PREBUF_BYTES (1024u * 4u)
@@ -31,9 +31,8 @@ static uint32_t       g_in_fill = 0u;
 static uint32_t       g_in_pos  = 0u;
 static uint32_t       g_skip_bytes = 0u;
 
-static flac_dec_t     g_flac;
 static mp3_dec_t      g_mp3;
-static uint32_t       g_pcm_tmp[FLAC_MAX_BLOCKSIZE];
+static uint32_t       g_pcm_tmp[STREAM_PCM_TMP_FRAMES];
 
 static stream_state_t g_state   = STREAM_IDLE;
 static stream_codec_t g_codec   = STREAM_CODEC_AUTO;
@@ -49,8 +48,6 @@ static uint32_t       g_dma_queued  = 0u;
 static uint32_t       g_dma_last_us = 0u;
 static int            g_dma_started = 0;
 static int            g_dec_inited  = 0;
-static int            g_flac_hdr_st = 0;   /* 0=expect fLaC/sync, 1=expect meta block */
-static int            g_flac_got_info = 0;
 static int            g_eos         = 0;
 static uint32_t       g_tail_zeroed = 0u;
 static pmod_mgr_t             *g_pmod_mgr   = 0;
@@ -224,7 +221,6 @@ static void start_audio_hw(uint32_t sr)
 
 void stream_init(void)
 {
-    flac_set_yield_cb(net_poll_rx);
     stream_reset("idle", "");
 }
 
@@ -271,8 +267,6 @@ void stream_reset(const char *proto_name, const char *url)
     g_dma_last_us   = 0u;
     g_dma_started   = 0;
     g_dec_inited    = 0;
-    g_flac_hdr_st   = 0;
-    g_flac_got_info = 0;
     g_eos           = 0;
     g_tail_zeroed   = 0u;
     g_state         = (proto_name && proto_name[0] &&
@@ -303,8 +297,6 @@ void stream_set_hint(stream_codec_t codec, uint32_t sample_rate,
     g_dyn_max_blk   = 2048u;
     g_codec         = codec;
     g_dec_inited    = 0;
-    g_flac_hdr_st   = 0;
-    g_flac_got_info = 0;
     if (sample_rate) g_sr = sample_rate;
     if (bits)        g_pcm_bits = bits;
     if (channels)    g_pcm_ch   = channels;
@@ -344,10 +336,6 @@ void stream_set_hint_name(const char *codec_or_fourcc, uint32_t sample_rate,
             g_dyn_codec = dyn;
             return;
         }
-    }
-    if (se_str_eq_ci(codec_or_fourcc, "flac") || se_str_eq_ci(codec_or_fourcc, "flc")) {
-        stream_set_hint(STREAM_CODEC_FLAC, sample_rate, bits, channels, big_endian);
-        return;
     }
     if (se_str_eq_ci(codec_or_fourcc, "mp3") || se_str_eq_ci(codec_or_fourcc, "mpeg")) {
         stream_set_hint(STREAM_CODEC_MP3, sample_rate, bits, channels, big_endian);
@@ -446,14 +434,6 @@ static int try_probe_codec(void)
         }
     }
 
-    if (p[0] == 'f' && p[1] == 'L' && p[2] == 'a' && p[3] == 'C') {
-        g_codec         = STREAM_CODEC_FLAC;
-        g_dec_inited    = 0;
-        g_flac_hdr_st   = 0;
-        g_flac_got_info = 0;
-        return 1;
-    }
-
     if (av < 2048u && !g_eos)
         return 0;
     if (mp3_init(&g_mp3, p, av) == 0) {
@@ -471,95 +451,6 @@ static int try_probe_codec(void)
             g_in_pos = g_in_fill = 0u;
     }
     return 0;
-}
-
-static int pump_flac_header(void)
-{
-    if (g_flac_hdr_st == 0) {
-        skip_id3v2_tags();
-        uint32_t av = stream_in_avail();
-        if (av < 2u)
-            return 0;
-        const uint8_t *p = g_in_buf + g_in_pos;
-        if (av >= 4u && p[0] == 'f' && p[1] == 'L' && p[2] == 'a' && p[3] == 'C') {
-            g_in_pos       += 4u;
-            g_flac_hdr_st   = 1;
-            g_flac_got_info = 0;
-        } else if (p[0] == 0xFFu && (p[1] & 0xFEu) == 0xF8u) {
-            g_flac.sample_rate     = g_sr ? g_sr : 48000u;
-            g_flac.channels        = g_pcm_ch ? g_pcm_ch : 2u;
-            g_flac.bits_per_sample = g_pcm_bits ? g_pcm_bits : 16u;
-            g_flac.max_blocksize   = FLAC_MAX_BLOCKSIZE;
-            g_dec_inited           = 1;
-            return 1;
-        } else {
-            if (av >= 4096u) {
-                for (uint32_t si = 1u; si + 4u <= av; si++) {
-                    if ((p[si] == 'f' && p[si + 1u] == 'L' && p[si + 2u] == 'a' && p[si + 3u] == 'C') ||
-                        (p[si] == 0xFFu && (p[si + 1u] & 0xFEu) == 0xF8u)) {
-                        g_in_pos += si;
-                        return pump_flac_header();
-                    }
-                }
-                g_in_pos += av - 3u;
-            }
-            return 0;
-        }
-    }
-
-    while (!g_dec_inited) {
-        uint32_t av = stream_in_avail();
-        if (av < 4u)
-            return 0;
-        const uint8_t *p = g_in_buf + g_in_pos;
-        uint8_t  hdr   = p[0];
-        uint32_t blen  = ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | (uint32_t)p[3];
-        uint8_t  btype = hdr & 0x7Fu;
-        int      last  = (hdr & 0x80u) ? 1 : 0;
-
-        if (btype == 0u && blen >= 34u && blen <= 1024u) {
-            if (av < 4u + blen)
-                return 0;
-            const uint8_t *si = p + 4u;
-            uint32_t min_bs = ((uint32_t)si[0] << 8) | si[1];
-            uint32_t max_bs = ((uint32_t)si[2] << 8) | si[3];
-            uint32_t sr     = ((uint32_t)si[10] << 12) | ((uint32_t)si[11] << 4) | (si[12] >> 4);
-            uint8_t  ch     = (uint8_t)(((si[12] >> 1) & 7u) + 1u);
-            uint8_t  bps    = (uint8_t)((((si[12] & 1u) << 4) | (si[13] >> 4)) + 1u);
-            if ((ch != 1u && ch != 2u) || max_bs == 0u || max_bs > FLAC_MAX_BLOCKSIZE || sr == 0u) {
-                g_in_pos += 4u;
-                consume_or_skip(blen);
-                return 0;
-            }
-            g_flac.min_blocksize   = min_bs;
-            g_flac.max_blocksize   = max_bs;
-            g_flac.sample_rate     = sr;
-            g_flac.channels        = ch;
-            g_flac.bits_per_sample = bps;
-            g_flac.total_samples   = ((uint64_t)(si[13] & 0x0Fu) << 32) |
-                                     ((uint64_t)si[14] << 24) | ((uint64_t)si[15] << 16) |
-                                     ((uint64_t)si[16] << 8)  | (uint64_t)si[17];
-            g_sr                   = sr;
-            g_pcm_bits             = bps;
-            g_pcm_ch               = ch;
-            g_flac_got_info        = 1;
-            consume_or_skip(4u + blen);
-            if (last) {
-                g_dec_inited = 1;
-                return 1;
-            }
-        } else {
-            g_in_pos += 4u;
-            consume_or_skip(blen);
-            if (last && g_flac_got_info) {
-                g_dec_inited = 1;
-                return 1;
-            }
-            if (g_in_pos >= g_in_fill)
-                return 0;
-        }
-    }
-    return g_dec_inited;
 }
 
 static uint32_t decode_pcm_chunk(uint32_t max_frames)
@@ -608,17 +499,10 @@ void stream_pump(void)
     for (int iter = 0; iter < 4; iter++) {
         uint32_t q = dma_sync_queued();
         uint32_t max_blk_bytes = 8192u;
-        if (g_codec == STREAM_CODEC_FLAC) {
-            uint32_t mbs = g_flac.max_blocksize;
-            if (mbs < 256u || mbs > FLAC_MAX_BLOCKSIZE)
-                mbs = FLAC_MAX_BLOCKSIZE;
-            max_blk_bytes = mbs * 4u;
-            if (max_blk_bytes > 32768u)
-                max_blk_bytes = 32768u;
-        } else if (g_codec == STREAM_CODEC_DYNAMIC) {
+        if (g_codec == STREAM_CODEC_DYNAMIC) {
             uint32_t mb = g_dyn_max_blk ? g_dyn_max_blk : 1024u;
-            if (mb > FLAC_MAX_BLOCKSIZE)
-                mb = FLAC_MAX_BLOCKSIZE;
+            if (mb > STREAM_PCM_TMP_FRAMES)
+                mb = STREAM_PCM_TMP_FRAMES;
             max_blk_bytes = mb * 4u;
             if (max_blk_bytes < 4096u)  max_blk_bytes = 4096u;
             if (max_blk_bytes > 32768u) max_blk_bytes = 32768u;
@@ -638,6 +522,7 @@ void stream_pump(void)
             break;
 
         uint32_t produced = 0u;
+        uint32_t dyn_cons = 0u;
         if (g_codec == STREAM_CODEC_DYNAMIC) {
             if (!g_dyn_codec || !g_dyn_codec->decode || g_dyn_eof)
                 break;
@@ -654,10 +539,11 @@ void stream_pump(void)
             for (uint32_t ci = 0u; ci < sizeof(cinfo); ci++)
                 cp[ci] = 0u;
             const uint8_t *cur = av ? (g_in_buf + g_in_pos) : 0;
-            int n = g_dyn_codec->decode(cur, av, g_eos, g_pcm_tmp, FLAC_MAX_BLOCKSIZE, &cinfo);
+            int n = g_dyn_codec->decode(cur, av, g_eos, g_pcm_tmp, STREAM_PCM_TMP_FRAMES, &cinfo);
             uint32_t cons = cinfo.consumed;
             if (cons > av)
                 cons = av;
+            dyn_cons = cons;
             if (cons > 0u) {
                 g_in_pos += cons;
                 if (g_in_pos >= g_in_fill) {
@@ -676,53 +562,6 @@ void stream_pump(void)
                 produced = (uint32_t)n;
         } else if (g_codec == STREAM_CODEC_PCM) {
             produced = decode_pcm_chunk(1024u);
-        } else if (g_codec == STREAM_CODEC_FLAC) {
-            if (!g_dec_inited && !pump_flac_header())
-                break;
-            av = stream_in_avail();
-            if (av < 256u && !g_eos)
-                break;
-            if (av == 0u)
-                break;
-            const uint8_t *cur = g_in_buf + g_in_pos;
-            g_flac.buf = cur;
-            g_flac.len = av;
-            g_flac.pos = 0u;
-            int n = flac_decode_frame_16b(&g_flac, g_pcm_tmp, FLAC_MAX_BLOCKSIZE);
-            if (n > 0) {
-                g_sr = g_flac.sample_rate;
-                g_in_pos += g_flac.pos;
-                if (g_in_pos >= g_in_fill) {
-                    g_in_pos  = 0u;
-                    g_in_fill = 0u;
-                }
-                produced = (uint32_t)n;
-            } else if (n == -2 || n == -9 || n == -14 || g_eos || av >= 49152u) {
-                uint32_t sync_pos = 0u;
-                for (uint32_t si = 1u; si + 1u < av; si++) {
-                    if (cur[si] == 0xFFu && (cur[si + 1u] & 0xFEu) == 0xF8u) {
-                        sync_pos = si;
-                        break;
-                    }
-                }
-                if (sync_pos > 0u) {
-                    g_in_pos += sync_pos;
-                    continue;
-                }
-                if (g_eos) {
-                    g_in_pos  = 0u;
-                    g_in_fill = 0u;
-                    break;
-                }
-                g_in_pos += (av > 1u) ? (av - 1u) : av;
-                if (g_in_pos >= g_in_fill) {
-                    g_in_pos  = 0u;
-                    g_in_fill = 0u;
-                }
-                break;
-            } else {
-                break;
-            }
         } else if (g_codec == STREAM_CODEC_MP3) {
             if (!g_dec_inited) {
                 skip_id3v2_tags();
@@ -785,13 +624,15 @@ void stream_pump(void)
             }
         }
 
-        if (produced == 0u)
+        if (produced == 0u) {
+            if (g_codec == STREAM_CODEC_DYNAMIC && !g_dyn_eof && dyn_cons > 0u && stream_in_avail() > 0u)
+                continue;
             break;
+        }
         if (produced >= 2048u)
             net_poll_rx();
         write_dma_frames(g_pcm_tmp, produced);
-        if (g_codec == STREAM_CODEC_FLAC || g_codec == STREAM_CODEC_MP3 ||
-            g_codec == STREAM_CODEC_DYNAMIC)
+        if (g_codec == STREAM_CODEC_MP3 || g_codec == STREAM_CODEC_DYNAMIC)
             break;
     }
 

@@ -19,7 +19,7 @@
 | **M9** | Loadable Sendspin Synchronized Multi-Room Player Module (`sendspin.pmod`) | Complete (Hardware Verified) |
 | **M10** | Loadable MPD Control Server Module (`mpd.pmod`, port 6600) | Complete (Hardware Verified) |
 | **M11** | Dynamic Codec Plugin ABI (`exts`/`fourccs`) & Loadable Maxmod Tracker Player (`maxmod.pmod`: `.MOD`, `.XM`, `.S3M`, `.IT`) | Complete (Hardware Verified) |
-| **M12** | Breakout `flac.pmod` / `mp3.pmod` + Loadable Opus Codec Module (`opus.pmod`) | Planned |
+| **M12** | Breakout `flac.pmod` / `mp3.pmod` + Loadable Opus Codec Module (`opus.pmod`) | In Progress (`M12a` `flac.pmod` Hardware Verified; `mp3.pmod` & `opus.pmod` Planned) |
 | **M13** | Loadable Ogg Vorbis Codec Module (`vorbis.pmod`) | Planned |
 
 See [docs/specs/COMPLIANCE.md](docs/specs/COMPLIANCE.md) for per-requirement verification details.
@@ -29,10 +29,10 @@ See [docs/specs/COMPLIANCE.md](docs/specs/COMPLIANCE.md) for per-requirement ver
 ## Features
 
 - **Audio Hardware**: Wolfson `WM8750BL` stereo codec clocked via `IDT ICS307M` (`11.2896 MHz` and `12.288 MHz` MCLKs for 44.1 / 48 / 88.2 / 96 kHz, 16/24-bit I2S DMA with a 4 KB `1024×32` async CDC BRAM FIFO), master volume, bass/treble EQ, micro-slip clock sync, and headphone/speaker routing.
-- **Built-in Codecs**: Fixed-point **WAV/PCM** (16/24-bit), **FLAC** (16/24-bit lossless), and **MP3** running in real time `< 75%` CPU at 25 MHz.
+- **Built-in Codecs**: Fixed-point **WAV/PCM** (16/24-bit internal) and **MP3** (pending M12b breakout) running in real time `< 75%` CPU at 25 MHz.
 - **Network Streaming (`10/100` MII)**:
   - Dynamic **Web UI** (`http://panotune.local/`, protocol panels shown automatically as matching `.pmod` plugins are loaded), JSON REST API, live SSE telemetry, paced WebSocket `*.pmod` / USB file upload (`/ws/upload`), `/files` FAT32 file manager, and unlisted `/factory` `PTCF` configuration.
-  - Loadable **`*.pmod` streaming, control & codec modules**: `icecast.pmod` (**HTTP / Icecast / Shoutcast**, `ICY` metadata, chunked HTTP, `.m3u` / `.pls`), `slimproto.pmod` (**SlimProto / Squeezelite** for Lyrion Music Server), `snapcast.pmod` (Snapcast Binary Protocol v2), `rtp_udp.pmod` (RFC 3550 RTP & raw UDP PCM), `sendspin.pmod` (Sendspin synchronized multi-room audio + `_sendspin._tcp` mDNS + 2D Kalman micro-slip), `mpd.pmod` (MPD control server on TCP port 6600), and `maxmod.pmod` (**Dynamic Codec Plugin ABI** tracker player for `.MOD`, `.XM`, `.S3M`, `.IT`, `.MAS`).
+  - Loadable **`*.pmod` streaming, control & codec modules**: `icecast.pmod` (**HTTP / Icecast / Shoutcast**, `ICY` metadata, chunked HTTP, `.m3u` / `.pls`), `slimproto.pmod` (**SlimProto / Squeezelite** for Lyrion Music Server), `snapcast.pmod` (Snapcast Binary Protocol v2), `rtp_udp.pmod` (RFC 3550 RTP & raw UDP PCM), `sendspin.pmod` (Sendspin synchronized multi-room audio + `_sendspin._tcp` mDNS + 2D Kalman micro-slip), `mpd.pmod` (MPD control server on TCP port 6600), `flac.pmod` (`13 KB` RFC 9639 lossless `.flac`/`.flc`/`.fla` codec plugin), and `maxmod.pmod` (**Dynamic Codec Plugin ABI** tracker player for `.MOD`, `.XM`, `.S3M`, `.IT`, `.MAS`).
 - **Optional Text-Only VGA Console (`TI THS8135`)**: `640×480@60Hz` `80×30` 4096-color UI with live VU bars, Now Playing, network/codec status, EDID DDC auto-detect (sleeping cleanly when headless), and Web UI `/api/vga` controls (`2 RAMB16` + `32 KB` double-buffered LPDDR).
 - **Standalone FAT32 USB Mode**: Local playback from USB flash drives (`ISP1760` + `USB2513`), runtime `*.pmod` module loading, Pano button + RGB LED controls, and USB HID keyboard media keys.
 
@@ -58,7 +58,7 @@ make soc-bit
 # 2. Build the network audio receiver firmware (Web UI, REST/SSE, codec pipeline)
 make fw-net
 
-# 3. Build loadable *.pmod protocol/control/codec modules (icecast, slimproto, snapcast, rtp_udp, mpd, sendspin, maxmod)
+# 3. Build loadable *.pmod protocol/control/codec modules (icecast, slimproto, snapcast, rtp_udp, mpd, sendspin, maxmod, flac)
 make fw-modules
 
 # 4. Load the bitstream into Panologic G1 FPGA SRAM (does not modify SPI flash)
