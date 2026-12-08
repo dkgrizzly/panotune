@@ -205,6 +205,7 @@ int flac_init(flac_dec_t *d, const uint8_t *buf, uint32_t len)
     pos += 4u;
 
     int got_info = 0;
+    int got_last = 0;
     while ((pos + 4u) <= len) {
         uint8_t hdr = buf[pos];
         uint32_t blen = ((uint32_t)buf[pos + 1u] << 16) |
@@ -227,11 +228,13 @@ int flac_init(flac_dec_t *d, const uint8_t *buf, uint32_t len)
             got_info = 1;
         }
         pos += blen;
-        if (hdr & 0x80u)
+        if (hdr & 0x80u) {
+            got_last = 1;
             break;
+        }
     }
 
-    if (!got_info || (d->channels != 1u && d->channels != 2u) ||
+    if (!got_info || !got_last || (d->channels != 1u && d->channels != 2u) ||
         d->max_blocksize > FLAC_MAX_BLOCKSIZE || d->sample_rate == 0u)
         return -4;
 

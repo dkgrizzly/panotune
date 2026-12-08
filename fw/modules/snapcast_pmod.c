@@ -41,12 +41,13 @@ static uint32_t g_hdr_pos      = 0u;
 static uint16_t g_msg_type     = 0u;
 static uint16_t g_msg_id       = 0u;
 static uint32_t g_msg_rem      = 0u;
-static uint8_t  g_body[1024];
+static uint8_t  g_body[2048];
 static uint32_t g_body_len     = 0u;
 static uint32_t g_body_pos     = 0u;
 static uint8_t  g_whdr[12];
 static uint32_t g_whdr_pos     = 0u;
 static uint32_t g_wchunk_rem   = 0u;
+static int      g_in_chdr      = 0;
 
 static uint32_t g_host_ip      = 0u;
 static uint16_t g_port         = SNAP_DEFAULT_PORT;
@@ -64,6 +65,7 @@ static int32_t  g_latency_ms   = 0;
 static uint32_t g_chunks_rx    = 0u;
 static int      g_last_vol     = -1;
 static int      g_last_mute    = -1;
+static int      g_have_codec   = 0;
 
 static uint32_t rd32le(const uint8_t *p)
 {
@@ -241,18 +243,24 @@ static int send_hello(void)
     if (g_api->net_get_mac)
         g_api->net_get_mac(mac);
 
-    char jbuf[256];
-    uint32_t p = 0u;
-    p = append_str(jbuf, p, sizeof(jbuf),
-                   "{\"Arch\":\"riscv32\",\"ClientName\":\"PanoTune\",\"HostName\":\"panotune\",\"ID\":1,\"Instance\":1,\"MAC\":\"");
+    char mac_s[20];
+    uint32_t mp = 0u;
     for (int i = 0; i < 6; i++) {
         if (i > 0)
-            p = append_str(jbuf, p, sizeof(jbuf), ":");
-        p = append_hex2(jbuf, p, sizeof(jbuf), mac[i]);
+            mp = append_str(mac_s, mp, sizeof(mac_s), ":");
+        mp = append_hex2(mac_s, mp, sizeof(mac_s), mac[i]);
     }
-    p = append_str(jbuf, p, sizeof(jbuf), "\",\"SnapStreamProtocolVersion\":2,\"Version\":\"0.28.0\"}");
 
-    uint8_t pkt[30 + 256];
+    char jbuf[320];
+    uint32_t p = 0u;
+    p = append_str(jbuf, p, sizeof(jbuf),
+                   "{\"Arch\":\"riscv32\",\"ClientName\":\"PanoTune\",\"HostName\":\"panotune\",\"ID\":\"");
+    p = append_str(jbuf, p, sizeof(jbuf), mac_s);
+    p = append_str(jbuf, p, sizeof(jbuf), "\",\"Instance\":1,\"MAC\":\"");
+    p = append_str(jbuf, p, sizeof(jbuf), mac_s);
+    p = append_str(jbuf, p, sizeof(jbuf), "\",\"OS\":\"PanoTune\",\"SnapStreamProtocolVersion\":2,\"Version\":\"0.28.0\"}");
+
+    uint8_t pkt[30 + 320];
     uint64_t now_us = g_api->time_us64 ? g_api->time_us64() : (uint64_t)g_api->time_us();
     uint32_t sec = 0u, usec = 0u;
     split_us64(now_us, &sec, &usec);
@@ -283,23 +291,27 @@ static int send_time_req(void)
     return (rc == (int)sizeof(pkt)) ? 0 : -1;
 }
 
-static void handle_codec_hdr(const uint8_t *buf, uint32_t len)
+static uint32_t handle_codec_hdr(const uint8_t *buf, uint32_t len)
 {
     if (!g_api || len < 8u || !g_api->stream_set_hint)
-        return;
+        return 0u;
     uint32_t clen = rd32le(buf);
     if (clen == 0u || clen > 32u || (8u + clen) > len)
-        return;
+        return 0u;
     const char *cname = (const char *)(buf + 4u);
     uint32_t plen = rd32le(buf + 4u + clen);
     const uint8_t *pay = buf + 8u + clen;
-    if ((8u + clen + plen) > len)
-        plen = len - (8u + clen);
+    uint32_t avail_pay = len - (8u + clen);
+    uint32_t first_pay = (plen < avail_pay) ? plen : avail_pay;
+
+    if (g_have_codec && g_api->stream_reset)
+        g_api->stream_reset("snapcast", g_host_str);
+    g_have_codec = 1;
 
     if (clen == 3u && s_eq_n(cname, "pcm", 3u)) {
         uint32_t rate = 48000u;
         uint8_t ch = 2u, bits = 16u;
-        if (plen >= 44u && pay[0] == 'R' && pay[1] == 'I' && pay[2] == 'F' && pay[3] == 'F') {
+        if (first_pay >= 44u && pay[0] == 'R' && pay[1] == 'I' && pay[2] == 'F' && pay[3] == 'F') {
             uint16_t fmt_ch = rd16le(pay + 22u);
             uint32_t fmt_sr = rd32le(pay + 24u);
             uint16_t fmt_bd = rd16le(pay + 34u);
@@ -308,10 +320,11 @@ static void handle_codec_hdr(const uint8_t *buf, uint32_t len)
             if (fmt_bd == 16u || fmt_bd == 24u) bits = (uint8_t)fmt_bd;
         }
         g_api->stream_set_hint(1 /* STREAM_CODEC_PCM */, rate, bits, ch, 0u);
+        return 0u;
     } else if (clen == 4u && s_eq_n(cname, "flac", 4u)) {
         uint32_t rate = 48000u;
         uint8_t ch = 2u, bits = 16u;
-        if (plen >= 22u && pay[0] == 'f' && pay[1] == 'L' && pay[2] == 'a' && pay[3] == 'C') {
+        if (first_pay >= 22u && pay[0] == 'f' && pay[1] == 'L' && pay[2] == 'a' && pay[3] == 'C') {
             uint32_t sr = ((uint32_t)pay[18] << 12) | ((uint32_t)pay[19] << 4) | (((uint32_t)pay[20] >> 4) & 0x0Fu);
             uint8_t  cn = (uint8_t)(((pay[20] >> 1) & 0x07u) + 1u);
             uint8_t  bp = (uint8_t)((((pay[20] & 1u) << 4) | ((pay[21] >> 4) & 0x0Fu)) + 1u);
@@ -320,9 +333,11 @@ static void handle_codec_hdr(const uint8_t *buf, uint32_t len)
             if (bp == 16u || bp == 24u) bits = bp;
         }
         g_api->stream_set_hint(3 /* STREAM_CODEC_FLAC */, rate, bits, ch, 0u);
-        if (plen > 0u && g_api->stream_push_bytes)
-            (void)g_api->stream_push_bytes(pay, plen);
+        if (first_pay > 0u && g_api->stream_push_bytes)
+            (void)g_api->stream_push_bytes(pay, first_pay);
+        return (plen > first_pay) ? (plen - first_pay) : 0u;
     }
+    return 0u;
 }
 
 static void handle_settings(const uint8_t *buf, uint32_t len)
@@ -433,6 +448,7 @@ static void reset_rx_parser(void)
     g_body_pos   = 0u;
     g_whdr_pos   = 0u;
     g_wchunk_rem = 0u;
+    g_in_chdr    = 0;
 }
 
 static int parse_host_port(const char *arg)
@@ -499,6 +515,7 @@ static int snap_start(const char *arg)
     g_chunks_rx    = 0u;
     g_last_vol     = -1;
     g_last_mute    = -1;
+    g_have_codec   = 0;
     reset_rx_parser();
     g_api->stream_reset("snapcast", arg ? arg : "");
     if (g_api->stream_set_title)
@@ -583,6 +600,10 @@ static void snap_poll(void)
                     if (g_msg_type == SNAP_MSG_TIME)
                         handle_time_reply(g_body, 0u);
                     g_rx_state = RX_HDR;
+                } else if (g_msg_type == SNAP_MSG_CODEC_HDR) {
+                    g_body_len = (g_msg_rem <= 96u) ? g_msg_rem : 96u;
+                    g_body_pos = 0u;
+                    g_rx_state = RX_BODY;
                 } else {
                     g_body_len = (g_msg_rem <= sizeof(g_body)) ? g_msg_rem : (uint32_t)sizeof(g_body);
                     g_body_pos = 0u;
@@ -597,14 +618,21 @@ static void snap_poll(void)
             g_body_pos += (uint32_t)got;
             g_msg_rem  -= (uint32_t)got;
             if (g_body_pos == g_body_len) {
-                if (g_msg_type == SNAP_MSG_CODEC_HDR)
-                    handle_codec_hdr(g_body, g_body_len);
-                else if (g_msg_type == SNAP_MSG_SETTINGS)
+                if (g_msg_type == SNAP_MSG_CODEC_HDR) {
+                    uint32_t rem_pay = handle_codec_hdr(g_body, g_body_len);
+                    if (rem_pay > 0u && g_msg_rem > 0u) {
+                        g_wchunk_rem = (rem_pay <= g_msg_rem) ? rem_pay : g_msg_rem;
+                        g_in_chdr    = 1;
+                        g_rx_state   = RX_WCHUNK_DATA;
+                        continue;
+                    }
+                } else if (g_msg_type == SNAP_MSG_SETTINGS) {
                     handle_settings(g_body, g_body_len);
-                else if (g_msg_type == SNAP_MSG_TIME)
+                } else if (g_msg_type == SNAP_MSG_TIME) {
                     handle_time_reply(g_body, g_body_len);
-                else if (g_msg_type == SNAP_MSG_STREAMTAGS)
+                } else if (g_msg_type == SNAP_MSG_STREAMTAGS) {
                     handle_stream_tags(g_body, g_body_len);
+                }
                 g_rx_state = (g_msg_rem > 0u) ? RX_DRAIN : RX_HDR;
             }
         } else if (g_rx_state == RX_WCHUNK_HDR) {
@@ -617,6 +645,7 @@ static void snap_poll(void)
             if (g_whdr_pos == 12u) {
                 uint32_t dlen = rd32le(g_whdr + 8u);
                 g_wchunk_rem = (dlen <= g_msg_rem) ? dlen : g_msg_rem;
+                g_in_chdr    = 0;
                 g_rx_state   = (g_wchunk_rem > 0u) ? RX_WCHUNK_DATA : ((g_msg_rem > 0u) ? RX_DRAIN : RX_HDR);
             }
         } else if (g_rx_state == RX_WCHUNK_DATA) {
@@ -635,8 +664,11 @@ static void snap_poll(void)
             g_wchunk_rem -= (uint32_t)got;
             g_msg_rem    -= (uint32_t)got;
             if (g_wchunk_rem == 0u) {
-                g_chunks_rx++;
-                maybe_micro_slip();
+                if (!g_in_chdr) {
+                    g_chunks_rx++;
+                    maybe_micro_slip();
+                }
+                g_in_chdr  = 0;
                 g_rx_state = (g_msg_rem > 0u) ? RX_DRAIN : RX_HDR;
             }
         } else {

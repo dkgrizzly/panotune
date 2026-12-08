@@ -298,6 +298,8 @@ int main(void)
     assert(rd16le(g_tcp_tx) == 5u);
     uint32_t hjson_len = rd32le(g_tcp_tx + 26u);
     assert(strstr((const char *)(g_tcp_tx + 30u), "\"ClientName\":\"PanoTune\"") != 0);
+    assert(strstr((const char *)(g_tcp_tx + 30u), "\"ID\":\"00:1c:02:be:ef:99\"") != 0);
+    assert(strstr((const char *)(g_tcp_tx + 30u), "\"OS\":\"PanoTune\"") != 0);
     assert(strstr((const char *)(g_tcp_tx + 30u), "00:1c:02:be:ef:99") != 0);
     assert(rd32le(g_tcp_tx + 22u) == 4u + hjson_len);
 
@@ -345,6 +347,23 @@ int main(void)
     assert(g_hint_codec == 1 && g_hint_rate == 44100u && g_hint_bits == 16u && g_hint_ch == 2u && g_hint_be == 0u);
     assert(g_pcm_len == 256u && g_pcm_out[0] == (0u ^ 0x5Au));
     assert(g_slips_neg == 1);
+
+    /* Large 1400-byte FLAC CodecHeader must be pushed intact without 1 KB truncation */
+    uint8_t fhdr[12 + 1400];
+    memset(fhdr, 0, sizeof(fhdr));
+    wr32le(fhdr + 0u, 4u);
+    memcpy(fhdr + 4u, "flac", 4u);
+    wr32le(fhdr + 8u, 1400u);
+    uint8_t *fpay = fhdr + 12u;
+    memcpy(fpay, "fLaC", 4u);
+    fpay[4] = 0x00u; fpay[7] = 34u;
+    fpay[4 + 4 + 10] = 0xBBu; fpay[4 + 4 + 11] = 0x80u; fpay[4 + 4 + 12] = 0x2Fu; fpay[4 + 4 + 13] = 0x00u;
+    fpay[1399] = 0x5Eu;
+    g_pcm_len = 0u;
+    push_snap_msg(1u, 15u, 0u, fhdr, 12u + 1400u);
+    snap->poll();
+    assert(g_hint_codec == 3 && g_hint_rate == 48000u && g_hint_bits == 16u && g_hint_ch == 2u);
+    assert(g_pcm_len == 1400u && memcmp(g_pcm_out, "fLaC", 4u) == 0 && g_pcm_out[1399] == 0x5Eu);
 
     snap->stop();
     assert(g_tcp_sock == -1);

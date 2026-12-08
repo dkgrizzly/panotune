@@ -131,7 +131,7 @@ static sstr_state_t g_str_state = SSTR_NONE;
 static int          g_str_sock  = -1;
 static char         g_str_req[384];
 static uint32_t     g_str_rlen  = 0u;
-static char         g_shdr[1024];
+static char         g_shdr[2048];
 static uint32_t     g_shdr_len  = 0u;
 static int          g_sent_stms = 0;
 
@@ -214,11 +214,15 @@ static void handle_strm(const uint8_t *p, uint32_t len)
 
         uint8_t fmt = p[2];
         if (fmt == 'p') {
-            uint8_t bits = (p[3] == '3') ? 24u : 16u;
-            uint32_t sr  = (p[4] != '?') ? map_pcm_sr(p[4]) : 44100u;
-            uint8_t ch   = (p[5] == '1') ? 1u : 2u;
-            uint8_t be   = (p[6] == '0') ? 1u : 0u;
-            stream_set_hint(STREAM_CODEC_PCM, sr, bits, ch, be);
+            if (p[3] == '?' || p[4] == '?') {
+                stream_set_hint(STREAM_CODEC_AUTO, 0u, 16u, 2u, 0u);
+            } else {
+                uint8_t bits = (p[3] == '3') ? 24u : 16u;
+                uint32_t sr  = map_pcm_sr(p[4]);
+                uint8_t ch   = (p[5] == '1') ? 1u : 2u;
+                uint8_t be   = (p[6] == '0') ? 1u : 0u;
+                stream_set_hint(STREAM_CODEC_PCM, sr, bits, ch, be);
+            }
         } else if (fmt == 'f') {
             stream_set_hint(STREAM_CODEC_FLAC, 0u, 16u, 2u, 0u);
         } else if (fmt == 'm') {
@@ -263,11 +267,11 @@ static void handle_ctrl_frame(const uint8_t *tag, const uint8_t *pay, uint32_t p
         static const char pname[] = "PanoTune";
         uint8_t pkt[24];
         pkt[0] = 'S'; pkt[1] = 'E'; pkt[2] = 'T'; pkt[3] = 'D';
-        wr32be(pkt + 4u, 1u + (uint32_t)(sizeof(pname) - 1u));
+        wr32be(pkt + 4u, 1u + (uint32_t)sizeof(pname));
         pkt[8] = 0u;
-        for (uint32_t i = 0u; i + 1u < sizeof(pname); i++)
+        for (uint32_t i = 0u; i < (uint32_t)sizeof(pname); i++)
             pkt[9u + i] = (uint8_t)pname[i];
-        (void)net_tcp_send(g_ctrl_sock, pkt, 9u + (uint32_t)(sizeof(pname) - 1u));
+        (void)net_tcp_send(g_ctrl_sock, pkt, 9u + (uint32_t)sizeof(pname));
     }
 }
 
@@ -342,6 +346,7 @@ static void poll_stream_sock(void)
         }
         if (end > 0u) {
             g_str_state = SSTR_BODY;
+            send_stat("STMh", 0u);
             if (g_shdr_len > end)
                 (void)stream_push_bytes((const uint8_t *)(g_shdr + end), g_shdr_len - end);
         }
