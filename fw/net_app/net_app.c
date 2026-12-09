@@ -363,6 +363,58 @@ static int fat_write_msc(void *ctx, uint32_t lba, uint32_t count, const void *bu
     return usb_msc_write_sectors((usb_msc_t *)ctx, lba, count, buf);
 }
 
+static void on_hid_report_log(uint8_t slot_id, uint8_t iface, uint8_t mode,
+                              const uint8_t *rep, int len, hid_event_t ev)
+{
+    if (!rep || len <= 0 || slot_id >= HID_MAX_SLOTS)
+        return;
+
+    const hid_slot_t *s = &g_hid.slots[slot_id];
+    int start_byte = 0;
+    if (mode == HID_MODE_CONSUMER && s->has_report_id) {
+        int rid_ok = 0;
+        for (uint8_t k = 0u; k < s->map_count; k++) {
+            if (s->maps[k].report_id == rep[0]) {
+                rid_ok = 1;
+                break;
+            }
+        }
+        if (!rid_ok)
+            return;
+        start_byte = 1;
+    }
+
+    if (ev == HID_EV_NONE) {
+        int nz = 0;
+        for (int i = start_byte; i < len; i++) {
+            if (rep[i] != 0u) {
+                nz = 1;
+                break;
+            }
+        }
+        if (!nz)
+            return;
+    }
+
+    char line[96];
+    uint32_t p = jstr(line, 0u, sizeof(line), "HID s");
+    p = ji32(line, p, sizeof(line), (int32_t)slot_id);
+    p = jstr(line, p, sizeof(line), " if=");
+    p = ji32(line, p, sizeof(line), (int32_t)iface);
+    p = jstr(line, p, sizeof(line), " mode=");
+    p = ji32(line, p, sizeof(line), (int32_t)mode);
+    p = jstr(line, p, sizeof(line), " len=");
+    p = ji32(line, p, sizeof(line), len);
+    p = jstr(line, p, sizeof(line), " raw=");
+    int nraw = (len > 8) ? 8 : len;
+    for (int i = 0; i < nraw; i++)
+        p = jhex(line, p, sizeof(line), rep[i], 2);
+    p = jstr(line, p, sizeof(line), " ev=");
+    p = jstr(line, p, sizeof(line), hid_event_name(ev));
+    (void)jstr(line, p, sizeof(line), "\n");
+    app_log(line);
+}
+
 static void usb_mount_storage_and_hid(void)
 {
     memset(&g_msc, 0, sizeof(g_msc));
@@ -383,8 +435,10 @@ static void usb_mount_storage_and_hid(void)
             app_log("USB MSC INIT FAIL\n");
         }
     }
-    if (usb_hid_init_bus(&g_hid, &g_usb) == 0)
+    if (usb_hid_init_bus(&g_hid, &g_usb) == 0) {
+        usb_hid_set_report_cb(&g_hid, on_hid_report_log);
         app_log("USB HID READY\n");
+    }
 }
 
 static void usb_bringup(int full_init)
@@ -450,6 +504,19 @@ static int usb_hid_service(void)
         if (g_pl.active) (void)pl_next(&g_pl, 0);
     } else if (ev == HID_EV_PREV) {
         if (g_pl.active) (void)pl_prev(&g_pl);
+    }
+    if (ev != HID_EV_NONE) {
+        char line[72];
+        uint32_t p = jstr(line, 0u, sizeof(line), "HID ACT ");
+        p = jstr(line, p, sizeof(line), hid_event_name(ev));
+        p = jstr(line, p, sizeof(line), " st=");
+        p = ji32(line, p, sizeof(line), (int32_t)stream_get_state());
+        p = jstr(line, p, sizeof(line), " vol=");
+        p = ji32(line, p, sizeof(line), (int32_t)g_vol);
+        p = jstr(line, p, sizeof(line), " mute=");
+        p = ji32(line, p, sizeof(line), (int32_t)g_mute);
+        (void)jstr(line, p, sizeof(line), "\n");
+        app_log(line);
     }
     return 1;
 }

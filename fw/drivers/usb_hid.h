@@ -57,17 +57,23 @@ typedef struct {
     uint8_t       last_raw[8];
 } hid_slot_t;
 
+typedef void (*hid_report_cb_t)(uint8_t slot_id, uint8_t iface, uint8_t mode,
+                                const uint8_t *rep, int len, hid_event_t ev);
+
 typedef struct {
-    usb_device_t *dev;
-    uint8_t       ready;
-    uint8_t       slot_count;
-    hid_slot_t    slots[HID_MAX_SLOTS];
-    uint32_t      ev_count;
-    uint8_t       last_ev;
+    usb_device_t    *dev;
+    uint8_t          ready;
+    uint8_t          slot_count;
+    hid_slot_t       slots[HID_MAX_SLOTS];
+    uint32_t         ev_count;
+    uint8_t          last_ev;
+    hid_report_cb_t  report_cb;
 } usb_hid_t;
 
 int usb_hid_init_bus(usb_hid_t *hid, usb_bus_state_t *bus);
 int usb_hid_init(usb_hid_t *hid, usb_device_t *dev);
+void usb_hid_set_report_cb(usb_hid_t *hid, hid_report_cb_t cb);
+const char *hid_event_name(hid_event_t ev);
 hid_event_t usb_hid_poll(usb_hid_t *hid);
 
 int hid_parse_report_desc(const uint8_t *desc, uint16_t len, hid_slot_t *slot);

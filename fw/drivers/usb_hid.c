@@ -535,6 +535,28 @@ int usb_hid_init(usb_hid_t *hid, usb_device_t *dev)
     return 0;
 }
 
+const char *hid_event_name(hid_event_t ev)
+{
+    switch (ev) {
+        case HID_EV_PLAY_PAUSE: return "PLAY_PAUSE";
+        case HID_EV_NEXT:       return "NEXT";
+        case HID_EV_PREV:       return "PREV";
+        case HID_EV_VOL_UP:     return "VOL_UP";
+        case HID_EV_VOL_DOWN:   return "VOL_DOWN";
+        case HID_EV_MUTE:       return "MUTE";
+        case HID_EV_STOP:       return "STOP";
+        case HID_EV_PLAY:       return "PLAY";
+        case HID_EV_PAUSE:      return "PAUSE";
+        default:                return "NONE";
+    }
+}
+
+void usb_hid_set_report_cb(usb_hid_t *hid, hid_report_cb_t cb)
+{
+    if (hid)
+        hid->report_cb = cb;
+}
+
 hid_event_t usb_hid_poll(usb_hid_t *hid)
 {
     if (!hid || !hid->ready)
@@ -556,6 +578,11 @@ hid_event_t usb_hid_poll(usb_hid_t *hid)
             s->last_raw[b] = (b < cp) ? rep[b] : 0u;
 
         hid_event_t ev = hid_decode_report(s, rep, rc);
+        if (hid->report_cb) {
+            uint8_t iface = (s->dev && s->ep_idx < s->dev->hid_ep_count)
+                            ? s->dev->hid_eps[s->ep_idx].iface : 0u;
+            hid->report_cb(s->slot_id, iface, s->mode, rep, rc, ev);
+        }
         if (ev != HID_EV_NONE && out_ev == HID_EV_NONE) {
             out_ev = ev;
             hid->ev_count++;

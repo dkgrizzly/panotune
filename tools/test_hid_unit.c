@@ -242,6 +242,22 @@ static void test_multi_rid_var_bitfield(void)
     assert(hid_decode_report(&s, r_mut, 2) == HID_EV_MUTE);
 }
 
+static uint8_t     g_cb_calls = 0;
+static uint8_t     g_cb_iface = 0;
+static hid_event_t g_cb_ev = HID_EV_NONE;
+
+static void stub_report_cb(uint8_t slot_id, uint8_t iface, uint8_t mode,
+                           const uint8_t *rep, int len, hid_event_t ev)
+{
+    (void)slot_id;
+    (void)mode;
+    (void)rep;
+    (void)len;
+    g_cb_calls++;
+    g_cb_iface = iface;
+    g_cb_ev = ev;
+}
+
 static void test_raw_fallback_and_multi_iface_bus(void)
 {
     hid_slot_t rf;
@@ -297,12 +313,17 @@ static void test_raw_fallback_and_multi_iface_bus(void)
     assert(g_armed_slots[0] == 1u && g_armed_slots[1] == 1u);
 
     // Media key arrives on slot 1 (Consumer IF1) while slot 0 (Boot KBD) is idle
+    assert(strcmp(hid_event_name(HID_EV_PLAY_PAUSE), "PLAY_PAUSE") == 0);
+    assert(strcmp(hid_event_name(HID_EV_STOP), "STOP") == 0);
+    g_cb_calls = 0;
+    usb_hid_set_report_cb(&hid, stub_report_cb);
     uint8_t msg[3] = {0x02, 0xCD, 0x00};
     memcpy(g_pend_rep[1], msg, 3);
     g_pend_len[1] = 3;
     assert(usb_hid_poll(&hid) == HID_EV_PLAY_PAUSE);
     assert(hid.ev_count == 1u);
     assert(hid.slots[1].rx_count == 1u);
+    assert(g_cb_calls == 1u && g_cb_iface == 1u && g_cb_ev == HID_EV_PLAY_PAUSE);
 }
 
 static void test_logitech_unifying(void)

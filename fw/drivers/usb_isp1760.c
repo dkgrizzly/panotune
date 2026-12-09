@@ -367,12 +367,12 @@ static uint8_t calc_int_uframe(const usb_device_t *dev, uint8_t interval)
     return 0x08u;
 }
 
-static uint32_t highest_set_bit(uint32_t mask)
+static uint32_t highest_set_bit_mask(uint32_t mask)
 {
-    uint32_t last = 0u;
+    uint32_t last = 1u;
     for (uint32_t i = 0u; i < 32u; i++) {
         if (mask & (1u << i))
-            last = i;
+            last = (1u << i);
     }
     return last;
 }
@@ -419,7 +419,7 @@ int usb_int_in_arm_slot(usb_device_t *dev, uint8_t ep_idx, uint8_t slot)
     ISP_REG(ptd_off) = ptd[0];
 
     g_int_active_mask |= (1u << slot);
-    ISP_REG(ISP_INT_LAST) = highest_set_bit(g_int_active_mask);
+    ISP_REG(ISP_INT_LAST) = highest_set_bit_mask(g_int_active_mask);
     ISP_REG(ISP_INT_SKIP) = ~g_int_active_mask;
     ISP_REG(ISP_BUFFER_STATUS) |= 0x02u;
     return 0;
