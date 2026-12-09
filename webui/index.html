@@ -290,6 +290,31 @@ nav a.act{color:var(--fg);background:#1e293b;border-color:var(--bd)}
         <option value="bass_treble">Bass / Treble Stereo</option>
       </select>
     </label>
+    <label style="margin-top:8px">VU Bar Style
+      <select id="vgavustyle" onchange="setVgaVuStyle(+this.value)">
+        <option value="0">Solid Bar</option>
+        <option value="1">Segmented LED</option>
+        <option value="2">Dot Matrix</option>
+        <option value="3">Twin Stripe</option>
+      </select>
+    </label>
+    <label style="margin-top:8px">VU Color Theme
+      <select id="vgavutheme" onchange="setVgaVuTheme(this.value)">
+        <option value="standard">Standard Traffic-Light</option>
+        <option value="traffic_smooth">Traffic-Light Gradient</option>
+        <option value="warm">Warm Fire</option>
+        <option value="cool">Cool Ocean</option>
+        <option value="green_phosphor">Green Phosphor</option>
+        <option value="gas_plasma">Gas Plasma Phosphor</option>
+        <option value="blue_red">Blue-to-Red</option>
+        <option value="cyan_magenta">Cyan-to-Magenta</option>
+        <option value="gradient">Color Gradient</option>
+        <option value="rainbow">Full Rainbow</option>
+      </select>
+    </label>
+    <label id="vgavuhuewrap" class="hd" style="margin-top:8px"><span>VU Gradient Hue (<span id="vgavuhuelbl">0&deg;</span>)</span>
+      <input id="vgavuhue" type="range" min="0" max="255" value="0" oninput="setVgaVuHue(+this.value,0)" onchange="setVgaVuHue(+this.value,1)">
+    </label>
     <div id="vgastat" class="meta"></div>
   </section>
 
@@ -315,10 +340,14 @@ nav a.act{color:var(--fg);background:#1e293b;border-color:var(--bd)}
       <button onclick="resetLightshow()">Reset Defaults</button>
       <button onclick="post('/api/lightshow',{preview:'none'}).then(loadLightshow)">Stop Preview</button>
     </div>
-    <div class="row">
+    <div class="row" style="gap:18px;flex-wrap:wrap">
       <label style="display:inline-flex;align-items:center;gap:8px;width:auto;cursor:pointer;color:var(--fg);font-size:.9rem">
         <input id="ls-vgatheme" type="checkbox" style="width:auto" onchange="setVgaLedTheme(this.checked)">
         VGA Theme follows LED Color
+      </label>
+      <label style="display:inline-flex;align-items:center;gap:8px;width:auto;cursor:pointer;color:var(--fg);font-size:.9rem">
+        <input id="ls-vutheme" type="checkbox" style="width:auto" onchange="setVgaVuLedTheme(this.checked)">
+        VU Meters follow LED Color
       </label>
     </div>
     <div id="ls-rows"></div>
@@ -503,27 +532,37 @@ async function refreshCodecs(){
     return d;
   }catch(_){return null;}
 }
-async function loadVga(){
-  try{
-    const v=await (await fetch('/api/vga')).json();
-    const m=v.mode||'auto';
-    if(g('vgamode')&&(m==='auto'||m==='on'||m==='off'))g('vgamode').value=m;
-    if(g('vgavu')&&v.vu_mode)g('vgavu').value=v.vu_mode;
-    g('vgastat').textContent='Mode: '+m+' | '+(v.enabled?'ACTIVE 640x480':'SLEEP')+' | DDC: '+(v.ddc?'Detected':'None')+(v.overrun?' | OVERRUN':'');
-  }catch(_){}
-}
-async function setVga(m){
-  const v=await post('/api/vga',{mode:m});
-  if(v&&v.ok){
-    const cur=v.mode||m;
-    if(g('vgamode')&&(cur==='auto'||cur==='on'||cur==='off'))g('vgamode').value=cur;
-    if(g('vgavu')&&v.vu_mode)g('vgavu').value=v.vu_mode;
-    g('vgastat').textContent='Mode: '+cur+' | '+(v.enabled?'ACTIVE 640x480':'SLEEP')+' | DDC: '+(v.ddc?'Detected':'None');
+function updVuHueUi(hue,theme){
+  const deg=Math.round((+hue||0)*360/256);
+  if(g('vgavuhuelbl')){
+    g('vgavuhuelbl').textContent=deg+'\u00b0';
+    g('vgavuhuelbl').style.color='hsl('+deg+',90%,62%)';
   }
+  if(g('vgavuhuewrap'))g('vgavuhuewrap').classList.toggle('hd',theme!=='gradient'&&theme!=='rainbow');
 }
-async function setVgaVu(vm){
-  const v=await post('/api/vga',{vu_mode:vm});
-  if(v&&v.ok&&g('vgavu')&&v.vu_mode)g('vgavu').value=v.vu_mode;
+function applyVgaUi(v){
+  if(!v||!v.ok)return;
+  const m=v.mode||'auto';
+  if(g('vgamode')&&(m==='auto'||m==='on'||m==='off'))g('vgamode').value=m;
+  if(g('vgavu')&&v.vu_mode)g('vgavu').value=v.vu_mode;
+  if(g('vgavustyle')&&v.vu_style!==undefined)g('vgavustyle').value=String(v.vu_style);
+  const t=v.vu_theme||'standard';
+  if(g('vgavutheme'))g('vgavutheme').value=t;
+  const h=(v.vu_hue!==undefined)?+v.vu_hue:0;
+  if(g('vgavuhue'))g('vgavuhue').value=String(h);
+  updVuHueUi(h,t);
+  g('vgastat').textContent='Mode: '+m+' | '+(v.enabled?'ACTIVE 640x480':'SLEEP')+' | DDC: '+(v.ddc?'Detected':'None')+(v.pal256?' | RGB888':' | RGB444')+(v.overrun?' | OVERRUN':'');
+}
+async function loadVga(){
+  try{applyVgaUi(await (await fetch('/api/vga')).json());}catch(_){}
+}
+async function setVga(m){applyVgaUi(await post('/api/vga',{mode:m}));}
+async function setVgaVu(vm){applyVgaUi(await post('/api/vga',{vu_mode:vm}));}
+async function setVgaVuStyle(st){applyVgaUi(await post('/api/vga',{vu_style:st}));}
+async function setVgaVuTheme(t){applyVgaUi(await post('/api/vga',{vu_theme:t}));}
+function setVgaVuHue(h,save){
+  updVuHueUi(h,g('vgavutheme')?g('vgavutheme').value:'gradient');
+  post('/api/vga',{vu_hue:h,save:save?1:0});
 }
 const MOD_LBL={slimproto:'SlimProto',snapcast:'Snapcast',sendspin:'Sendspin',mpd:'MPD',rtp_udp:'RTP/UDP',icecast:'Icecast',flac:'FLAC',mp3:'MP3',opus:'Opus',vorbis:'Vorbis',maxmod:'Maxmod'};
 const KIND_RANK={speaker:0,stream:1,codec:2,other:3};
@@ -677,6 +716,7 @@ async function loadLightshow(){
   if(!d||!d.ok)return;
   g('ls-info').textContent='PWM: '+(d.hw_pwm?'6.1 kHz RGB Hardware PWM':'Binary GPIO Fallback')+' | Active State: '+(LS_STATE_LBL[d.active_state]||d.active_state)+(d.preview?' | Preview: '+d.preview:'')+(d.saved?' | Saved to SPI Flash':'');
   if(g('ls-vgatheme'))g('ls-vgatheme').checked=!!d.vga_led_theme;
+  if(g('ls-vutheme'))g('ls-vutheme').checked=!!d.vga_vu_led_theme;
   const box=g('ls-rows');box.innerHTML='';
   const prList=d.presets||Object.keys(LS_PRESET_LBL);
   for(const st of (d.states||[])){
@@ -728,6 +768,7 @@ async function resetLightshow(){
   if(r&&r.ok)loadLightshow();
 }
 function setVgaLedTheme(en){post('/api/lightshow',{vga_led_theme:en?1:0});}
+function setVgaVuLedTheme(en){post('/api/lightshow',{vga_vu_led_theme:en?1:0});}
 async function loadDevice(){
   try{
     const d=await (await fetch('/api/device')).json();

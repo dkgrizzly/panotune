@@ -160,6 +160,7 @@
 #define REG_VGA_SPR_CTRL      REG32(VGA_BASE + 0x18u)
 #define REG_VGA_SPR_POS       REG32(VGA_BASE + 0x1Cu)
 #define REG_VGA_SPR_BASE      REG32(VGA_BASE + 0x20u)
+#define REG_VGA_VU_STYLE      REG32(VGA_BASE + 0x24u)
 #define VGA_PAL_BASE          0x10006400u
 #define VGA_FONT_BASE         0x10007000u
 
@@ -209,9 +210,11 @@
 #define PTCF_V1_SIZE      32u
 #define PTCF_V2_SIZE      92u
 #define PTCF_V3_SIZE      180u
+#define PTCF_V4_SIZE      192u
 #define PTCF_EXT_MAGIC    0x32585450u
 #define PTCF_EXT3_MAGIC   0x33585450u
 #define PTCF_EXT4_MAGIC   0x34585450u
+#define PTCF_EXT5_MAGIC   0x35585450u
 #define PTCF_EXT_F_LED    (1u << 0)
 #define LED_STATE_COUNT   6u
 #define PTCF_DEV_NAME_MAX 48u
@@ -267,6 +270,13 @@ typedef struct __attribute__((packed)) {
     uint8_t         vga_led_theme; /* 0 = fixed palette, 1 = rotate VGA theme hue to LED */
     uint8_t         ext4_rsv[2];
     uint32_t        ext4_crc32;
+    uint32_t        ext5_magic;
+    uint8_t         vga_vu_style;     /* 0..3: hardware VU glyph render mode */
+    uint8_t         vga_vu_theme;     /* 0..9: VU meter RGB888 theme */
+    uint8_t         vga_vu_hue;       /* 0..255: VU gradient hue slider */
+    uint8_t         vga_vu_led_theme; /* 0 = fixed VU theme, 1 = VU palette follows LED hue */
+    uint8_t         ext5_rsv[4];
+    uint32_t        ext5_crc32;
 } panotune_cfg_t;
 
 typedef struct __attribute__((packed)) {

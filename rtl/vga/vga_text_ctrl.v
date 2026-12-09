@@ -75,6 +75,8 @@ module vga_text_ctrl (
     reg        cfg_vsync_irq_en = 1'b0;
     reg        cfg_pal_en       = 1'b0;
     reg        active_pal_en    = 1'b0;
+    reg [1:0]  cfg_vu_style     = 2'd0;
+    reg [1:0]  active_vu_style  = 2'd0;
 
     reg [24:4] cfg_fb_base      = 21'h0F_8000; // 0x00F8_0000 (LPDDR offset)
     reg [24:4] active_fb_base   = 21'h0F_8000;
@@ -265,6 +267,7 @@ module vga_text_ctrl (
     reg [11:0] fg_pipe      = 12'd0;
     reg [11:0] bg_pipe      = 12'd0;
     reg        inv_pipe     = 1'b0;
+    reg        vu_pipe      = 1'b0;
     reg [6:0]  col_pipe     = 7'd0;
     reg [4:0]  row_pipe     = 5'd0;
     reg [2:0]  scan_pipe    = 3'd0;
@@ -276,6 +279,7 @@ module vga_text_ctrl (
     reg [11:0] cur_fg       = 12'd0;
     reg [11:0] cur_bg       = 12'd0;
     reg        cur_inv      = 1'b0;
+    reg        cur_vu       = 1'b0;
     reg        cur_hit      = 1'b0;
 
     // Divider-free 16-step ramp counter across 640 pixels (40 pixels per step)
@@ -283,7 +287,18 @@ module vga_text_ctrl (
     reg [3:0]  bar_step     = 4'd0;
 
     wire pix_bit    = pix_sh[7] ^ cur_inv ^ cur_hit;
-    wire [11:0] cell_rgb444 = pix_bit ? cur_fg : cur_bg;
+    wire vu_col_mask = (h_cnt[2:0] == 3'd0) || (h_cnt[2:0] == 3'd3) ||
+                       (h_cnt[2:0] == 3'd4) || (h_cnt[2:0] == 3'd7);
+    wire vu_row_m2   = (v_cnt[2:0] == 3'd0) || (v_cnt[2:0] == 3'd3) ||
+                       (v_cnt[2:0] == 3'd4) || (v_cnt[2:0] == 3'd7);
+    wire vu_row_m3   = (v_cnt[2:0] == 3'd0) || (v_cnt[2:0] == 3'd1) ||
+                       (v_cnt[2:0] == 3'd6) || (v_cnt[2:0] == 3'd7);
+    wire vu_force_c0 = cur_vu && (
+        ((active_vu_style == 2'd1) && vu_col_mask) ||
+        ((active_vu_style == 2'd2) && (vu_col_mask || vu_row_m2)) ||
+        ((active_vu_style == 2'd3) && vu_row_m3)
+    );
+    wire [11:0] cell_rgb444 = vu_force_c0 ? cur_bg : (pix_bit ? cur_fg : cur_bg);
 
     (* ram_style = "distributed" *) reg [23:0] pal_ram [0:255];
     always @(posedge clk) begin
@@ -291,7 +306,7 @@ module vga_text_ctrl (
             pal_ram[dph_addr[9:2]] <= hwdata[23:0];
     end
     wire [23:0] pal_ahb_rdata = pal_ram[dph_addr[9:2]];
-    wire [7:0]  cell_pal_idx  = pix_bit ? cur_fg[7:0] : cur_bg[7:0];
+    wire [7:0]  cell_pal_idx  = vu_force_c0 ? 8'd0 : (pix_bit ? cur_fg[7:0] : cur_bg[7:0]);
     wire [23:0] cell_pal_rgb  = pal_ram[cell_pal_idx];
     wire [23:0] cell_rgb888   = active_pal_en
                                 ? cell_pal_rgb
@@ -353,6 +368,7 @@ module vga_text_ctrl (
                 4'h6: hrdata = {30'd0, cfg_spr_2x, cfg_spr_en};
                 4'h7: hrdata = {6'd0, cfg_spr_y, 6'd0, cfg_spr_x};
                 4'h8: hrdata = {7'd0, cfg_spr_base, 4'd0};
+                4'h9: hrdata = {30'd0, cfg_vu_style};
                 default: hrdata = 32'd0;
             endcase
         end
@@ -369,6 +385,8 @@ module vga_text_ctrl (
             cfg_vsync_irq_en <= 1'b0;
             cfg_pal_en       <= 1'b0;
             active_pal_en    <= 1'b0;
+            cfg_vu_style     <= 2'd0;
+            active_vu_style  <= 2'd0;
             cfg_fb_base      <= 21'h0F_8000;
             active_fb_base   <= 21'h0F_8000;
             cfg_spr_en       <= 1'b0;
@@ -424,6 +442,7 @@ module vga_text_ctrl (
             fg_pipe          <= 12'd0;
             bg_pipe          <= 12'd0;
             inv_pipe         <= 1'b0;
+            vu_pipe          <= 1'b0;
             col_pipe         <= 7'd0;
             row_pipe         <= 5'd0;
             scan_pipe        <= 3'd0;
@@ -433,6 +452,7 @@ module vga_text_ctrl (
             cur_fg           <= 12'd0;
             cur_bg           <= 12'd0;
             cur_inv          <= 1'b0;
+            cur_vu           <= 1'b0;
             cur_hit          <= 1'b0;
             bar_sub_cnt      <= 6'd0;
             bar_step         <= 4'd0;
@@ -484,6 +504,7 @@ module vga_text_ctrl (
                         cfg_spr_y <= hwdata[25:16];
                     end
                     4'h8: cfg_spr_base <= hwdata[24:4];
+                    4'h9: cfg_vu_style <= hwdata[1:0];
                     default: begin end
                 endcase
             end
@@ -508,6 +529,7 @@ module vga_text_ctrl (
                 active_spr_y    <= cfg_spr_y;
                 active_spr_base <= cfg_spr_base;
                 active_pal_en   <= cfg_pal_en;
+                active_vu_style <= cfg_vu_style;
                 bar_sub_cnt     <= 6'd0;
                 bar_step        <= 4'd0;
                 spr_rd_d1       <= 1'b0;
@@ -546,6 +568,7 @@ module vga_text_ctrl (
                     active_spr_y    <= cfg_spr_y;
                     active_spr_base <= cfg_spr_base;
                     active_pal_en   <= cfg_pal_en;
+                    active_vu_style <= cfg_vu_style;
                 end
 
                 // Ramp counter for color bar mode (40 pixels per step = 16 steps)
@@ -564,6 +587,9 @@ module vga_text_ctrl (
                     fg_pipe   <= row_rd_data[19:8];
                     bg_pipe   <= row_rd_data[31:20];
                     inv_pipe  <= row_rd_data[7];
+                    vu_pipe   <= ((row_rd_data[6:0] >= 7'h01) && (row_rd_data[6:0] <= 7'h08)) ||
+                                 ((row_rd_data[6:0] >= 7'h0D) && (row_rd_data[6:0] <= 7'h0F)) ||
+                                 ((row_rd_data[6:0] >= 7'h1A) && (row_rd_data[6:0] <= 7'h1D));
                     col_pipe  <= (h_cnt == 10'd798) ? 7'd0 : (h_cnt[9:3] + 7'd1);
                     row_pipe  <= scan_v[8:4];
                     scan_pipe <= scan_v[3:1];
@@ -575,6 +601,7 @@ module vga_text_ctrl (
                     cur_fg  <= fg_pipe;
                     cur_bg  <= bg_pipe;
                     cur_inv <= inv_pipe;
+                    cur_vu  <= vu_pipe;
                     cur_hit <= cursor_en && frame_cnt[4] && (scan_pipe == 3'd7) &&
                                (row_pipe == cursor_row) && (col_pipe == cursor_col);
                 end else if (h_cnt < H_ACTIVE) begin

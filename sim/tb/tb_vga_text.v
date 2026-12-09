@@ -473,6 +473,95 @@ module tb_vga_text;
             $finish(1);
         end
 
+        // 6e. Test hardware VU glyph render modes 0..3 (REG_VGA_VU_STYLE 0x1000_6024)
+        ahb_write(32'h1000_7000 + 7'h08 * 16 + 0,  32'hFFFF_FFFF);
+        ahb_write(32'h1000_7000 + 7'h08 * 16 + 4,  32'hFFFF_FFFF);
+        ahb_write(32'h1000_7000 + 7'h0D * 16 + 0,  32'hFFFF_FFFF);
+        ahb_write(32'h1000_7000 + 7'h0D * 16 + 4,  32'hFFFF_FFFF);
+        ahb_write(32'h1000_7000 + 7'h21 * 16 + 0,  32'hFFFF_FFFF);
+        ahb_write(32'h1000_7000 + 7'h21 * 16 + 4,  32'hFFFF_FFFF);
+
+        ahb_write(32'h1000_6400 + 8'h00 * 4, 32'h0005172B);
+        ahb_write(32'h1000_6400 + 8'h01 * 4, 32'h00112233);
+        ahb_write(32'h1000_6400 + 8'h20 * 4, 32'h0022EE66);
+
+        dram[0] = make_cell(12'h001, 12'h020, 1'b0, 7'h08); // VU bar 0x08
+        dram[1] = make_cell(12'h001, 12'h020, 1'b0, 7'h0D); // Mirrored VU bar 0x0D
+        dram[2] = make_cell(12'h001, 12'h020, 1'b0, 7'h21); // Non-VU solid glyph 0x21
+
+        for (k = 0; k < 4; k = k + 1) begin
+            ahb_write(32'h1000_6000, 32'h0000_0000);
+            ahb_write(32'h1000_6024, k);
+            ahb_read(32'h1000_6024, rd_val);
+            if (rd_val !== k) begin
+                $display("FAIL: REG_VGA_VU_STYLE readback %0d got %08x", k, rd_val);
+                $finish(1);
+            end
+            ahb_write(32'h1000_6000, 32'h0000_0011); // EN=1 | PAL_EN=1
+
+            x_px = 0; y_px = 0; prev_blank = 1'b0;
+            while (y_px < 8) begin
+                @(posedge clk);
+                if (vga_blank_n) begin
+                    if (k == 0) begin
+                        if ((x_px == 0 || x_px == 1 || x_px == 8 || x_px == 16) && y_px == 0 &&
+                            {vga_r, vga_g, vga_b} !== 24'h22EE66) begin
+                            $display("FAIL: VU mode 0 px(%0d,%0d) got %06x", x_px, y_px, {vga_r, vga_g, vga_b});
+                            $finish(1);
+                        end
+                    end else if (k == 1 && y_px == 0) begin
+                        if ((x_px == 0 || x_px == 3 || x_px == 4 || x_px == 7 || x_px == 8 || x_px == 11) &&
+                            {vga_r, vga_g, vga_b} !== 24'h05172B) begin
+                            $display("FAIL: VU mode 1 gap px(%0d,%0d) got %06x", x_px, y_px, {vga_r, vga_g, vga_b});
+                            $finish(1);
+                        end
+                        if ((x_px == 1 || x_px == 2 || x_px == 5 || x_px == 6 || x_px == 9 || x_px == 16) &&
+                            {vga_r, vga_g, vga_b} !== 24'h22EE66) begin
+                            $display("FAIL: VU mode 1 bar px(%0d,%0d) got %06x", x_px, y_px, {vga_r, vga_g, vga_b});
+                            $finish(1);
+                        end
+                    end else if (k == 2) begin
+                        if (x_px == 1 && (y_px == 0 || y_px == 3 || y_px == 4 || y_px == 7) &&
+                            {vga_r, vga_g, vga_b} !== 24'h05172B) begin
+                            $display("FAIL: VU mode 2 row gap px(%0d,%0d) got %06x", x_px, y_px, {vga_r, vga_g, vga_b});
+                            $finish(1);
+                        end
+                        if (x_px == 0 && y_px == 5 && {vga_r, vga_g, vga_b} !== 24'h05172B) begin
+                            $display("FAIL: VU mode 2 col gap px(0,5) got %06x", {vga_r, vga_g, vga_b});
+                            $finish(1);
+                        end
+                        if (((x_px == 1 && y_px == 5) || (x_px == 16 && y_px == 0)) &&
+                            {vga_r, vga_g, vga_b} !== 24'h22EE66) begin
+                            $display("FAIL: VU mode 2 dot px(%0d,%0d) got %06x", x_px, y_px, {vga_r, vga_g, vga_b});
+                            $finish(1);
+                        end
+                    end else if (k == 3) begin
+                        if (x_px == 0 && (y_px == 0 || y_px == 1 || y_px == 6 || y_px == 7) &&
+                            {vga_r, vga_g, vga_b} !== 24'h05172B) begin
+                            $display("FAIL: VU mode 3 gap px(%0d,%0d) got %06x", x_px, y_px, {vga_r, vga_g, vga_b});
+                            $finish(1);
+                        end
+                        if ((x_px == 0 && (y_px >= 2 && y_px <= 5)) &&
+                            {vga_r, vga_g, vga_b} !== 24'h22EE66) begin
+                            $display("FAIL: VU mode 3 stripe px(%0d,%0d) got %06x", x_px, y_px, {vga_r, vga_g, vga_b});
+                            $finish(1);
+                        end
+                        if (x_px == 16 && y_px == 0 && {vga_r, vga_g, vga_b} !== 24'h22EE66) begin
+                            $display("FAIL: VU mode 3 non-VU px(16,0) got %06x", {vga_r, vga_g, vga_b});
+                            $finish(1);
+                        end
+                    end
+                    x_px = x_px + 1;
+                end else if (prev_blank) begin
+                    x_px = 0;
+                    y_px = y_px + 1;
+                end
+                prev_blank = vga_blank_n;
+            end
+        end
+        ahb_write(32'h1000_6024, 32'd0);
+        $display("[TB_VGA] VU glyph render modes 0..3 PASS");
+
         // 7. Disable back to headless sleep and verify zero outputs
         ahb_write(32'h1000_6000, 32'h0000_0000);
         repeat (4) @(posedge clk);

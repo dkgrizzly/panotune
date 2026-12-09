@@ -407,9 +407,14 @@ static void fill_cfg_common(panotune_cfg_t *nc)
     nc->ext3_magic = PTCF_EXT3_MAGIC;
     (void)jstr(nc->device_name, 0u, sizeof(nc->device_name), g_dev_name_cfg);
     (void)jstr(nc->hostname, 0u, sizeof(nc->hostname), g_host_cfg);
-    nc->ext4_magic    = PTCF_EXT4_MAGIC;
-    nc->vga_vu_mode   = (uint8_t)vga_get_vu_mode();
-    nc->vga_led_theme = (uint8_t)vga_get_led_theme();
+    nc->ext4_magic       = PTCF_EXT4_MAGIC;
+    nc->vga_vu_mode      = (uint8_t)vga_get_vu_mode();
+    nc->vga_led_theme    = (uint8_t)vga_get_led_theme();
+    nc->ext5_magic       = PTCF_EXT5_MAGIC;
+    nc->vga_vu_style     = (uint8_t)vga_get_vu_style();
+    nc->vga_vu_theme     = (uint8_t)vga_get_vu_theme();
+    nc->vga_vu_hue       = vga_get_vu_hue();
+    nc->vga_vu_led_theme = (uint8_t)vga_get_vu_led_theme();
 }
 
 static const char *k_device_get_name(void)
@@ -823,7 +828,20 @@ static int get_vga_json(char *out, uint32_t max_len)
     p = jstr(out, p, max_len, vga_has_hw_pal() ? "true" : "false");
     p = jstr(out, p, max_len, ",\"vu_mode\":\"");
     p = jstr(out, p, max_len, vga_get_vu_mode() ? "bass_treble" : "full");
-    return (int)jstr(out, p, max_len, "\"}");
+    p = jstr(out, p, max_len, "\",\"vu_style\":");
+    p = ji32(out, p, max_len, vga_get_vu_style());
+    p = jstr(out, p, max_len, ",\"vu_theme\":\"");
+    p = jstr(out, p, max_len, vga_vu_theme_name(vga_get_vu_theme()));
+    p = jstr(out, p, max_len, "\",\"vu_hue\":");
+    p = ji32(out, p, max_len, (int32_t)vga_get_vu_hue());
+    return (int)jstr(out, p, max_len, "}");
+}
+
+static void sync_vga_led_palette_now(void)
+{
+    uint16_t lh = 0u;
+    int lh_ok = led_fx_get_cur_hue(&lh);
+    vga_sync_led_palette(lh, (uint8_t)(lh_ok ? 1u : 0u));
 }
 
 static int get_raw_handler(const char *path, const char *query,
@@ -937,6 +955,8 @@ static int get_lightshow_json(char *out, uint32_t max_len, int saved_flag)
     p = jstr(out, p, max_len, led_fx_has_hw_pwm() ? "true" : "false");
     p = jstr(out, p, max_len, ",\"vga_led_theme\":");
     p = jstr(out, p, max_len, vga_get_led_theme() ? "true" : "false");
+    p = jstr(out, p, max_len, ",\"vga_vu_led_theme\":");
+    p = jstr(out, p, max_len, vga_get_vu_led_theme() ? "true" : "false");
     p = jstr(out, p, max_len, ",\"active_state\":\"");
     p = jstr(out, p, max_len, led_fx_state_name(get_cur_led_state()));
     p = jstr(out, p, max_len, "\",\"preview\":\"");
@@ -1542,12 +1562,17 @@ static int handle_api(const char *method, const char *path, const char *query,
         return get_vga_json(json_out, max_json);
 
     if (str_eq(method, "POST") && str_eq(path, "/api/vga")) {
-        char m[16] = "", vm[24] = "";
-        int32_t s2x = -1;
+        char m[16] = "", vm[24] = "", vt[24] = "";
+        int32_t s2x = -1, vs = -1, vh = -1, save_v = 1;
         int has_m   = (http_json_get_str(jb, "mode", m, sizeof(m)) >= 1);
         int has_s2x = (http_json_get_int(jb, "spr_2x", &s2x) == 0);
         int has_vm  = (http_json_get_str(jb, "vu_mode", vm, sizeof(vm)) >= 1);
-        if (!has_m && !has_s2x && !has_vm) {
+        int has_vs  = (http_json_get_int(jb, "vu_style", &vs) == 0);
+        int has_vt  = (http_json_get_str(jb, "vu_theme", vt, sizeof(vt)) >= 1);
+        int has_vh  = (http_json_get_int(jb, "vu_hue", &vh) == 0);
+        if (http_json_get_int(jb, "save", &save_v) != 0)
+            save_v = 1;
+        if (!has_m && !has_s2x && !has_vm && !has_vs && !has_vt && !has_vh) {
             *status_code_out = 400;
             return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"bad_mode\"}");
         }
@@ -1574,14 +1599,38 @@ static int handle_api(const char *method, const char *path, const char *query,
                 return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"bad_vu_mode\"}");
             }
             vga_set_vu_mode(nv);
+        }
+        if (has_vs) {
+            if (vs < VGA_VU_STYLE_SOLID || vs > VGA_VU_STYLE_STRIPE) {
+                *status_code_out = 400;
+                return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"bad_vu_style\"}");
+            }
+            vga_set_vu_style((int)vs);
+        }
+        if (has_vt) {
+            int nt = vga_vu_theme_from_name(vt);
+            if (nt < 0) {
+                *status_code_out = 400;
+                return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"bad_vu_theme\"}");
+            }
+            vga_set_vu_theme(nt);
+        }
+        if (has_vh) {
+            if (vh < 0 || vh > 255) {
+                *status_code_out = 400;
+                return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"bad_vu_hue\"}");
+            }
+            vga_set_vu_hue((uint8_t)vh);
+        }
+        if ((has_vm || has_vs || has_vt || has_vh) && save_v != 0) {
             panotune_cfg_t nc;
             fill_cfg_common(&nc);
-            nc.vga_vu_mode = (uint8_t)nv;
             if (ptcf_save(&nc, 0) == 0) {
                 g_cfg       = nc;
                 g_cfg_valid = 1;
             }
         }
+        sync_vga_led_palette_now();
         update_vga_display(net_now_ms());
         return get_vga_json(json_out, max_json);
     }
@@ -1609,11 +1658,15 @@ static int handle_api(const char *method, const char *path, const char *query,
         if (http_json_get_int(jb, "reset", &v) == 0 && v != 0) {
             led_fx_reset_defaults();
             vga_set_led_theme(0);
+            vga_set_vu_led_theme(0);
         }
 
         int32_t vlt = -1;
         if (parse_json_bool_field(jb, "vga_led_theme", &vlt) == 0)
             vga_set_led_theme(vlt != 0);
+        int32_t vvlt = -1;
+        if (parse_json_bool_field(jb, "vga_vu_led_theme", &vvlt) == 0)
+            vga_set_vu_led_theme(vvlt != 0);
 
         char sname[24] = "";
         if (http_json_get_str(jb, "state", sname, sizeof(sname)) > 0) {
@@ -1675,11 +1728,7 @@ static int handle_api(const char *method, const char *path, const char *query,
             saved = 1;
         }
         led_fx_tick(net_now_ms(), get_cur_led_state(), (g_vu_l > g_vu_r) ? g_vu_l : g_vu_r);
-        {
-            uint16_t lh = 0u;
-            int lh_ok = led_fx_get_cur_hue(&lh);
-            vga_sync_led_palette(lh, (uint8_t)(lh_ok ? 1u : 0u));
-        }
+        sync_vga_led_palette_now();
         update_vga_display(net_now_ms());
         return get_lightshow_json(json_out, max_json, saved);
     }
@@ -2180,6 +2229,10 @@ void app_main(void)
     if (g_cfg_valid) {
         vga_set_vu_mode(g_cfg.vga_vu_mode);
         vga_set_led_theme(g_cfg.vga_led_theme);
+        vga_set_vu_style(g_cfg.vga_vu_style);
+        vga_set_vu_theme(g_cfg.vga_vu_theme);
+        vga_set_vu_hue(g_cfg.vga_vu_hue);
+        vga_set_vu_led_theme(g_cfg.vga_vu_led_theme);
     }
 
     int announced_ip = 0;
@@ -2254,11 +2307,7 @@ void app_main(void)
         if ((int32_t)(ms_now - next_led_ms) >= 0) {
             t0 = REG_TIME_US_LO;
             led_fx_tick(ms_now, get_cur_led_state(), (g_vu_l > g_vu_r) ? g_vu_l : g_vu_r);
-            {
-                uint16_t lh = 0u;
-                int lh_ok = led_fx_get_cur_hue(&lh);
-                vga_sync_led_palette(lh, (uint8_t)(lh_ok ? 1u : 0u));
-            }
+            sync_vga_led_palette_now();
             cpu_busy_us += (REG_TIME_US_LO - t0);
             next_led_ms = ms_now + 30u;
         }

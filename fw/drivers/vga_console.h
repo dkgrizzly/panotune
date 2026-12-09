@@ -14,6 +14,23 @@
 #define VGA_VU_MODE_FULL  0
 #define VGA_VU_MODE_SPLIT 1
 
+#define VGA_VU_STYLE_SOLID  0
+#define VGA_VU_STYLE_SEG    1
+#define VGA_VU_STYLE_DOT    2
+#define VGA_VU_STYLE_STRIPE 3
+
+#define VGA_VU_THEME_STANDARD       0
+#define VGA_VU_THEME_TRAFFIC_SMOOTH 1
+#define VGA_VU_THEME_WARM           2
+#define VGA_VU_THEME_COOL           3
+#define VGA_VU_THEME_GREEN_PHOSPHOR 4
+#define VGA_VU_THEME_GAS_PLASMA     5
+#define VGA_VU_THEME_BLUE_RED       6
+#define VGA_VU_THEME_CYAN_MAGENTA   7
+#define VGA_VU_THEME_GRADIENT       8
+#define VGA_VU_THEME_RAINBOW        9
+#define VGA_VU_THEME_COUNT          10
+
 #define VGA_COLS 80u
 #define VGA_ROWS 30u
 
@@ -61,6 +78,16 @@ void vga_set_vu_mode(int vu_mode);
 int  vga_get_vu_mode(void);
 void     vga_set_led_theme(int en);
 int      vga_get_led_theme(void);
+void     vga_set_vu_style(int style);
+int      vga_get_vu_style(void);
+void     vga_set_vu_theme(int theme);
+int      vga_get_vu_theme(void);
+const char *vga_vu_theme_name(int theme);
+int      vga_vu_theme_from_name(const char *name);
+void     vga_set_vu_hue(uint8_t hue);
+uint8_t  vga_get_vu_hue(void);
+void     vga_set_vu_led_theme(int en);
+int      vga_get_vu_led_theme(void);
 int      vga_has_hw_pal(void);
 uint32_t vga_rotate_rgb888(uint32_t rgb888, uint16_t hue_shift);
 uint16_t vga_rotate_rgb444(uint16_t rgb444, uint16_t hue_shift);
