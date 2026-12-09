@@ -277,7 +277,7 @@ void vga_init(void)
     REG_VGA_CURSOR   = 0u;
     REG_VGA_FB_BASE  = VGA_FB_PHYS;
     REG_VGA_SPR_BASE = VGA_SPR_PHYS;
-    REG_VGA_SPR_POS  = (80u << 16) | 28u;
+    REG_VGA_SPR_POS  = (128u << 16) | 28u;
     g_vga_page       = 0u;
     g_vga_meta_dirty = 1;
 
@@ -434,6 +434,49 @@ static void fb_draw_box(volatile uint32_t *fb, uint32_t r0, uint32_t r1,
     }
 }
 
+static int vga_str_eq_ci(const char *a, const char *b)
+{
+    if (!a || !b)
+        return 0;
+    while (*a && *b) {
+        char ca = *a++;
+        char cb = *b++;
+        if (ca >= 'A' && ca <= 'Z') ca = (char)(ca + ('a' - 'A'));
+        if (cb >= 'A' && cb <= 'Z') cb = (char)(cb + ('a' - 'A'));
+        if (ca != cb)
+            return 0;
+    }
+    return (*a == 0 && *b == 0);
+}
+
+static int is_speaker_proto_str(const char *p)
+{
+    return vga_str_eq_ci(p, "slimproto") ||
+           vga_str_eq_ci(p, "snapcast") ||
+           vga_str_eq_ci(p, "sendspin") ||
+           vga_str_eq_ci(p, "mpd") ||
+           vga_str_eq_ci(p, "rtp_udp");
+}
+
+static void fb_draw_card_title(volatile uint32_t *fb, uint32_t r0, uint32_t c0, uint32_t c1,
+                               const char *title, uint16_t fg, uint16_t bg, uint32_t tick)
+{
+    if (!title || !title[0])
+        return;
+    uint32_t card_w = (c1 - c0) + 1u;
+    if (card_w <= 8u)
+        return;
+    uint32_t max_w = card_w - 8u;
+    uint32_t len   = fb_strlen(title);
+    uint32_t shown = (len > max_w) ? max_w : len;
+    fb[r0 * VGA_COLS + c0 + 3u] = vga_cell(fg, bg, 0u, ' ');
+    if (len > max_w)
+        fb_puts_scroll(fb, r0, c0 + 4u, title, fg, bg, max_w, tick);
+    else
+        fb_puts_fixed(fb, r0, c0 + 4u, title, fg, bg, shown);
+    fb[r0 * VGA_COLS + c0 + 4u + shown] = vga_cell(fg, bg, 0u, ' ');
+}
+
 static uint32_t fnv_str(uint32_t h, const char *s)
 {
     h = (h ^ 0xFFu) * 16777619u;
@@ -535,27 +578,37 @@ void vga_render_ui(const vga_ui_state_t *st)
     mh = fnv_u32(mh, st->rate_hz);
     mh = fnv_str(mh, st->title_str);
     mh = fnv_str(mh, st->artist_str);
+    mh = fnv_str(mh, st->album_str);
     mh = fnv_str(mh, st->url_str);
     mh = fnv_u32(mh, (uint32_t)(st->usb_mounted ? 1u : 0u));
 
+    int is_idle = (!st->state_str || st->state_str[0] == 0 || st->state_str[0] == 'i');
+    int is_waiting_spk = (st->state_str && st->state_str[0] == 'b' && is_speaker_proto_str(st->proto_str));
+    int is_blank = is_idle || is_waiting_spk;
+
     const char *ts = (st->title_str && st->title_str[0]) ? st->title_str : "Idle";
     const char *as = (st->artist_str && st->artist_str[0]) ? st->artist_str : "-";
+    const char *als = (!is_blank && st->album_str && st->album_str[0]) ? st->album_str : "";
     const char *us = (st->url_str && st->url_str[0]) ? st->url_str : "http://panotune.local/";
     uint32_t scroll_tick = st->now_ms / 280u;
 
     /* Fast path: update VU bars and smooth scrolling marquee fields directly in active page */
     if (!g_vga_meta_dirty && mh == g_vga_meta_hash) {
         volatile uint32_t *cur_fb = g_vga_page ? VGA_FB_PAGE1_UNCACHED : VGA_FB_PAGE0_UNCACHED;
-        fb_draw_vu_bar(cur_fb, 18u, 42u, 34u, st->peak_l, g_peak_hold_l, C_BG);
-        fb_draw_vu_bar(cur_fb, 19u, 42u, 34u, st->peak_r, g_peak_hold_r, C_BG);
+        fb_draw_vu_bar(cur_fb, 21u, 44u, 30u, st->peak_l, g_peak_hold_l, C_BG);
+        fb_draw_vu_bar(cur_fb, 22u, 44u, 30u, st->peak_r, g_peak_hold_r, C_BG);
         if (scroll_tick != g_last_scroll_tick) {
             g_last_scroll_tick = scroll_tick;
-            if (fb_strlen(ts) > 36u)
-                fb_puts_scroll(cur_fb, 7u, 40u, ts, C_TITLE, C_BG, 36u, scroll_tick);
-            if (fb_strlen(as) > 36u)
-                fb_puts_scroll(cur_fb, 9u, 40u, as, 0xBFFu, C_BG, 36u, scroll_tick);
-            if (fb_strlen(us) > 28u)
-                fb_puts_scroll(cur_fb, 11u, 48u, us, C_DIM, C_BG, 28u, scroll_tick);
+            if (!is_blank) {
+                if (fb_strlen(als) > 27u)
+                    fb_puts_scroll(cur_fb, 7u, 6u, als, C_LABEL, C_BG, 27u, scroll_tick);
+                if (fb_strlen(ts) > 36u)
+                    fb_puts_scroll(cur_fb, 10u, 40u, ts, C_TITLE, C_BG, 36u, scroll_tick);
+                if (fb_strlen(as) > 36u)
+                    fb_puts_scroll(cur_fb, 12u, 40u, as, 0xBFFu, C_BG, 36u, scroll_tick);
+                if (fb_strlen(us) > 28u)
+                    fb_puts_scroll(cur_fb, 14u, 48u, us, C_DIM, C_BG, 28u, scroll_tick);
+            }
         }
         return;
     }
@@ -570,76 +623,80 @@ void vga_render_ui(const vga_ui_state_t *st)
     /* Fill entire 80x30 active display including outer safe border */
     vga_clear_page(fb, C_VALUE, C_BG);
 
-    /* Full 80-column Title Banner on Row 1; all text inside safe columns 3..72 at fixed positions */
+    /* Full 80-column Title Banner background on Rows 3..5, text centered on Row 4 inside safe columns */
     uint32_t hdr_fill = vga_cell(C_HDR_FG, C_HDR_BG, 0u, ' ');
-    for (uint32_t c = 0u; c < VGA_COLS; c++)
-        fb[1u * VGA_COLS + c] = hdr_fill;
-    fb[1u * VGA_COLS + 3u] = vga_cell(0xFD4u, C_HDR_BG, 0u, VGA_GLYPH_NOTE);
-    fb_puts_fixed(fb, 1u, 5u,  "PanoTune", 0xFFFu, C_HDR_BG, 8u);
-    fb_puts_fixed(fb, 1u, 18u, "IP:", 0x7CFu, C_HDR_BG, 3u);
-    fb_puts_fixed(fb, 1u, 21u, st->ip_str ? st->ip_str : "-", 0xFFFu, C_HDR_BG, 15u);
-    fb_puts_fixed(fb, 1u, 39u, "MAC:", 0x7CFu, C_HDR_BG, 4u);
-    fb_puts_fixed(fb, 1u, 43u, st->mac_str ? st->mac_str : "-", 0xDDDu, C_HDR_BG, 17u);
-    fb_puts_fixed(fb, 1u, 68u, "USB:", 0x7CFu, C_HDR_BG, 4u);
-    fb[1u * VGA_COLS + 72u] = vga_cell(st->usb_mounted ? 0x4F7u : 0xF44u,
+    for (uint32_t r = 3u; r <= 5u; r++) {
+        for (uint32_t c = 0u; c < VGA_COLS; c++)
+            fb[r * VGA_COLS + c] = hdr_fill;
+    }
+    fb[4u * VGA_COLS + 3u] = vga_cell(0xFD4u, C_HDR_BG, 0u, VGA_GLYPH_NOTE);
+    fb_puts_fixed(fb, 4u, 5u,  "PanoTune", 0xFFFu, C_HDR_BG, 8u);
+    fb_puts_fixed(fb, 4u, 18u, "IP:", 0x7CFu, C_HDR_BG, 3u);
+    fb_puts_fixed(fb, 4u, 21u, st->ip_str ? st->ip_str : "-", 0xFFFu, C_HDR_BG, 15u);
+    fb_puts_fixed(fb, 4u, 39u, "MAC:", 0x7CFu, C_HDR_BG, 4u);
+    fb_puts_fixed(fb, 4u, 43u, st->mac_str ? st->mac_str : "-", 0xDDDu, C_HDR_BG, 17u);
+    fb_puts_fixed(fb, 4u, 68u, "USB:", 0x7CFu, C_HDR_BG, 4u);
+    fb[4u * VGA_COLS + 72u] = vga_cell(st->usb_mounted ? 0x4F7u : 0xF44u,
                                        C_HDR_BG, 0u,
                                        st->usb_mounted ? VGA_GLYPH_CHECK : VGA_GLYPH_CROSS);
 
-    /* Album Art Frame (rows 4..21, cols 2..36; 256x256 sprite shifted +4px at x=28 inside cols 3..35) */
-    fb_draw_box(fb, 4u, 21u, 2u, 36u, C_BORDER, C_BG);
-    fb_puts(fb, 4u, 5u, " ALBUM ART ", C_LABEL, C_BG, 12u);
+    /* Album Art Frame (rows 7..24, cols 2..36; 256x256 sprite at y=128, x=28 inside rows 8..23, cols 3..35) */
+    fb_draw_box(fb, 7u, 24u, 2u, 36u, C_BORDER, C_BG);
+    fb_draw_card_title(fb, 7u, 2u, 36u, als, C_LABEL, C_BG, scroll_tick);
 
-    /* Now Playing Card (cols 38..77, rows 4..15 — directly adjacent to VU card at row 16) */
-    fb_draw_box(fb, 4u, 15u, 38u, 77u, C_BORDER, C_BG);
-    fb_puts(fb, 4u, 41u, " NOW PLAYING ", C_LABEL, C_BG, 14u);
+    /* Now Playing Card (cols 38..77, rows 7..18 — directly adjacent to VU card at row 19) */
+    fb_draw_box(fb, 7u, 18u, 38u, 77u, C_BORDER, C_BG);
+    fb_draw_card_title(fb, 7u, 38u, 77u, is_blank ? "Idle" : "NOW PLAYING", C_LABEL, C_BG, scroll_tick);
 
-    uint8_t st_glyph = VGA_GLYPH_STOP;
-    uint16_t st_col  = C_DIM;
-    if (st->state_str) {
-        if (st->state_str[0] == 'p' && st->state_str[1] == 'l') {
-            st_glyph = VGA_GLYPH_PLAY;
-            st_col   = C_GREEN;
-        } else if (st->state_str[0] == 'p' && st->state_str[1] == 'a') {
-            st_glyph = VGA_GLYPH_PAUSE;
-            st_col   = 0xFB2u;
-        } else if (st->state_str[0] == 'b') {
-            st_glyph = VGA_GLYPH_BULLET;
-            st_col   = 0x5CFu;
+    if (!is_blank) {
+        uint8_t st_glyph = VGA_GLYPH_STOP;
+        uint16_t st_col  = C_DIM;
+        if (st->state_str) {
+            if (st->state_str[0] == 'p' && st->state_str[1] == 'l') {
+                st_glyph = VGA_GLYPH_PLAY;
+                st_col   = C_GREEN;
+            } else if (st->state_str[0] == 'p' && st->state_str[1] == 'a') {
+                st_glyph = VGA_GLYPH_PAUSE;
+                st_col   = 0xFB2u;
+            } else if (st->state_str[0] == 'b') {
+                st_glyph = VGA_GLYPH_BULLET;
+                st_col   = 0x5CFu;
+            }
         }
+        fb[8u * VGA_COLS + 40u] = vga_cell(st_col, C_BG, 0u, st_glyph);
+        fb_puts(fb, 8u, 42u, st->state_str ? st->state_str : "idle", st_col, C_BG, 12u);
+
+        fb_puts(fb, 9u, 40u, "Title:", C_LABEL, C_BG, 6u);
+        fb_puts_scroll(fb, 10u, 40u, ts, C_TITLE, C_BG, 36u, scroll_tick);
+
+        fb_puts(fb, 11u, 40u, "Artist:", C_LABEL, C_BG, 7u);
+        fb_puts_scroll(fb, 12u, 40u, as, 0xBFFu, C_BG, 36u, scroll_tick);
+
+        fb_puts(fb, 14u, 40u, "Source:", C_LABEL, C_BG, 7u);
+        fb_puts_scroll(fb, 14u, 48u, us, C_DIM, C_BG, 28u, scroll_tick);
+
+        fb_puts(fb, 15u, 40u, "Protocol:", C_LABEL, C_BG, 9u);
+        fb_puts(fb, 15u, 50u, (st->proto_str && st->proto_str[0]) ? st->proto_str : "-", C_VALUE, C_BG, 26u);
+
+        fb_puts(fb, 16u, 40u, "Codec:", C_LABEL, C_BG, 6u);
+        const char *cs = (st->codec_str && st->codec_str[0]) ? st->codec_str : "-";
+        uint32_t clen = 0u;
+        while (cs[clen] && clen < 10u) clen++;
+        fb_puts(fb, 16u, 47u, cs, C_GREEN, C_BG, 10u);
+        fb_puts(fb, 16u, 47u + clen, " @ ", C_DIM, C_BG, 3u);
+        fb_put_u32(fb, 16u, 50u + clen, st->rate_hz, C_VALUE, C_BG);
+        uint32_t rdigits = 1u;
+        for (uint32_t rv = st->rate_hz; rv >= 10u; rv /= 10u) rdigits++;
+        fb_puts(fb, 16u, 50u + clen + rdigits, " Hz", C_DIM, C_BG, 3u);
     }
-    fb[5u * VGA_COLS + 40u] = vga_cell(st_col, C_BG, 0u, st_glyph);
-    fb_puts(fb, 5u, 42u, st->state_str ? st->state_str : "idle", st_col, C_BG, 12u);
 
-    fb_puts(fb, 6u, 40u, "Title:", C_LABEL, C_BG, 6u);
-    fb_puts_scroll(fb, 7u, 40u, ts, C_TITLE, C_BG, 36u, scroll_tick);
+    /* Stereo Hardware VU Card (cols 38..77, rows 19..24, 3-col horizontal inner padding each side) */
+    fb_draw_box(fb, 19u, 24u, 38u, 77u, C_BORDER, C_BG);
+    fb_puts(fb, 21u, 42u, "L ", C_LABEL, C_BG, 2u);
+    fb_draw_vu_bar(fb, 21u, 44u, 30u, st->peak_l, g_peak_hold_l, C_BG);
 
-    fb_puts(fb, 8u, 40u, "Artist:", C_LABEL, C_BG, 7u);
-    fb_puts_scroll(fb, 9u, 40u, as, 0xBFFu, C_BG, 36u, scroll_tick);
-
-    fb_puts(fb, 11u, 40u, "Source:", C_LABEL, C_BG, 7u);
-    fb_puts_scroll(fb, 11u, 48u, us, C_DIM, C_BG, 28u, scroll_tick);
-
-    fb_puts(fb, 12u, 40u, "Protocol:", C_LABEL, C_BG, 9u);
-    fb_puts(fb, 12u, 50u, (st->proto_str && st->proto_str[0]) ? st->proto_str : "-", C_VALUE, C_BG, 26u);
-
-    fb_puts(fb, 13u, 40u, "Codec:", C_LABEL, C_BG, 6u);
-    const char *cs = (st->codec_str && st->codec_str[0]) ? st->codec_str : "-";
-    uint32_t clen = 0u;
-    while (cs[clen] && clen < 10u) clen++;
-    fb_puts(fb, 13u, 47u, cs, C_GREEN, C_BG, 10u);
-    fb_puts(fb, 13u, 47u + clen, " @ ", C_DIM, C_BG, 3u);
-    fb_put_u32(fb, 13u, 50u + clen, st->rate_hz, C_VALUE, C_BG);
-    uint32_t rdigits = 1u;
-    for (uint32_t rv = st->rate_hz; rv >= 10u; rv /= 10u) rdigits++;
-    fb_puts(fb, 13u, 50u + clen + rdigits, " Hz", C_DIM, C_BG, 3u);
-
-    /* Stereo Hardware VU Card (cols 38..77, rows 16..21, right of Album Art) */
-    fb_draw_box(fb, 16u, 21u, 38u, 77u, C_BORDER, C_BG);
-    fb_puts(fb, 18u, 40u, "L ", C_LABEL, C_BG, 2u);
-    fb_draw_vu_bar(fb, 18u, 42u, 34u, st->peak_l, g_peak_hold_l, C_BG);
-
-    fb_puts(fb, 19u, 40u, "R ", C_LABEL, C_BG, 2u);
-    fb_draw_vu_bar(fb, 19u, 42u, 34u, st->peak_r, g_peak_hold_r, C_BG);
+    fb_puts(fb, 22u, 42u, "R ", C_LABEL, C_BG, 2u);
+    fb_draw_vu_bar(fb, 22u, 44u, 30u, st->peak_r, g_peak_hold_r, C_BG);
 
     /* Flip VGA DMA base to new page (hardware latches cleanly on VBlank) */
     g_vga_page = next_page;

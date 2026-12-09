@@ -763,12 +763,15 @@ static uint32_t alloc_cluster(fat32_fs_t *fs)
 
 static int zero_cluster(fat32_fs_t *fs, uint32_t clus)
 {
-    uint8_t z[512];
-    mem_zero(z, sizeof(z));
+    static uint8_t z[4096];
     uint32_t lba = clus_to_lba(fs, clus);
-    for (uint32_t s = 0u; s < fs->sec_per_clus; s++) {
-        if (fs->write_fn(fs->ctx, lba + s, 1u, z) < 0)
+    uint32_t s = 0u;
+    while (s < fs->sec_per_clus) {
+        uint32_t rem = fs->sec_per_clus - s;
+        uint32_t chunk = (rem > 8u) ? 8u : rem;
+        if (fs->write_fn(fs->ctx, lba + s, chunk, z) < 0)
             return -1;
+        s += chunk;
     }
     return 0;
 }
@@ -978,7 +981,8 @@ static int alloc_dir_slots(fat32_fs_t *fs, uint32_t dir_clus, uint8_t need, fat_
 }
 
 static int write_dir_entries(fat32_fs_t *fs, const fat_slot_t *slots, uint8_t n_lfn,
-                             const char *name, uint32_t name_len, const uint8_t sfn[11])
+                             const char *name, uint32_t name_len, const uint8_t sfn[11],
+                             uint8_t attr, uint32_t first_clus, uint32_t size)
 {
     uint8_t need = (uint8_t)(n_lfn + 1u);
     uint8_t cksum = sfn_checksum(sfn);
@@ -1001,7 +1005,10 @@ static int write_dir_entries(fat32_fs_t *fs, const fat_slot_t *slots, uint8_t n_
             } else {
                 mem_zero(de, 32u);
                 mem_copy(de, sfn, 11u);
-                de[11] = 0x20u; // Archive file attribute
+                de[11] = attr;
+                wr16le(de + 20, fs->is_fat32 ? (uint16_t)(first_clus >> 16) : 0u);
+                wr16le(de + 26, (uint16_t)(first_clus & 0xFFFFu));
+                wr32le(de + 28, size);
             }
             done_mask |= (1u << j);
         }
@@ -1011,18 +1018,15 @@ static int write_dir_entries(fat32_fs_t *fs, const fat_slot_t *slots, uint8_t n_
     return 0;
 }
 
-int fat32_create(fat32_fs_t *fs, const char *path, fat32_file_t *file)
+static int walk_parent_and_leaf(fat32_fs_t *fs, const char *path,
+                                uint32_t *parent_clus_out, char fname[FAT_MAX_NAME])
 {
-    if (!fs || !fs->mounted || !fs->write_fn || !path || !file)
-        return -1;
-
     const char *p = path;
     while (*p == '/') p++;
     if (*p == 0)
         return -2;
 
     uint32_t parent_clus = fs->is_fat32 ? fs->root_clus : 0u;
-    char fname[FAT_MAX_NAME];
     for (;;) {
         uint32_t n = 0u;
         while (*p && *p != '/' && n + 1u < FAT_MAX_NAME)
@@ -1031,7 +1035,10 @@ int fat32_create(fat32_fs_t *fs, const char *path, fat32_file_t *file)
         while (*p == '/') p++;
         if (fname[0] == 0 || str_eq_ci(fname, ".") || str_eq_ci(fname, ".."))
             return -2;
-
+        if (*p == 0) {
+            *parent_clus_out = parent_clus;
+            return 0;
+        }
         slot_find_ctx_t hit;
         mem_zero(&hit, sizeof(hit));
         hit.want_name  = fname;
@@ -1039,21 +1046,16 @@ int fat32_create(fat32_fs_t *fs, const char *path, fat32_file_t *file)
         int rc = find_slot_in_dir(fs, parent_clus, &hit);
         if (rc < 0)
             return -1;
-
-        if (*p == 0) {
-            if (rc > 0) {
-                if (hit.ent.attr & 0x10u)
-                    return -4; // Path is an existing directory
-                if (fat32_delete_recursive(fs, path) < 0)
-                    return -5;
-            }
-            break;
-        }
         if (rc == 0 || (hit.ent.attr & 0x10u) == 0u)
-            return -3; // Parent dir missing
+            return -3;
         parent_clus = hit.ent.first_cluster;
     }
+}
 
+static int alloc_and_write_dirent(fat32_fs_t *fs, uint32_t parent_clus, const char *fname,
+                                  uint8_t attr, uint32_t first_clus, uint32_t size,
+                                  fat_slot_t *sfn_slot_out)
+{
     uint32_t flen = 0u;
     while (fname[flen]) flen++;
     uint8_t n_lfn = (uint8_t)((flen + 12u) / 13u);
@@ -1066,21 +1068,176 @@ int fat32_create(fat32_fs_t *fs, const char *path, fat32_file_t *file)
     fat_slot_t slots[21];
     if (alloc_dir_slots(fs, parent_clus, (uint8_t)(n_lfn + 1u), slots) < 0)
         return -6;
-    if (write_dir_entries(fs, slots, n_lfn, fname, flen, sfn) < 0)
+    if (write_dir_entries(fs, slots, n_lfn, fname, flen, sfn, attr, first_clus, size) < 0)
         return -6;
+    if (sfn_slot_out)
+        *sfn_slot_out = slots[n_lfn];
+    return 0;
+}
+
+int fat32_create(fat32_fs_t *fs, const char *path, fat32_file_t *file)
+{
+    if (!fs || !fs->mounted || !fs->write_fn || !path || !file)
+        return -1;
+
+    uint32_t parent_clus = 0u;
+    char fname[FAT_MAX_NAME];
+    int wrc = walk_parent_and_leaf(fs, path, &parent_clus, fname);
+    if (wrc < 0)
+        return wrc;
+
+    slot_find_ctx_t hit;
+    mem_zero(&hit, sizeof(hit));
+    hit.want_name  = fname;
+    hit.match_mode = 1;
+    int rc = find_slot_in_dir(fs, parent_clus, &hit);
+    if (rc < 0)
+        return -1;
+    if (rc > 0) {
+        if (hit.ent.attr & 0x10u)
+            return -4; // Path is an existing directory
+        if (fat32_delete_recursive(fs, path) < 0)
+            return -5;
+    }
+
+    fat_slot_t sfn_slot;
+    int crc = alloc_and_write_dirent(fs, parent_clus, fname, 0x20u, 0u, 0u, &sfn_slot);
+    if (crc < 0)
+        return crc;
 
     mem_zero(file, sizeof(*file));
-    file->dirent_lba = slots[n_lfn].lba;
-    file->dirent_idx = slots[n_lfn].idx;
+    file->dirent_lba = sfn_slot.lba;
+    file->dirent_idx = sfn_slot.idx;
     file->writing    = 1u;
     return 0;
 }
 
-static int flush_write_sector(fat32_fs_t *fs, fat32_file_t *file, uint32_t valid_bytes)
+int fat32_mkdir(fat32_fs_t *fs, const char *path)
 {
-    if (valid_bytes < 512u)
-        mem_zero(file->sec_buf + valid_bytes, 512u - valid_bytes);
-    uint32_t sec_idx = (file->pos / 512u) % fs->sec_per_clus;
+    if (!fs || !fs->mounted || !fs->write_fn || !path)
+        return -1;
+
+    const char *p = path;
+    while (*p == '/') p++;
+    if (*p == 0)
+        return 0;
+
+    uint32_t parent_clus = fs->is_fat32 ? fs->root_clus : 0u;
+    for (;;) {
+        char comp[FAT_MAX_NAME];
+        uint32_t n = 0u;
+        while (*p && *p != '/' && n + 1u < FAT_MAX_NAME)
+            comp[n++] = *p++;
+        comp[n] = 0;
+        while (*p == '/') p++;
+        if (comp[0] == 0 || str_eq_ci(comp, ".") || str_eq_ci(comp, ".."))
+            return -2;
+
+        slot_find_ctx_t hit;
+        mem_zero(&hit, sizeof(hit));
+        hit.want_name  = comp;
+        hit.match_mode = 1;
+        int rc = find_slot_in_dir(fs, parent_clus, &hit);
+        if (rc < 0)
+            return -1;
+        if (rc > 0) {
+            if ((hit.ent.attr & 0x10u) == 0u)
+                return -4; // Existing regular file blocks directory creation
+            parent_clus = hit.ent.first_cluster;
+            if (*p == 0)
+                return 0;
+            continue;
+        }
+
+        uint32_t dir_c = alloc_cluster(fs);
+        if (dir_c == 0u)
+            return -6;
+        if (zero_cluster(fs, dir_c) < 0) {
+            (void)free_cluster_chain(fs, dir_c);
+            return -6;
+        }
+
+        uint8_t sec[512];
+        mem_zero(sec, sizeof(sec));
+        mem_copy(sec + 0,  ".          ", 11u);
+        sec[11] = 0x10u;
+        wr16le(sec + 20, fs->is_fat32 ? (uint16_t)(dir_c >> 16) : 0u);
+        wr16le(sec + 26, (uint16_t)(dir_c & 0xFFFFu));
+
+        uint32_t dotdot_c = (parent_clus == (fs->is_fat32 ? fs->root_clus : 0u)) ? 0u : parent_clus;
+        mem_copy(sec + 32, "..         ", 11u);
+        sec[32 + 11] = 0x10u;
+        wr16le(sec + 32 + 20, fs->is_fat32 ? (uint16_t)(dotdot_c >> 16) : 0u);
+        wr16le(sec + 32 + 26, (uint16_t)(dotdot_c & 0xFFFFu));
+
+        if (fs->write_fn(fs->ctx, clus_to_lba(fs, dir_c), 1u, sec) < 0 ||
+            alloc_and_write_dirent(fs, parent_clus, comp, 0x10u, dir_c, 0u, 0) < 0) {
+            (void)free_cluster_chain(fs, dir_c);
+            return -6;
+        }
+
+        parent_clus = dir_c;
+        if (*p == 0)
+            return 0;
+    }
+}
+
+int fat32_move(fat32_fs_t *fs, const char *src_path, const char *dst_path)
+{
+    if (!fs || !fs->mounted || !fs->write_fn || !src_path || !dst_path)
+        return -1;
+
+    uint32_t src_parent = 0u, dst_parent = 0u;
+    char src_name[FAT_MAX_NAME], dst_name[FAT_MAX_NAME];
+    int wsrc = walk_parent_and_leaf(fs, src_path, &src_parent, src_name);
+    if (wsrc < 0)
+        return wsrc;
+    int wdst = walk_parent_and_leaf(fs, dst_path, &dst_parent, dst_name);
+    if (wdst < 0)
+        return wdst;
+
+    if (src_parent == dst_parent && str_eq_ci(src_name, dst_name))
+        return 0;
+
+    slot_find_ctx_t src_hit;
+    mem_zero(&src_hit, sizeof(src_hit));
+    src_hit.want_name  = src_name;
+    src_hit.match_mode = 1;
+    int rc = find_slot_in_dir(fs, src_parent, &src_hit);
+    if (rc < 0)
+        return -1;
+    if (rc == 0)
+        return -3;
+    if (src_hit.ent.attr & 0x10u)
+        return -4; // Regular files only
+
+    slot_find_ctx_t dst_hit;
+    mem_zero(&dst_hit, sizeof(dst_hit));
+    dst_hit.want_name  = dst_name;
+    dst_hit.match_mode = 1;
+    rc = find_slot_in_dir(fs, dst_parent, &dst_hit);
+    if (rc < 0)
+        return -1;
+    if (rc > 0) {
+        if (dst_hit.ent.attr & 0x10u)
+            return -4;
+        if (fat32_delete_recursive(fs, dst_path) < 0)
+            return -5;
+    }
+
+    int crc = alloc_and_write_dirent(fs, dst_parent, dst_name,
+                                     src_hit.ent.attr, src_hit.ent.first_cluster,
+                                     src_hit.ent.size, 0);
+    if (crc < 0)
+        return crc;
+
+    if (mark_slots_deleted(fs, src_hit.slots, src_hit.nslots) < 0)
+        return -5;
+    return 0;
+}
+
+static int ensure_write_cluster(fat32_fs_t *fs, fat32_file_t *file, uint32_t sec_idx)
+{
     if (file->first_cluster == 0u) {
         uint32_t c = alloc_cluster(fs);
         if (c == 0u)
@@ -1095,6 +1252,16 @@ static int flush_write_sector(fat32_fs_t *fs, fat32_file_t *file, uint32_t valid
             return -1;
         file->cur_cluster = nc;
     }
+    return 0;
+}
+
+static int flush_write_sector(fat32_fs_t *fs, fat32_file_t *file, uint32_t valid_bytes)
+{
+    if (valid_bytes < 512u)
+        mem_zero(file->sec_buf + valid_bytes, 512u - valid_bytes);
+    uint32_t sec_idx = (file->pos / 512u) % fs->sec_per_clus;
+    if (ensure_write_cluster(fs, file, sec_idx) < 0)
+        return -1;
     uint32_t lba = clus_to_lba(fs, file->cur_cluster) + sec_idx;
     if (fs->write_fn(fs->ctx, lba, 1u, file->sec_buf) < 0)
         return -1;
@@ -1110,6 +1277,25 @@ int fat32_write(fat32_fs_t *fs, fat32_file_t *file, const void *src, uint32_t le
     const uint8_t *in = (const uint8_t *)src;
     uint32_t written = 0u;
     while (written < len) {
+        if (file->sec_fill == 0u && (len - written) >= 512u) {
+            uint32_t sec_idx = (file->pos / 512u) % fs->sec_per_clus;
+            if (ensure_write_cluster(fs, file, sec_idx) < 0)
+                return -1;
+            uint32_t rem_clus = fs->sec_per_clus - sec_idx;
+            uint32_t n_secs   = (len - written) / 512u;
+            if (n_secs > rem_clus)
+                n_secs = rem_clus;
+            if (n_secs > 8u)
+                n_secs = 8u;
+            uint32_t lba = clus_to_lba(fs, file->cur_cluster) + sec_idx;
+            if (fs->write_fn(fs->ctx, lba, n_secs, in + written) < 0)
+                return -1;
+            uint32_t bytes = n_secs * 512u;
+            file->pos  += bytes;
+            file->size += bytes;
+            written    += bytes;
+            continue;
+        }
         uint32_t room = 512u - file->sec_fill;
         uint32_t take = ((len - written) < room) ? (len - written) : room;
         mem_copy(file->sec_buf + file->sec_fill, in + written, take);

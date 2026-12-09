@@ -375,9 +375,15 @@ static void handle_stream_tags(const uint8_t *buf, uint32_t len)
     if (4u + jlen > len)
         jlen = len - 4u;
     const char *jb = (const char *)(buf + 4u);
-    char title[96], artist[64], full[128];
+    char title[96], artist[64], album[128], full[128];
     int ht = json_get_str(jb, jlen, "title", title, sizeof(title));
     int ha = json_get_str(jb, jlen, "artist", artist, sizeof(artist));
+    int hal = json_get_str(jb, jlen, "album", album, sizeof(album));
+    if (hal >= 0 &&
+        g_api->api_size >= (uint32_t)(__builtin_offsetof(pmod_kernel_api_t, stream_set_album) + sizeof(void *)) &&
+        g_api->stream_set_album) {
+        g_api->stream_set_album(album);
+    }
     if (ht > 0 && ha > 0) {
         uint32_t p = append_str(full, 0u, sizeof(full), artist);
         p = append_str(full, p, sizeof(full), " - ");

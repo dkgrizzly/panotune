@@ -29,6 +29,7 @@ void stream_on_codec_unload(const pmod_codec_ops_t *ops);
 void stream_reset(const char *proto_name, const char *url);
 void stream_set_title(const char *title);
 void stream_set_artist(const char *artist);
+void stream_set_album(const char *album);
 void stream_set_eos(void);
 void stream_set_hint(stream_codec_t codec, uint32_t sample_rate,
                      uint8_t bits, uint8_t channels, uint8_t big_endian);
@@ -53,6 +54,7 @@ const char    *stream_get_proto(void);
 const char    *stream_get_url(void);
 const char    *stream_get_title(void);
 const char    *stream_get_artist(void);
+const char    *stream_get_album(void);
 uint32_t       stream_get_rate(void);
 uint32_t       stream_get_bytes_in(void);
 uint32_t       stream_get_frames_decoded(void);

@@ -63,5 +63,7 @@ int  fat32_create(fat32_fs_t *fs, const char *path, fat32_file_t *file);
 int  fat32_write(fat32_fs_t *fs, fat32_file_t *file, const void *src, uint32_t len);
 int  fat32_close(fat32_fs_t *fs, fat32_file_t *file);
 int  fat32_delete_recursive(fat32_fs_t *fs, const char *path);
+int  fat32_mkdir(fat32_fs_t *fs, const char *path);
+int  fat32_move(fat32_fs_t *fs, const char *src_path, const char *dst_path);
 
 #endif

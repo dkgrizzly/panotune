@@ -134,6 +134,7 @@ typedef struct {
     uint32_t codec_scratch_size;
     int      (*stream_get_mono_mode)(void);
     void     (*stream_set_artist)(const char *artist);
+    void     (*stream_set_album)(const char *album);
 } pmod_kernel_api_t;
 
 typedef struct {
@@ -180,6 +181,9 @@ int  pmod_proto_start(pmod_mgr_t *mgr, const char *proto_name, const char *arg);
 void pmod_proto_stop_all(pmod_mgr_t *mgr);
 void pmod_proto_poll_all(pmod_mgr_t *mgr);
 int  pmod_has_proto(const pmod_mgr_t *mgr, const char *proto_name);
+int  pmod_is_loaded(const pmod_mgr_t *mgr, const char *name);
+int  pmod_slot_has_proto(const pmod_mgr_t *mgr, int slot_idx, const char *proto_name);
+const char *pmod_slot_first_proto(const pmod_mgr_t *mgr, int slot_idx);
 const pmod_codec_ops_t *pmod_codec_find_by_ext(const pmod_mgr_t *mgr, const char *path_or_ext);
 const pmod_codec_ops_t *pmod_codec_find_by_fourcc(const pmod_mgr_t *mgr, const char *fourcc);
 const pmod_codec_ops_t *pmod_codec_probe(const pmod_mgr_t *mgr, const uint8_t *hdr, uint32_t len, int eos);

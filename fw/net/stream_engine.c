@@ -58,6 +58,7 @@ static char g_proto[24];
 static char g_url[160];
 static char g_title[128];
 static char g_artist[128];
+static char g_album[128];
 static int  g_artist_explicit = 0;
 
 static int se_str_eq_ci(const char *a, const char *b)
@@ -277,6 +278,7 @@ void stream_reset(const char *proto_name, const char *url)
     str_copy_safe(g_url, sizeof(g_url), url);
     str_copy_safe(g_title, sizeof(g_title), url && *url ? url : "Idle");
     g_artist[0]       = 0;
+    g_album[0]        = 0;
     g_artist_explicit = 0;
 }
 
@@ -289,6 +291,14 @@ void stream_set_artist(const char *artist)
         g_artist[0]       = 0;
         g_artist_explicit = 0;
     }
+}
+
+void stream_set_album(const char *album)
+{
+    if (album && album[0])
+        str_copy_safe(g_album, sizeof(g_album), album);
+    else
+        g_album[0] = 0;
 }
 
 void stream_set_title(const char *title)
@@ -738,6 +748,7 @@ const char    *stream_get_proto(void)          { return g_proto; }
 const char    *stream_get_url(void)            { return g_url; }
 const char    *stream_get_title(void)          { return g_title; }
 const char    *stream_get_artist(void)         { return g_artist; }
+const char    *stream_get_album(void)          { return g_album; }
 uint32_t       stream_get_rate(void)           { return g_sr; }
 uint32_t       stream_get_bytes_in(void)       { return g_bytes_in; }
 uint32_t       stream_get_frames_decoded(void) { return g_frames_dec; }

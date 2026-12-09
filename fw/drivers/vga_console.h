@@ -23,6 +23,7 @@ typedef struct {
     uint32_t    rate_hz;
     const char *title_str;
     const char *artist_str;
+    const char *album_str;
     const char *url_str;
     uint32_t    now_ms;
     uint8_t     vol;

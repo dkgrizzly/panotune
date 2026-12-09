@@ -70,6 +70,7 @@ static char     g_ws_path[48];
 static char     g_client_id[32];
 static char     g_meta_title[128];
 static char     g_meta_artist[128];
+static char     g_meta_album[128];
 
 static uint8_t  g_unit_priv[32];
 static uint8_t  g_unit_pub[32];
@@ -669,6 +670,9 @@ static void handle_sendspin_json(const char *msg, uint32_t len)
         if (g_api->api_size >= (uint32_t)(__builtin_offsetof(pmod_kernel_api_t, stream_set_artist) + sizeof(void *)) &&
             g_api->stream_set_artist)
             g_api->stream_set_artist(g_meta_artist);
+        if (g_api->api_size >= (uint32_t)(__builtin_offsetof(pmod_kernel_api_t, stream_set_album) + sizeof(void *)) &&
+            g_api->stream_set_album)
+            g_api->stream_set_album(g_meta_album);
         if (g_api->stream_set_title)
             g_api->stream_set_title(g_meta_title[0] ? g_meta_title : "Sendspin Multi-Room");
         if (g_api->stream_set_hint) {
@@ -688,6 +692,7 @@ static void handle_sendspin_json(const char *msg, uint32_t len)
     if (s_eq(mtype, "stream/clear") || s_eq(mtype, "stream/end")) {
         g_stream_active = 0;
         g_have_anchor   = 0;
+        g_meta_album[0] = 0;
         if (g_api->stream_stop)
             g_api->stream_stop();
         return;
@@ -718,13 +723,21 @@ static void handle_sendspin_json(const char *msg, uint32_t len)
     if (s_eq(mtype, "server/state")) {
         char title[128];
         char artist[128];
+        char album[128];
         title[0] = 0;
         artist[0] = 0;
+        album[0] = 0;
         if (json_get_str(msg, len, "artist", artist, sizeof(artist)) > 0) {
             (void)app_str(g_meta_artist, 0u, sizeof(g_meta_artist), artist);
             if (g_api->api_size >= (uint32_t)(__builtin_offsetof(pmod_kernel_api_t, stream_set_artist) + sizeof(void *)) &&
                 g_api->stream_set_artist)
                 g_api->stream_set_artist(g_meta_artist);
+        }
+        if (json_get_str(msg, len, "album", album, sizeof(album)) >= 0) {
+            (void)app_str(g_meta_album, 0u, sizeof(g_meta_album), album);
+            if (g_api->api_size >= (uint32_t)(__builtin_offsetof(pmod_kernel_api_t, stream_set_album) + sizeof(void *)) &&
+                g_api->stream_set_album)
+                g_api->stream_set_album(g_meta_album);
         }
         if (json_get_str(msg, len, "title", title, sizeof(title)) > 0) {
             (void)app_str(g_meta_title, 0u, sizeof(g_meta_title), title);

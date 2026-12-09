@@ -37,6 +37,19 @@ static void clear_halt(usb_device_t *dev, uint8_t ep, uint8_t *dt)
     *dt = 0u;
 }
 
+static void bot_reset_recovery(usb_msc_t *msc)
+{
+    usb_device_t *dev = msc->dev;
+    (void)usb_ctrl_xfer(dev, 0x21u, 0xFFu, 0x0000u, dev->msc_iface, 0, 0u);
+#if !defined(SIM_M4_SELFTEST) && !defined(SIM_M5B_SELFTEST)
+    uint32_t t0 = REG_TIME_US_LO;
+    while ((REG_TIME_US_LO - t0) < 50000u) {
+    }
+#endif
+    clear_halt(dev, dev->msc_ep_in, &dev->msc_dt_in);
+    clear_halt(dev, dev->msc_ep_out, &dev->msc_dt_out);
+}
+
 static int bot_scsi_cmd(usb_msc_t *msc, const uint8_t *cdb, uint8_t cdb_len,
                         void *data, uint32_t data_len, uint8_t dir_in)
 {
@@ -54,18 +67,22 @@ static int bot_scsi_cmd(usb_msc_t *msc, const uint8_t *cdb, uint8_t cdb_len,
 
     int rc = usb_bulk_xfer(dev, dev->msc_ep_out, 0u, dev->msc_mps_out,
                            &dev->msc_dt_out, cbw, 31u);
-    if (rc < 0)
-        return rc;
+    if (rc < 0) {
+        bot_reset_recovery(msc);
+        return -1;
+    }
 
     if (data_len > 0u) {
         uint8_t ep = dir_in ? dev->msc_ep_in : dev->msc_ep_out;
         uint16_t mps = dir_in ? dev->msc_mps_in : dev->msc_mps_out;
         uint8_t *dt = dir_in ? &dev->msc_dt_in : &dev->msc_dt_out;
         rc = usb_bulk_xfer(dev, ep, dir_in, mps, dt, data, data_len);
-        if (rc == -2)
+        if (rc == -2) {
             clear_halt(dev, ep, dt);
-        else if (rc < 0)
-            return rc;
+        } else if (rc < 0 || (!dir_in && rc < (int)data_len)) {
+            bot_reset_recovery(msc);
+            return -1;
+        }
     }
 
     uint8_t csw[13];
@@ -77,8 +94,11 @@ static int bot_scsi_cmd(usb_msc_t *msc, const uint8_t *cdb, uint8_t cdb_len,
         rc = usb_bulk_xfer(dev, dev->msc_ep_in, 1u, dev->msc_mps_in,
                            &dev->msc_dt_in, csw, 13u);
     }
-    if (rc < 13 || rd32le(csw + 0) != 0x53425355u)
+    if (rc < 13 || rd32le(csw + 0) != 0x53425355u ||
+        rd32le(csw + 4) != msc->tag || csw[12] == 2u) {
+        bot_reset_recovery(msc);
         return -1;
+    }
     return (csw[12] == 0u) ? 0 : -(100 + (int)csw[12]);
 }
 
@@ -157,7 +177,13 @@ static int msc_rw_sectors(usb_msc_t *msc, uint32_t lba, uint32_t count, void *bu
             (uint8_t)(chunk >> 8), (uint8_t)(chunk & 0xFFu),
             0u
         };
-        if (bot_scsi_cmd(msc, cdb, 10u, ptr, chunk * 512u, dir_in) < 0)
+        int xrc = -1;
+        for (int attempt = 0; attempt < 2; attempt++) {
+            xrc = bot_scsi_cmd(msc, cdb, 10u, ptr, chunk * 512u, dir_in);
+            if (xrc == 0)
+                break;
+        }
+        if (xrc < 0)
             return -2;
         cur += chunk;
         ptr += chunk * 512u;

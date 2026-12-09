@@ -129,7 +129,7 @@ static void isp_mem_read(uint16_t off, void *dst, uint32_t len)
 static void build_ptd(uint32_t ptd[8], const usb_device_t *dev,
                       uint8_t ep, uint8_t token, uint8_t ep_type,
                       uint16_t mps, uint16_t len, uint8_t dt,
-                      uint16_t pay_off, uint8_t uframe, uint8_t rl)
+                      uint8_t ping, uint16_t pay_off, uint8_t uframe, uint8_t rl)
 {
     uint32_t split = (dev->speed != USB_SPEED_HIGH) ? 1u : 0u;
     uint32_t se    = (dev->speed == USB_SPEED_LOW) ? 2u : 0u;
@@ -157,6 +157,7 @@ static void build_ptd(uint32_t ptd[8], const usb_device_t *dev,
              (((uint32_t)rl & 0xFu) << 25);
 
     ptd[3] = (1u << 31) |
+             (((dev->speed == USB_SPEED_HIGH && token == TOK_OUT) ? ((uint32_t)(ping & 1u) << 26) : 0u)) |
              (((uint32_t)dt & 1u) << 25) |
              (3u << 23) |
              (((uint32_t)rl & 0xFu) << 19);
@@ -173,6 +174,7 @@ static int isp_run_atl(const usb_device_t *dev, uint8_t ep, uint8_t token,
 {
     uint8_t rl = (dev->speed == USB_SPEED_HIGH) ? 15u : 0u;
     uint8_t dt = dt_io ? *dt_io : 0u;
+    uint8_t ping = 0u;
     uint16_t done = 0u;
     uint16_t rem = len;
     uint8_t *buf = (uint8_t *)data;
@@ -181,7 +183,7 @@ static int isp_run_atl(const usb_device_t *dev, uint8_t ep, uint8_t token,
     for (;;) {
         uint32_t ptd[8];
         build_ptd(ptd, dev, ep, token, ep_type, mps, rem, dt,
-                  ISP_ATL_PAY_OFF, 0u, rl);
+                  ping, ISP_ATL_PAY_OFF, 0u, rl);
 
         if (rem > 0u && token != TOK_IN)
             isp_mem_write(ISP_ATL_PAY_OFF, buf + done, rem);
@@ -224,10 +226,13 @@ static int isp_run_atl(const usb_device_t *dev, uint8_t ep, uint8_t token,
 #ifndef SIM_M4_SELFTEST
         delay_us(50u);
 #endif
-        if (timed_out)
-            return -1;
-
         dt = (uint8_t)((dw3 >> 25) & 1u);
+        ping = (uint8_t)((dw3 >> 26) & 1u);
+        if (timed_out) {
+            if (dt_io)
+                *dt_io = dt;
+            return -1;
+        }
         if (dw3 & (1u << 30)) { // Halt (STALL)
             if (dt_io)
                 *dt_io = dt;
@@ -251,7 +256,7 @@ static int isp_run_atl(const usb_device_t *dev, uint8_t ep, uint8_t token,
             break;
         if (len > 0u && rem == 0u)
             break;
-        if ((REG_TIME_US_LO - t_start) > 2000000u) {
+        if ((REG_TIME_US_LO - t_start) > 5000000u) {
             if (dt_io)
                 *dt_io = dt;
             return -1;
@@ -354,7 +359,7 @@ int usb_int_in_arm(usb_device_t *dev)
     uint32_t ptd[8];
     build_ptd(ptd, dev, dev->hid_ep_in & 0x0Fu, TOK_IN, EPT_INT,
               dev->hid_mps_in, dev->hid_mps_in, dev->hid_dt_in,
-              ISP_INT_PAY_OFF, 0x01u, 0u);
+              0u, ISP_INT_PAY_OFF, 0x01u, 0u);
     isp_mem_write(ISP_INT_PTD0_OFF + 4u, &ptd[1], 28u);
     ISP_REG(ISP_INT_PTD0_OFF) = ptd[0];
     ISP_REG(ISP_INT_SKIP) = 0xFFFFFFFEu;

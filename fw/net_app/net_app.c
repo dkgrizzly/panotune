@@ -14,6 +14,7 @@
 #include "fat32.h"
 #include "usb_hid.h"
 #include "pmod_loader.h"
+#include "pmod_usb_mgr.h"
 #include "vga_console.h"
 #include "led_fx.h"
 #include "net_stack.h"
@@ -51,6 +52,7 @@ void *memmove(void *dst, const void *src, size_t n)
 #define GPIO_BASE_RST_MASK (GPIO_ETH_RST_N | GPIO_USB_RST_N | GPIO_UHUB_RST_N)
 
 static pmod_mgr_t     g_pmod;
+static pmod_usb_ctx_t g_pmod_usb;
 static panotune_cfg_t g_cfg;
 static int            g_cfg_valid = 0;
 static int            g_wm_ok     = 0;
@@ -205,22 +207,6 @@ static int str_starts(const char *s, const char *pfx)
     return 1;
 }
 
-static int ends_with_ci(const char *s, const char *sfx)
-{
-    uint32_t sl = 0u, xl = 0u;
-    while (s[sl]) sl++;
-    while (sfx[xl]) xl++;
-    if (xl > sl) return 0;
-    for (uint32_t i = 0u; i < xl; i++) {
-        char a = s[sl - xl + i];
-        char b = sfx[i];
-        if (a >= 'A' && a <= 'Z') a = (char)(a + ('a' - 'A'));
-        if (b >= 'A' && b <= 'Z') b = (char)(b + ('a' - 'A'));
-        if (a != b) return 0;
-    }
-    return 1;
-}
-
 static const char *path_basename(const char *p)
 {
     const char *base = p;
@@ -240,28 +226,6 @@ static int fat_write_msc(void *ctx, uint32_t lba, uint32_t count, const void *bu
     return usb_msc_write_sectors((usb_msc_t *)ctx, lba, count, buf);
 }
 
-static int usb_load_mods_cb(const fat32_dirent_t *ent, void *user)
-{
-    (void)user;
-    if ((ent->attr & 0x10u) == 0u && ends_with_ci(ent->name, ".pmod")) {
-        char mpath[160];
-        uint32_t p = jstr(mpath, 0u, sizeof(mpath), "/panotune/modules/");
-        (void)jstr(mpath, p, sizeof(mpath), ent->name);
-        fat32_file_t f;
-        if (fat32_open(&g_fs, mpath, &f) == 0 && f.size <= HTTP_MAX_BODY_SIZE) {
-            uint8_t *dst = (uint8_t *)HTTP_STAGING_ADDR;
-            int n = fat32_read(&g_fs, &f, dst, f.size);
-            if (n > 0) {
-                int sl = pmod_load(&g_pmod, ent->name, dst, (uint32_t)n);
-                app_log("PMOD ");
-                app_log(ent->name);
-                app_log(sl >= 0 ? " OK\n" : " ERR\n");
-            }
-        }
-    }
-    return 0;
-}
-
 static void usb_mount_storage_and_hid(void)
 {
     memset(&g_msc, 0, sizeof(g_msc));
@@ -273,7 +237,7 @@ static void usb_mount_storage_and_hid(void)
             if (fat32_mount(&g_fs, fat_read_msc, &g_msc) == 0) {
                 fat32_set_write_fn(&g_fs, fat_write_msc);
                 app_log("USB FAT32 MOUNT OK\n");
-                (void)fat32_list_dir(&g_fs, "/panotune/modules", usb_load_mods_cb, 0);
+                pmod_usb_autoload(&g_pmod_usb);
             } else {
                 app_log("USB FAT32 MOUNT FAIL\n");
             }
@@ -357,6 +321,7 @@ static int get_status_json(char *out, uint32_t max_len, void *ctx)
     p = jstr(out, p, max_len, "\",\"rate\":"); p = ji32(out, p, max_len, (int32_t)stream_get_rate());
     p = jstr(out, p, max_len, ",\"title\":\""); p = jesc(out, p, max_len, stream_get_title());
     p = jstr(out, p, max_len, "\",\"artist\":\""); p = jesc(out, p, max_len, stream_get_artist());
+    p = jstr(out, p, max_len, "\",\"album\":\""); p = jesc(out, p, max_len, stream_get_album());
     p = jstr(out, p, max_len, "\",\"url\":\""); p = jesc(out, p, max_len, stream_get_url());
     p = jstr(out, p, max_len, "\",\"vol\":"); p = ji32(out, p, max_len, wm8750_get_volume());
     p = jstr(out, p, max_len, ",\"mute\":"); p = ji32(out, p, max_len, wm8750_get_mute());
@@ -567,6 +532,7 @@ static void init_pmod_net_api(void)
     ext.codec_scratch_size      = CODEC_SCRATCH_SIZE;
     ext.stream_get_mono_mode    = stream_get_mono_mode;
     ext.stream_set_artist       = stream_set_artist;
+    ext.stream_set_album        = stream_set_album;
     pmod_mgr_set_net_api(&g_pmod, &ext);
 }
 
@@ -699,6 +665,7 @@ static void update_vga_display(uint32_t ms_now)
     vs.rate_hz     = stream_get_rate();
     vs.title_str   = stream_get_title();
     vs.artist_str  = stream_get_artist();
+    vs.album_str   = stream_get_album();
     vs.url_str     = stream_get_url();
     vs.now_ms      = ms_now;
     vs.vol         = (uint8_t)wm8750_get_volume();
@@ -1141,14 +1108,37 @@ static int handle_api(const char *method, const char *path, const char *query,
         p = jesc(json_out, p, max_json, g_pmod.codec_name);
         p = jstr(json_out, p, max_json, "\",\"overrides\":");
         p = ji32(json_out, p, max_json, (int32_t)g_pmod.codec_overrides);
-        p = jstr(json_out, p, max_json, "}");
+        p = jstr(json_out, p, max_json, ",\"usb_mounted\":");
+        p = jstr(json_out, p, max_json, g_fs.mounted ? "true" : "false");
+        p = jstr(json_out, p, max_json, ",\"items\":[");
+        pmod_usb_item_t items[PMOD_USB_MAX_LIST];
+        uint32_t icnt = pmod_usb_list(&g_pmod_usb, items, PMOD_USB_MAX_LIST);
+        for (uint32_t i = 0u; i < icnt; i++) {
+            if (p + 180u >= max_json)
+                break;
+            if (i) p = jstr(json_out, p, max_json, ",");
+            p = jstr(json_out, p, max_json, "{\"name\":\"");
+            p = jesc(json_out, p, max_json, items[i].name);
+            p = jstr(json_out, p, max_json, "\",\"loaded\":");
+            p = jstr(json_out, p, max_json, items[i].loaded ? "true" : "false");
+            p = jstr(json_out, p, max_json, ",\"enabled\":");
+            p = jstr(json_out, p, max_json, items[i].enabled ? "true" : "false");
+            p = jstr(json_out, p, max_json, ",\"on_usb\":");
+            p = jstr(json_out, p, max_json, items[i].on_usb ? "true" : "false");
+            p = jstr(json_out, p, max_json, ",\"speaker_proto\":");
+            p = jstr(json_out, p, max_json, items[i].speaker_proto ? "true" : "false");
+            p = jstr(json_out, p, max_json, ",\"size\":");
+            p = ji32(json_out, p, max_json, (int32_t)items[i].size);
+            p = jstr(json_out, p, max_json, "}");
+        }
+        p = jstr(json_out, p, max_json, "]}");
         return (int)p;
     }
 
     if (str_eq(method, "POST") && str_eq(path, "/api/modules/upload")) {
-        char mname[24] = "upload.pmod";
+        char mname[32] = "upload.pmod";
         (void)http_query_get_param(query, "name", mname, sizeof(mname));
-        int rc = pmod_load(&g_pmod, mname, body, body_len);
+        int rc = pmod_usb_handle_upload(&g_pmod_usb, mname, body, body_len);
         if (rc < 0) {
             *status_code_out = 400;
             uint32_t p = jstr(json_out, 0u, max_json, "{\"ok\":false,\"rc\":");
@@ -1160,9 +1150,54 @@ static int handle_api(const char *method, const char *path, const char *query,
         return (int)jstr(json_out, p, max_json, "\"}");
     }
 
+    if (str_eq(method, "POST") && str_eq(path, "/api/modules/enable")) {
+        char mname[32] = "";
+        int32_t en = -1;
+        if (http_json_get_str(jb, "name", mname, sizeof(mname)) < 1) {
+            *status_code_out = 400;
+            return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"bad_name\"}");
+        }
+        if (http_json_get_int(jb, "enable", &en) != 0 && jb) {
+            for (const char *q = jb; *q; q++) {
+                if (str_starts(q, "\"enable\"")) {
+                    const char *c = q + 8;
+                    while (*c == ' ' || *c == ':' || *c == '\t') c++;
+                    if (str_starts(c, "true")) en = 1;
+                    else if (str_starts(c, "false")) en = 0;
+                    break;
+                }
+            }
+        }
+        if (en < 0) {
+            *status_code_out = 400;
+            return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"bad_enable\"}");
+        }
+        int rc = pmod_usb_set_enabled(&g_pmod_usb, mname, en != 0);
+        if (rc < 0) {
+            *status_code_out = 400;
+            uint32_t p = jstr(json_out, 0u, max_json, "{\"ok\":false,\"rc\":");
+            p = ji32(json_out, p, max_json, rc);
+            return (int)jstr(json_out, p, max_json, "}");
+        }
+        return (int)jstr(json_out, 0u, max_json, "{\"ok\":true}");
+    }
+
+    if (str_eq(method, "POST") && str_eq(path, "/api/modules/load")) {
+        char mname[32] = "";
+        int rc = (http_json_get_str(jb, "name", mname, sizeof(mname)) < 1)
+                 ? -1 : pmod_usb_temp_load(&g_pmod_usb, mname);
+        if (rc < 0) {
+            *status_code_out = 400;
+            uint32_t p = jstr(json_out, 0u, max_json, "{\"ok\":false,\"rc\":");
+            p = ji32(json_out, p, max_json, rc);
+            return (int)jstr(json_out, p, max_json, "}");
+        }
+        return (int)jstr(json_out, 0u, max_json, "{\"ok\":true}");
+    }
+
     if (str_eq(method, "POST") && str_eq(path, "/api/modules/unload")) {
-        char mname[24];
-        if (http_json_get_str(jb, "name", mname, sizeof(mname)) < 1 || pmod_unload(&g_pmod, mname) != 0) {
+        char mname[32];
+        if (http_json_get_str(jb, "name", mname, sizeof(mname)) < 1 || pmod_usb_temp_unload(&g_pmod_usb, mname) != 0) {
             *status_code_out = 400;
             return (int)jstr(json_out, 0u, max_json, "{\"ok\":false}");
         }
@@ -1549,7 +1584,7 @@ static void ws_finalize_upload(void)
         p = jstr(msg, p, sizeof(msg), "}");
         (void)http_ws_send_text(conn, msg, p);
     } else if (g_up_kind == 2) {
-        int rc = pmod_load(&g_pmod, g_up_name, (const uint8_t *)HTTP_STAGING_ADDR, g_up_written);
+        int rc = pmod_usb_handle_upload(&g_pmod_usb, g_up_name, (const uint8_t *)HTTP_STAGING_ADDR, g_up_written);
         if (rc < 0) {
             uint32_t p = jstr(msg, 0u, sizeof(msg), "{\"ok\":false,\"error\":\"pmod_load\",\"rc\":");
             p = ji32(msg, p, sizeof(msg), rc);
@@ -1745,6 +1780,31 @@ void app_trap_handler(void)
         REG_GPIO_OUT = GPIO_BASE_RST_MASK | LED_RED_BIT;
 }
 
+static void on_before_pmod_unload(const char *slot_name)
+{
+    int sl = pmod_is_loaded(&g_pmod, slot_name);
+    if (sl < 0)
+        return;
+    for (int p = 0; p < (int)PMOD_MAX_PROTOS; p++) {
+        if (g_pmod.protos[p].active && (int)g_pmod.protos[p].slot_idx == sl &&
+            g_pmod.protos[p].running) {
+            stop_active_streams();
+            break;
+        }
+    }
+}
+
+static void init_pmod_usb_mgr(void)
+{
+    g_pmod_usb.mgr              = &g_pmod;
+    g_pmod_usb.fs               = &g_fs;
+    g_pmod_usb.stage_buf        = (uint8_t *)HTTP_STAGING_ADDR;
+    g_pmod_usb.stage_cap        = HTTP_MAX_BODY_SIZE;
+    g_pmod_usb.load_fn          = pmod_load;
+    g_pmod_usb.on_before_unload = on_before_pmod_unload;
+    g_pmod_usb.log_fn           = app_log;
+}
+
 void app_main(void)
 {
     __asm__ volatile("csrw 0x320, zero");
@@ -1753,6 +1813,7 @@ void app_main(void)
     app_log("PANOTUNE M5b NET RECEIVER START\n");
 
     pmod_mgr_init(&g_pmod, app_log);
+    init_pmod_usb_mgr();
     init_pmod_net_api();
     (void)idt_set_rate_family(0);
     (void)idt_wait_lock(12288u, 300u);
@@ -1806,10 +1867,6 @@ void app_main(void)
         }
     }
 
-#ifndef SIM_M5B_SELFTEST
-    usb_bringup(1);
-#endif
-
     net_init(mac, ip, mask, gw, gw);
     (void)net_udp_bind(5054u, on_udp_ctrl, 0);
 
@@ -1825,6 +1882,9 @@ void app_main(void)
     };
     hops.index_gz_len = g_webui_index_gz_len;
     http_server_init(&hops);
+#if !defined(SIM_M5B_SELFTEST) || defined(SIM_M15_USB)
+    usb_bringup(1);
+#endif
     vga_init();
 
     int announced_ip = 0;

@@ -1,8 +1,8 @@
 # SPEC-012: USB `.pmod` Boot Storage & Exclusive Speaker Protocol Management (M15)
 
-- **Status**: Planned (Milestone 15)
+- **Status**: Complete (Milestone 15, Hardware Verified)
 - **License**: `GPL-3.0-or-later`
-- **Target**: Hazard3 RV32IMC @ 25 MHz + FatFs (`/pmods`, `/pmods-disabled`) + `pmod_loader` + Web UI (`/network`)
+- **Target**: Hazard3 RV32IMC @ 25 MHz + clean-room FAT32 (`/pmods`, `/pmods-disabled`) + `pmod_usb_mgr` + `pmod_loader` + Web UI (`/network`)
 
 ---
 
@@ -51,16 +51,16 @@ Milestone 15 moves persistent `*.pmod` module storage onto the USB drive under `
 - **Per-Module Row UI**:
   - **Enable/Disable Switch**: iOS/Android-style sliding toggle (`enabled`: `true` when residing in `/pmods/`, `false` in `/pmods-disabled/`). Toggling off unloads the module (if loaded) and moves `<name>.pmod` to `/pmods-disabled/`; toggling on moves it to `/pmods/` and loads it.
   - **Single Stateful Load/Unload Button**: Separate from the toggle switch; displays `"Unload"` when loaded in the runtime arena or `"Load"` when unloaded, performing temporary runtime load/unload without changing folder placement.
-- **Planned REST Endpoints**:
-  - `GET /api/modules` — returns both runtime loaded state and USB folder state for every `.pmod`: `{name, kind, loaded, enabled, path, exclusive_group}`.
-  - `POST /api/modules/enable` — `{name, enable: true|false}` (moves file + loads/unloads + disables any conflicting speaker protocol when enabling a speaker protocol).
-  - `POST /api/modules/load` — `{name}` (loads from `/pmods` or `/pmods-disabled` temporarily without moving folders; temporarily unloads conflicting speaker protocol).
-  - `POST /api/modules/unload` — `{name}` (unloads from runtime arena without moving folders).
+- **Implemented REST Endpoints**:
+  - `GET /api/modules` — returns both runtime loaded state and USB folder state alongside `usb_mounted`: `items: [{name, loaded, enabled, on_usb, speaker_proto, size}, ...]` (up to `PMOD_USB_MAX_LIST = 24`).
+  - `POST /api/modules/enable` — JSON `{"name":"...","enable":0|1|true|false}` (moves file via `fat32_move` + loads/unloads + disables any conflicting speaker protocol when enabling a speaker protocol).
+  - `POST /api/modules/load` — JSON `{"name":"..."}` (loads from `/pmods` or `/pmods-disabled` temporarily without moving folders; temporarily unloads conflicting speaker protocol without disabling it).
+  - `POST /api/modules/unload` — JSON `{"name":"..."}` (unloads from runtime arena without moving folders; `pmod_loader.c` reuses slots with first-fit arena reclamation).
 
 ---
 
-## 5. Verification Gates (Planned M15)
+## 5. Verification Gates (Verified M15)
 
-- Host sanitizer tests (`make test-host-san`) covering FatFs rename/move between `/pmods` and `/pmods-disabled`, single speaker-protocol enforcement across `{slimproto, snapcast, sendspin, mpd, rtp_udp}`, exemption of `icecast` and local files, and temporary load vs. persistent enable interactions.
-- Full-SoC Verilator test verifying boot-time `/pmods` auto-loading, toggling enable/disable, temporary `Load` of a disabled speaker protocol unloading (but not disabling) the boot-enabled protocol, and reboot persistence.
-- Live hardware verification on Panologic G1 with USB flash storage and Web UI toggle/button flows.
+- **Host sanitizer tests (`make test-m15-unit` in `test-host-san`)**: `PASS test_m15_unit` under ASan/UBSan + LeakSanitizer verifying `fat32_mkdir`, `fat32_move` (with LFN filenames), upload persistence, single speaker-protocol enforcement across `{slimproto, snapcast, sendspin, mpd, rtp_udp}` while preserving `icecast` and codecs, temporary `Load` vs. persistent `Enable` semantics, reboot autoload, and 20-cycle first-fit arena reuse.
+- **Full-SoC Verilator test (`make test-m15-verilator`, `sim/verilator/tb_soc_m15.cpp`)**: `PASS VERILATOR M15 TEST` exercising boot-time `/pmods` auto-loading (`icecast.pmod`, `snapcast.pmod`, `flac.pmod`), temporary `POST /api/modules/load` on disabled `rtp_udp.pmod`, persistent `POST /api/modules/enable`, and `POST /api/modules/unload` over emulated Ethernet + USB2513 + ISP1761 BOT (`READ(10)`/`WRITE(10)`).
+- **Live G1 hardware verification (4 GB + 500 GB SanDisk USB flash drives)**: Uploaded all 11 `.pmod` modules cleanly (with ISP1760 High-Speed `PING` preservation, BOT Reset Recovery, CSW tag validation, and 8-sector batched FAT32 writes), verified `7` enabled+loaded / `4` disabled, temporary `snapcast.pmod` load leaving `sendspin.pmod` enabled, SPI-flash reboot auto-load restoring all `7` enabled modules while keeping `snapcast.pmod` disabled, persistent enable toggling, and consistent repeated `/api/usb/files` reads.

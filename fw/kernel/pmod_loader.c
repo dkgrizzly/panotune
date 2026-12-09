@@ -366,6 +366,7 @@ void pmod_mgr_set_net_api(pmod_mgr_t *mgr, const pmod_kernel_api_t *net_api)
     mgr->api.codec_scratch_size     = net_api->codec_scratch_size;
     mgr->api.stream_get_mono_mode   = net_api->stream_get_mono_mode;
     mgr->api.stream_set_artist      = net_api->stream_set_artist;
+    mgr->api.stream_set_album       = net_api->stream_set_album;
 }
 
 void pmod_mgr_set_codec_unload_cb(pmod_mgr_t *mgr, void (*cb)(const pmod_codec_ops_t *ops))
@@ -418,6 +419,57 @@ static void patch_j(uint8_t *loc, int32_t off)
     wr32_u(loc, insn);
 }
 
+static void pmod_recompute_arena_next(pmod_mgr_t *mgr)
+{
+    uint32_t hi = PMOD_ARENA_BASE;
+    for (uint32_t i = 0u; i < PMOD_MAX_SLOTS; i++) {
+        if (mgr->slots[i].active) {
+            uint32_t end = mgr->slots[i].base_addr + mgr->slots[i].mem_size;
+            if (end > hi)
+                hi = end;
+        }
+    }
+    mgr->arena_next = hi;
+}
+
+static uint32_t pmod_find_first_fit(const pmod_mgr_t *mgr, uint32_t need_size, uint32_t align)
+{
+    if (align < 16u)
+        align = 16u;
+    uint32_t starts[PMOD_MAX_SLOTS];
+    uint32_t ends[PMOD_MAX_SLOTS];
+    uint32_t cnt = 0u;
+    for (uint32_t i = 0u; i < PMOD_MAX_SLOTS; i++) {
+        if (mgr->slots[i].active && mgr->slots[i].mem_size > 0u) {
+            starts[cnt] = mgr->slots[i].base_addr;
+            ends[cnt]   = mgr->slots[i].base_addr + mgr->slots[i].mem_size;
+            cnt++;
+        }
+    }
+    for (uint32_t i = 0u; i < cnt; i++) {
+        for (uint32_t j = i + 1u; j < cnt; j++) {
+            if (starts[j] < starts[i]) {
+                uint32_t ts = starts[i], te = ends[i];
+                starts[i] = starts[j]; ends[i] = ends[j];
+                starts[j] = ts; ends[j] = te;
+            }
+        }
+    }
+    uint32_t cursor = PMOD_ARENA_BASE;
+    uint32_t limit  = PMOD_ARENA_BASE + PMOD_ARENA_SIZE;
+    for (uint32_t i = 0u; i < cnt; i++) {
+        uint32_t cand = (cursor + align - 1u) & ~(align - 1u);
+        if (cand + need_size <= starts[i] && cand + need_size <= limit)
+            return cand;
+        if (ends[i] > cursor)
+            cursor = ends[i];
+    }
+    uint32_t tail = (cursor + align - 1u) & ~(align - 1u);
+    if (tail + need_size <= limit)
+        return tail;
+    return 0u;
+}
+
 int pmod_load(pmod_mgr_t *mgr, const char *name, const uint8_t *img, uint32_t img_len)
 {
     if (!mgr || !img || img_len < sizeof(pmod_header_t))
@@ -447,7 +499,7 @@ int pmod_load(pmod_mgr_t *mgr, const char *name, const uint8_t *img, uint32_t im
 
     if (name && name[0]) {
         for (int i = 0; i < (int)PMOD_MAX_SLOTS; i++) {
-            if (mgr->slots[i].active && str_eq(mgr->slots[i].name, name)) {
+            if (mgr->slots[i].active && str_eq_ci(mgr->slots[i].name, name)) {
                 (void)pmod_unload(mgr, name);
                 break;
             }
@@ -469,8 +521,24 @@ int pmod_load(pmod_mgr_t *mgr, const char *name, const uint8_t *img, uint32_t im
     for (uint32_t i = 0u; i < 32u; i++)
         sec_base[i] = 0u;
 
-    uint32_t base = (mgr->arena_next + 15u) & ~15u;
-    uint32_t cur  = base;
+    uint32_t max_align = 16u;
+    uint32_t req_size  = 0u;
+    for (uint16_t i = 0u; i < eh->e_shnum; i++) {
+        if ((shdrs[i].sh_flags & SHF_ALLOC) == 0u || shdrs[i].sh_size == 0u)
+            continue;
+        uint32_t align = shdrs[i].sh_addralign ? shdrs[i].sh_addralign : 4u;
+        if (align > max_align && align <= 4096u)
+            max_align = align;
+        req_size = (req_size + align - 1u) & ~(align - 1u);
+        req_size += shdrs[i].sh_size;
+    }
+    if (req_size == 0u)
+        req_size = 16u;
+
+    uint32_t base = pmod_find_first_fit(mgr, req_size, max_align);
+    if (base == 0u)
+        return -9;
+    uint32_t cur = base;
 
     for (uint16_t i = 0u; i < eh->e_shnum; i++) {
         if ((shdrs[i].sh_flags & SHF_ALLOC) == 0u || shdrs[i].sh_size == 0u)
@@ -695,8 +763,10 @@ int pmod_load(pmod_mgr_t *mgr, const char *name, const uint8_t *img, uint32_t im
             }
         }
         sl->active = 0u;
+        pmod_recompute_arena_next(mgr);
         return -16;
     }
+    pmod_recompute_arena_next(mgr);
     return slot_idx;
 }
 
@@ -705,7 +775,7 @@ int pmod_unload(pmod_mgr_t *mgr, const char *name)
     if (!mgr || !name)
         return -1;
     for (int i = 0; i < (int)PMOD_MAX_SLOTS; i++) {
-        if (mgr->slots[i].active && str_eq(mgr->slots[i].name, name)) {
+        if (mgr->slots[i].active && str_eq_ci(mgr->slots[i].name, name)) {
             for (int c = 0; c < (int)PMOD_MAX_CODECS; c++) {
                 pmod_codec_entry_t *ce = &mgr->codecs[c];
                 if (ce->active && ce->slot_idx == (uint8_t)i) {
@@ -728,19 +798,47 @@ int pmod_unload(pmod_mgr_t *mgr, const char *name)
             if (mgr->slots[i].exit_fn)
                 mgr->slots[i].exit_fn();
             mgr->slots[i].active = 0u;
-            int any_active = 0;
-            for (int j = 0; j < (int)PMOD_MAX_SLOTS; j++) {
-                if (mgr->slots[j].active) {
-                    any_active = 1;
-                    break;
-                }
-            }
-            if (!any_active)
-                mgr->arena_next = PMOD_ARENA_BASE;
+            pmod_recompute_arena_next(mgr);
             return 0;
         }
     }
     return -2;
+}
+
+int pmod_is_loaded(const pmod_mgr_t *mgr, const char *name)
+{
+    if (!mgr || !name || !name[0])
+        return -1;
+    for (int i = 0; i < (int)PMOD_MAX_SLOTS; i++) {
+        if (mgr->slots[i].active && str_eq_ci(mgr->slots[i].name, name))
+            return i;
+    }
+    return -1;
+}
+
+int pmod_slot_has_proto(const pmod_mgr_t *mgr, int slot_idx, const char *proto_name)
+{
+    if (!mgr || slot_idx < 0 || slot_idx >= (int)PMOD_MAX_SLOTS || !proto_name)
+        return 0;
+    for (int p = 0; p < (int)PMOD_MAX_PROTOS; p++) {
+        const pmod_proto_entry_t *pe = &mgr->protos[p];
+        if (pe->active && (int)pe->slot_idx == slot_idx && pe->ops && pe->ops->name &&
+            str_eq_ci(pe->ops->name, proto_name))
+            return 1;
+    }
+    return 0;
+}
+
+const char *pmod_slot_first_proto(const pmod_mgr_t *mgr, int slot_idx)
+{
+    if (!mgr || slot_idx < 0 || slot_idx >= (int)PMOD_MAX_SLOTS)
+        return 0;
+    for (int p = 0; p < (int)PMOD_MAX_PROTOS; p++) {
+        const pmod_proto_entry_t *pe = &mgr->protos[p];
+        if (pe->active && (int)pe->slot_idx == slot_idx && pe->ops && pe->ops->name)
+            return pe->ops->name;
+    }
+    return 0;
 }
 
 int pmod_proto_start(pmod_mgr_t *mgr, const char *proto_name, const char *arg)
