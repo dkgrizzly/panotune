@@ -40,6 +40,8 @@
 
 static usb_log_fn_t g_log = 0;
 static uint32_t g_last_dw3 = 0u;
+static uint32_t g_int_active_mask = 0u;
+static uint32_t g_int_done_latch  = 0u;
 
 static void log_str(const char *s)
 {
@@ -162,8 +164,8 @@ static void build_ptd(uint32_t ptd[8], const usb_device_t *dev,
              (3u << 23) |
              (((uint32_t)rl & 0xFu) << 19);
 
-    ptd[4] = (split && ep_type == EPT_INT) ? 0x01u : 0u;
-    ptd[5] = (split && ep_type == EPT_INT) ? 0x1Cu : 0u;
+    ptd[4] = (ep_type == EPT_INT) ? 0x01u : 0u;
+    ptd[5] = (split && ep_type == EPT_INT) ? 0xFFu : 0u;
     ptd[6] = 0u;
     ptd[7] = 0u;
 }
@@ -291,12 +293,14 @@ static int ctrl_xfer_once(const usb_device_t *dev,
     if (rc < 0)
         return rc;
 
+    uint16_t max_chunk = (dev->speed != USB_SPEED_HIGH && dev->ep0_mps > 0u)
+                         ? (uint16_t)dev->ep0_mps : 512u;
     uint16_t rem = wLength;
     uint8_t *p = (uint8_t *)data;
     uint8_t dir_in = (bmRequestType & 0x80u) ? 1u : 0u;
     dt = 1u;
     while (rem > 0u) {
-        uint16_t chunk = (rem > 512u) ? 512u : rem;
+        uint16_t chunk = (rem > max_chunk) ? max_chunk : rem;
         rc = isp_run_atl(dev, 0u, dir_in ? TOK_IN : TOK_OUT, EPT_CTRL,
                          dev->ep0_mps, &dt, p, chunk);
         if (rc < 0)
@@ -352,35 +356,115 @@ int usb_bulk_xfer(usb_device_t *dev, uint8_t ep, uint8_t dir_in,
     return (int)done;
 }
 
-int usb_int_in_arm(usb_device_t *dev)
+static uint8_t calc_int_uframe(const usb_device_t *dev, uint8_t interval)
 {
-    if (!dev->has_hid)
+    if (dev->speed == USB_SPEED_HIGH)
+        return 0x08u;
+    if (interval >= 16u)
+        return 0x40u;
+    if (interval >= 8u)
+        return 0x20u;
+    return 0x08u;
+}
+
+static uint32_t highest_set_bit(uint32_t mask)
+{
+    uint32_t last = 0u;
+    for (uint32_t i = 0u; i < 32u; i++) {
+        if (mask & (1u << i))
+            last = i;
+    }
+    return last;
+}
+
+static const usb_hid_ep_t *get_hid_ep_const(const usb_device_t *dev, uint8_t ep_idx,
+                                            usb_hid_ep_t *fallback)
+{
+    if (ep_idx < dev->hid_ep_count)
+        return &dev->hid_eps[ep_idx];
+    if (ep_idx == 0u && dev->has_hid) {
+        fallback->iface     = dev->hid_iface;
+        fallback->subclass  = 0u;
+        fallback->proto     = dev->hid_proto;
+        fallback->ep_in     = dev->hid_ep_in;
+        fallback->interval  = dev->hid_interval;
+        fallback->dt_in     = dev->hid_dt_in;
+        fallback->mps_in    = dev->hid_mps_in ? dev->hid_mps_in : 8u;
+        fallback->rdesc_len = 0u;
+        return fallback;
+    }
+    return 0;
+}
+
+int usb_int_in_arm_slot(usb_device_t *dev, uint8_t ep_idx, uint8_t slot)
+{
+    if (!dev || slot >= 4u)
         return -1;
+    usb_hid_ep_t fb;
+    const usb_hid_ep_t *ep = get_hid_ep_const(dev, ep_idx, &fb);
+    if (!ep)
+        return -1;
+
+    uint16_t mps = ep->mps_in ? ep->mps_in : 8u;
+    if (mps > 64u)
+        mps = 64u;
+    uint16_t ptd_off = (uint16_t)(ISP_INT_PTD0_OFF + (uint16_t)slot * 32u);
+    uint16_t pay_off = (uint16_t)(ISP_INT_PAY_OFF + (uint16_t)slot * 64u);
+    uint8_t  uframe  = calc_int_uframe(dev, ep->interval);
+
     uint32_t ptd[8];
-    build_ptd(ptd, dev, dev->hid_ep_in & 0x0Fu, TOK_IN, EPT_INT,
-              dev->hid_mps_in, dev->hid_mps_in, dev->hid_dt_in,
-              0u, ISP_INT_PAY_OFF, 0x01u, 0u);
-    isp_mem_write(ISP_INT_PTD0_OFF + 4u, &ptd[1], 28u);
-    ISP_REG(ISP_INT_PTD0_OFF) = ptd[0];
-    ISP_REG(ISP_INT_SKIP) = 0xFFFFFFFEu;
+    build_ptd(ptd, dev, ep->ep_in & 0x0Fu, TOK_IN, EPT_INT,
+              mps, mps, ep->dt_in, 0u, pay_off, uframe, 0u);
+    isp_mem_write((uint16_t)(ptd_off + 4u), &ptd[1], 28u);
+    ISP_REG(ptd_off) = ptd[0];
+
+    g_int_active_mask |= (1u << slot);
+    ISP_REG(ISP_INT_LAST) = highest_set_bit(g_int_active_mask);
+    ISP_REG(ISP_INT_SKIP) = ~g_int_active_mask;
     ISP_REG(ISP_BUFFER_STATUS) |= 0x02u;
     return 0;
 }
 
-int usb_int_in_poll(usb_device_t *dev, void *buf, uint16_t max_len)
+int usb_int_in_poll_slot(usb_device_t *dev, uint8_t ep_idx, uint8_t slot,
+                         void *buf, uint16_t max_len)
 {
-    if (!dev->has_hid)
+    if (!dev || slot >= 4u)
         return -1;
-    if ((ISP_REG16(ISP_INT_DONE) & 1u) == 0u)
+    usb_hid_ep_t fb;
+    if (!get_hid_ep_const(dev, ep_idx, &fb))
+        return -1;
+
+    uint32_t mask = (1u << slot);
+    uint16_t ptd_off = (uint16_t)(ISP_INT_PTD0_OFF + (uint16_t)slot * 32u);
+    uint16_t pay_off = (uint16_t)(ISP_INT_PAY_OFF + (uint16_t)slot * 64u);
+
+    g_int_done_latch |= ISP_REG(ISP_INT_DONE);
+    uint32_t ptd_rb[4] = {0u, 0u, 0u, 0u};
+    int done = ((g_int_done_latch & mask) != 0u);
+#ifndef SIM_M4_SELFTEST
+    if (!done) {
+        isp_mem_read(ptd_off, ptd_rb, 16u);
+        if ((ptd_rb[0] & 1u) == 0u || (ptd_rb[3] & 0x80000000u) == 0u)
+            done = 1;
+    }
+#endif
+    if (!done)
         return 0;
 
-    uint32_t ptd_rb[4];
-    isp_mem_read(ISP_INT_PTD0_OFF, ptd_rb, 16u);
+    g_int_done_latch &= ~mask;
+    isp_mem_read(ptd_off, ptd_rb, 16u);
     uint32_t dw3 = ptd_rb[3];
-    ISP_REG(ISP_INT_SKIP) = 0xFFFFFFFFu;
-    ISP_REG(ISP_INT_PTD0_OFF) = 0u;
 
-    dev->hid_dt_in = (uint8_t)((dw3 >> 25) & 1u);
+    g_int_active_mask &= ~mask;
+    ISP_REG(ISP_INT_SKIP) = ~g_int_active_mask;
+    ISP_REG(ptd_off) = 0u;
+
+    uint8_t dt_next = (uint8_t)((dw3 >> 25) & 1u);
+    if (ep_idx < dev->hid_ep_count)
+        dev->hid_eps[ep_idx].dt_in = dt_next;
+    if (ep_idx == 0u)
+        dev->hid_dt_in = dt_next;
+
     int out_len = 0;
     if (dw3 & (1u << 30)) {
         out_len = -2;
@@ -388,12 +472,22 @@ int usb_int_in_poll(usb_device_t *dev, void *buf, uint16_t max_len)
         uint16_t n = (uint16_t)(dw3 & 0x7FFFu);
         if (n > max_len)
             n = max_len;
-        if (n > 0u)
-            isp_mem_read(ISP_INT_PAY_OFF, buf, n);
+        if (n > 0u && buf)
+            isp_mem_read(pay_off, buf, n);
         out_len = (int)n;
     }
-    (void)usb_int_in_arm(dev);
+    (void)usb_int_in_arm_slot(dev, ep_idx, slot);
     return out_len;
+}
+
+int usb_int_in_arm(usb_device_t *dev)
+{
+    return usb_int_in_arm_slot(dev, 0u, 0u);
+}
+
+int usb_int_in_poll(usb_device_t *dev, void *buf, uint16_t max_len)
+{
+    return usb_int_in_poll_slot(dev, 0u, 0u, buf, max_len);
 }
 
 // -----------------------------------------------------------------------------
@@ -482,6 +576,7 @@ static int enum_usb_dev(usb_bus_state_t *bus, uint8_t speed,
 
     uint8_t cfg_val = cfg[5];
     uint8_t cur_cls = 0u, cur_sub = 0u, cur_prt = 0u, cur_if = 0u;
+    uint16_t cur_hid_rdesc_len = 0u;
     uint32_t pos = 0u;
     while ((pos + 2u) <= tot) {
         uint8_t dlen  = cfg[pos];
@@ -493,8 +588,12 @@ static int enum_usb_dev(usb_bus_state_t *bus, uint8_t speed,
             cur_cls = cfg[pos + 5u];
             cur_sub = cfg[pos + 6u];
             cur_prt = cfg[pos + 7u];
+            cur_hid_rdesc_len = 0u;
             if (cur_cls == 0x09u)
                 dev->is_hub = 1u;
+        } else if (dtype == 0x21u && dlen >= 9u && cur_cls == 0x03u) {
+            if (cfg[pos + 6u] == 0x22u)
+                cur_hid_rdesc_len = (uint16_t)cfg[pos + 7u] | ((uint16_t)cfg[pos + 8u] << 8);
         } else if (dtype == 5u && dlen >= 7u) {
             uint8_t ep_addr = cfg[pos + 2u];
             uint8_t bm_attr = cfg[pos + 3u] & 3u;
@@ -512,12 +611,25 @@ static int enum_usb_dev(usb_bus_state_t *bus, uint8_t speed,
                     dev->msc_mps_out = mps ? mps : 512u;
                 }
             } else if (cur_cls == 0x03u && bm_attr == 3u && (ep_addr & 0x80u)) {
-                dev->has_hid      = 1u;
-                dev->hid_iface    = cur_if;
-                dev->hid_proto    = cur_prt;
-                dev->hid_ep_in    = ep_addr;
-                dev->hid_mps_in   = mps ? mps : 8u;
-                dev->hid_interval = ivl;
+                if (dev->hid_ep_count < USB_MAX_HID_EPS) {
+                    usb_hid_ep_t *hep = &dev->hid_eps[dev->hid_ep_count++];
+                    hep->iface     = cur_if;
+                    hep->subclass  = cur_sub;
+                    hep->proto     = cur_prt;
+                    hep->ep_in     = ep_addr;
+                    hep->interval  = ivl;
+                    hep->dt_in     = 0u;
+                    hep->mps_in    = mps ? mps : 8u;
+                    hep->rdesc_len = cur_hid_rdesc_len;
+                }
+                if (!dev->has_hid || (cur_prt == 1u && dev->hid_proto != 1u)) {
+                    dev->has_hid      = 1u;
+                    dev->hid_iface    = cur_if;
+                    dev->hid_proto    = cur_prt;
+                    dev->hid_ep_in    = ep_addr;
+                    dev->hid_mps_in   = mps ? mps : 8u;
+                    dev->hid_interval = ivl;
+                }
             }
         }
         pos += dlen;
@@ -658,6 +770,10 @@ static int enum_usb_dev(usb_bus_state_t *bus, uint8_t speed,
 
 int usb_scan_bus(usb_bus_state_t *bus)
 {
+    g_int_active_mask = 0u;
+    g_int_done_latch  = 0u;
+    ISP_REG(ISP_INT_SKIP) = 0xFFFFFFFFu;
+    ISP_REG(ISP_BUFFER_STATUS) &= ~0x02u;
     bus->dev_count = 0u;
     bus->msc_idx   = -1;
     bus->hid_idx   = -1;

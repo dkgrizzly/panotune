@@ -657,7 +657,13 @@ test-img-unit: $(BUILD_DIR)
 		-o $(BUILD_DIR)/test_img_unit
 	$(HOST_SAN_ENV) $(BUILD_DIR)/test_img_unit
 
-test-host-san: test-m3-codecs test-m5b-unit test-m6-unit test-m9-unit test-m10-unit test-m11-unit test-m12a-unit test-m12b-unit test-m12c-unit test-m13-unit test-m14-unit test-m15-unit test-img-unit
+test-hid-unit: $(BUILD_DIR)
+	gcc -O2 -Wall -Werror $(HOST_SAN_FLAGS) -Ifw/drivers \
+		tools/test_hid_unit.c fw/drivers/usb_hid.c \
+		-o $(BUILD_DIR)/test_hid_unit
+	$(HOST_SAN_ENV) $(BUILD_DIR)/test_hid_unit
+
+test-host-san: test-m3-codecs test-m5b-unit test-m6-unit test-m9-unit test-m10-unit test-m11-unit test-m12a-unit test-m12b-unit test-m12c-unit test-m13-unit test-m14-unit test-m15-unit test-img-unit test-hid-unit
 
 test-m14-unit: $(BUILD_DIR)
 	gcc -std=gnu11 -O2 -Wall -Werror $(HOST_SAN_FLAGS) -DPMOD_HOST_TEST -Ifw/kernel -Ifw/drivers \

@@ -418,7 +418,10 @@ struct VirtualIsp1761 {
                         xferred = len;
                     } else if (tok == 1) { // IN
                         xferred = (int)((ctrl_reply.size() < len) ? ctrl_reply.size() : len);
-                        if (xferred > 0) std::memcpy(&sram[poff], ctrl_reply.data(), xferred);
+                        if (xferred > 0) {
+                            std::memcpy(&sram[poff], ctrl_reply.data(), xferred);
+                            ctrl_reply.erase(ctrl_reply.begin(), ctrl_reply.begin() + xferred);
+                        }
                     } else {
                         xferred = len;
                     }

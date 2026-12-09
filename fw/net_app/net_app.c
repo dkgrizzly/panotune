@@ -383,10 +383,8 @@ static void usb_mount_storage_and_hid(void)
             app_log("USB MSC INIT FAIL\n");
         }
     }
-    if (g_usb.hid_idx >= 0) {
-        if (usb_hid_init(&g_hid, &g_usb.devs[g_usb.hid_idx]) == 0)
-            app_log("USB HID READY\n");
-    }
+    if (usb_hid_init_bus(&g_hid, &g_usb) == 0)
+        app_log("USB HID READY\n");
 }
 
 static void usb_bringup(int full_init)
@@ -417,6 +415,8 @@ static int usb_stream_pump(void)
     return 1;
 }
 
+static void stop_active_streams(void);
+
 static int usb_hid_service(void)
 {
     if (!g_hid.ready)
@@ -430,6 +430,13 @@ static int usb_hid_service(void)
         stream_state_t st = stream_get_state();
         if (st == STREAM_PAUSED) stream_pause(0);
         else if (st == STREAM_PLAYING || st == STREAM_BUFFERING) stream_pause(1);
+    } else if (ev == HID_EV_PLAY) {
+        if (stream_get_state() == STREAM_PAUSED) stream_pause(0);
+    } else if (ev == HID_EV_PAUSE) {
+        stream_state_t st = stream_get_state();
+        if (st == STREAM_PLAYING || st == STREAM_BUFFERING) stream_pause(1);
+    } else if (ev == HID_EV_STOP) {
+        stop_active_streams();
     } else if (ev == HID_EV_VOL_UP) {
         g_vol = (g_vol <= 95u) ? (uint8_t)(g_vol + 5u) : 100u;
         (void)wm8750_set_volume(g_vol);
@@ -2828,6 +2835,51 @@ static void on_udp_ctrl(uint32_t src_ip, uint16_t src_port,
                 tpay = jstr(o, tpay, mx, " hid="); tpay = ji32(o, tpay, mx, g_hid.ready);
                 tpay = jstr(o, tpay, mx, " blocks="); tpay = ji32(o, tpay, mx, g_msc.ready ? (int32_t)g_msc.block_count : 0);
                 tpay = jstr(o, tpay, mx, "\n");
+            } else if (str_eq(cbuf, "usb hid")) {
+                char *o = (char *)(rsp + 16);
+                uint32_t mx = sizeof(rsp) - 16u;
+                uint32_t p = jstr(o, 0u, mx, "slots=");
+                p = ji32(o, p, mx, (int32_t)g_hid.slot_count);
+                p = jstr(o, p, mx, " evs="); p = ji32(o, p, mx, (int32_t)g_hid.ev_count);
+                p = jstr(o, p, mx, " last_ev="); p = ji32(o, p, mx, (int32_t)g_hid.last_ev);
+                p = jstr(o, p, mx, "\n");
+                for (uint8_t si = 0u; si < g_hid.slot_count; si++) {
+                    const hid_slot_t *s = &g_hid.slots[si];
+                    const usb_device_t *sd = s->dev;
+                    const usb_hid_ep_t *se = (sd && s->ep_idx < sd->hid_ep_count)
+                                             ? &sd->hid_eps[s->ep_idx] : 0;
+                    p = jstr(o, p, mx, "s"); p = ji32(o, p, mx, (int32_t)si);
+                    p = jstr(o, p, mx, " addr="); p = ji32(o, p, mx, sd ? (int32_t)sd->addr : -1);
+                    p = jstr(o, p, mx, " vid="); p = jhex(o, p, mx, sd ? sd->vid : 0u, 4);
+                    p = jstr(o, p, mx, " pid="); p = jhex(o, p, mx, sd ? sd->pid : 0u, 4);
+                    p = jstr(o, p, mx, " if="); p = ji32(o, p, mx, se ? (int32_t)se->iface : -1);
+                    p = jstr(o, p, mx, " ep="); p = jhex(o, p, mx, se ? se->ep_in : 0u, 2);
+                    p = jstr(o, p, mx, " spd="); p = ji32(o, p, mx, sd ? (int32_t)sd->speed : -1);
+                    p = jstr(o, p, mx, " mode="); p = ji32(o, p, mx, (int32_t)s->mode);
+                    p = jstr(o, p, mx, " maps="); p = ji32(o, p, mx, (int32_t)s->map_count);
+                    p = jstr(o, p, mx, " rx="); p = ji32(o, p, mx, (int32_t)s->rx_count);
+                    p = jstr(o, p, mx, " raw=");
+                    uint8_t nraw = (s->last_len > 8u) ? 8u : s->last_len;
+                    for (uint8_t bi = 0u; bi < nraw; bi++)
+                        p = jhex(o, p, mx, s->last_raw[bi], 2);
+                    p = jstr(o, p, mx, "\n");
+                }
+                for (uint8_t di = 0u; di < g_usb.dev_count && di < USB_MAX_DEVS; di++) {
+                    const usb_device_t *ud = &g_usb.devs[di];
+                    for (uint8_t ei = 0u; ei < ud->hid_ep_count; ei++) {
+                        const usb_hid_ep_t *ep = &ud->hid_eps[ei];
+                        p = jstr(o, p, mx, "ep_info: d"); p = ji32(o, p, mx, (int32_t)ud->addr);
+                        p = jstr(o, p, mx, " if="); p = ji32(o, p, mx, (int32_t)ep->iface);
+                        p = jstr(o, p, mx, " sub="); p = ji32(o, p, mx, (int32_t)ep->subclass);
+                        p = jstr(o, p, mx, " prt="); p = ji32(o, p, mx, (int32_t)ep->proto);
+                        p = jstr(o, p, mx, " ep="); p = jhex(o, p, mx, ep->ep_in, 2);
+                        p = jstr(o, p, mx, " mps="); p = ji32(o, p, mx, (int32_t)ep->mps_in);
+                        p = jstr(o, p, mx, " rlen="); p = ji32(o, p, mx, (int32_t)ep->rdesc_len);
+                        p = jstr(o, p, mx, " rrc="); p = ji32(o, p, mx, (int32_t)ep->rdesc_rc);
+                        p = jstr(o, p, mx, "\n");
+                    }
+                }
+                tpay = p;
             } else if (str_eq(cbuf, "usb rescan")) {
                 if (g_usb_playing) stop_active_streams();
                 usb_bringup(0);

@@ -10,9 +10,22 @@
 #define USB_SPEED_LOW  1u
 #define USB_SPEED_HIGH 2u
 
-#define USB_MAX_DEVS   12u
+#define USB_MAX_DEVS    12u
+#define USB_MAX_HID_EPS 4u
 
 typedef void (*usb_log_fn_t)(const char *s);
+
+typedef struct {
+    uint8_t  iface;
+    uint8_t  subclass;
+    uint8_t  proto;
+    uint8_t  ep_in;
+    uint8_t  interval;
+    uint8_t  dt_in;
+    uint16_t mps_in;
+    uint16_t rdesc_len;
+    int16_t  rdesc_rc;
+} usb_hid_ep_t;
 
 typedef struct {
     uint8_t  addr;
@@ -37,14 +50,16 @@ typedef struct {
     uint8_t  msc_dt_in;
     uint8_t  msc_dt_out;
 
-    // HID interface (if has_hid)
-    uint8_t  has_hid;
-    uint8_t  hid_iface;
-    uint8_t  hid_proto;
-    uint8_t  hid_ep_in;
-    uint16_t hid_mps_in;
-    uint8_t  hid_interval;
-    uint8_t  hid_dt_in;
+    // HID interface(s) (legacy first/boot fields + full multi-endpoint array)
+    uint8_t      has_hid;
+    uint8_t      hid_iface;
+    uint8_t      hid_proto;
+    uint8_t      hid_ep_in;
+    uint16_t     hid_mps_in;
+    uint8_t      hid_interval;
+    uint8_t      hid_dt_in;
+    uint8_t      hid_ep_count;
+    usb_hid_ep_t hid_eps[USB_MAX_HID_EPS];
 } usb_device_t;
 
 typedef struct {
@@ -72,6 +87,9 @@ int usb_ctrl_xfer(const usb_device_t *dev,
 int usb_bulk_xfer(usb_device_t *dev, uint8_t ep, uint8_t dir_in,
                   uint16_t mps, uint8_t *dt_io, void *data, uint32_t len);
 
+int usb_int_in_arm_slot(usb_device_t *dev, uint8_t ep_idx, uint8_t slot);
+int usb_int_in_poll_slot(usb_device_t *dev, uint8_t ep_idx, uint8_t slot,
+                         void *buf, uint16_t max_len);
 int usb_int_in_arm(usb_device_t *dev);
 int usb_int_in_poll(usb_device_t *dev, void *buf, uint16_t max_len);
 

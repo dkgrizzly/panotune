@@ -45,6 +45,9 @@ void ui_on_hid_event(standalone_ui_t *ui, hid_event_t ev)
 {
     switch (ev) {
         case HID_EV_PLAY_PAUSE: toggle_play(ui); break;
+        case HID_EV_PLAY:       if (ui->play_state == UI_PLAY_PAUSED) toggle_play(ui); break;
+        case HID_EV_PAUSE:      if (ui->play_state == UI_PLAY_PLAYING) toggle_play(ui); break;
+        case HID_EV_STOP:       if (ui->play_state != UI_PLAY_STOPPED) ui->play_state = UI_PLAY_STOPPED; break;
         case HID_EV_NEXT:       next_track(ui); break;
         case HID_EV_PREV:       prev_track(ui); break;
         case HID_EV_VOL_UP:     if (ui->volume <= 95u) ui->volume += 5u; break;
