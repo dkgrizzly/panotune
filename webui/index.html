@@ -27,10 +27,14 @@ body{margin:0;background:var(--bg);color:var(--fg);padding:16px}
 .wrap.pg-cfg.no-net #c-mod{grid-row:1 / span 2}
 .wrap.pg-files #c-now{grid-column:1;grid-row:1}
 .wrap.pg-files #c-usb{grid-column:2 / span 2;grid-row:1}
+.wrap.pg-pl{grid-template-rows:max-content 1fr}
+.wrap.pg-pl #c-now{grid-column:1;grid-row:1}
+.wrap.pg-pl #c-pl-list{grid-column:1;grid-row:2}
+.wrap.pg-pl #c-pl-edit{grid-column:2 / span 2;grid-row:1 / span 2}
 .wrap.pg-diag #c-diag{grid-column:1 / -1}
 @media (max-width:899px){
-  .wrap,.wrap.pg-main,.wrap.pg-cfg,.wrap.pg-cfg.no-net,.wrap.pg-files,.wrap.pg-diag{grid-template-columns:1fr;grid-template-rows:auto}
-  .wrap.pg-main>.card,.wrap.pg-cfg>.card,.wrap.pg-files>.card,.wrap.pg-diag>.card,.span2{grid-column:auto;grid-row:auto}
+  .wrap,.wrap.pg-main,.wrap.pg-cfg,.wrap.pg-cfg.no-net,.wrap.pg-files,.wrap.pg-pl,.wrap.pg-diag{grid-template-columns:1fr;grid-template-rows:auto}
+  .wrap.pg-main>.card,.wrap.pg-cfg>.card,.wrap.pg-files>.card,.wrap.pg-pl>.card,.wrap.pg-diag>.card,.span2{grid-column:auto;grid-row:auto}
   .wrap.pg-main #c-art{order:1}
   .wrap.pg-main #c-now{order:2}
   .wrap.pg-main #c-aud{order:3}
@@ -41,6 +45,9 @@ body{margin:0;background:var(--bg);color:var(--fg);padding:16px}
   .wrap.pg-cfg #c-mod{order:4}
   .wrap.pg-files #c-now{order:1}
   .wrap.pg-files #c-usb{order:2}
+  .wrap.pg-pl #c-now{order:1}
+  .wrap.pg-pl #c-pl-list{order:2}
+  .wrap.pg-pl #c-pl-edit{order:3}
 }
 header{max-width:960px;margin:0 auto 14px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px}
 h1{font-size:1.25rem;margin:0;color:var(--acc);display:flex;align-items:center;gap:6px}
@@ -91,6 +98,13 @@ nav a.act{color:var(--fg);background:#1e293b;border-color:var(--bd)}
 .bdg-cod{color:#fde047;border-color:#a16207;background:#2b2109}
 .modctl{display:flex;align-items:center;gap:8px;flex-shrink:0}
 .modbtn{min-width:74px;text-align:center}
+.usbchk{width:auto;margin:0;accent-color:var(--acc);cursor:pointer;flex-shrink:0}
+.usblbl{display:flex;align-items:center;gap:8px;min-width:0;overflow:hidden}
+.plbar{border-top:1px solid var(--bd);margin-top:8px;padding-top:8px}
+.plact{background:rgba(56,189,248,.09);border-color:rgba(56,189,248,.35);padding-left:6px;padding-right:6px;border-radius:6px}
+.minbtn{padding:3px 8px;font-size:.8rem}
+.bdg-usb{color:#86efac;border-color:#15803d;background:#0d2a1b}
+.bdg-http{color:#7dd3fc;border-color:#0369a1;background:#0c293a}
 </style>
 </head>
 <body>
@@ -101,6 +115,7 @@ nav a.act{color:var(--fg);background:#1e293b;border-color:var(--bd)}
       <a id="nav-main" href="/">Player</a>
       <a id="nav-cfg" href="/configuration">General Configuration</a>
       <a id="nav-files" href="/files">USB Files</a>
+      <a id="nav-pl" href="/playlists">Playlists</a>
       <a id="nav-ls" href="/lightshow">Lightshow</a>
     </nav>
   </div>
@@ -119,13 +134,16 @@ nav a.act{color:var(--fg);background:#1e293b;border-color:var(--bd)}
       <div class="mr"><span>Title:</span><div class="mq"><strong id="title">Idle</strong></div></div>
       <div class="mr"><span>Artist:</span><div class="mq"><span id="artist">-</span></div></div>
       <div class="mr"><span>Source:</span><div class="mq"><span id="src">http://panotune.local/</span></div></div>
+      <div id="pl-now-row" class="mr hd"><span>Playlist:</span><div class="mq"><span id="pl-now">-</span></div></div>
       <div>Protocol: <span id="proto">-</span></div>
       <div>Codec: <span id="codec">-</span> @ <span id="rate">0</span> Hz</div>
     </div>
     <div class="row">
+      <button id="btn-prev" class="hd" onclick="post('/api/playlists/play',{action:'prev'})">Prev</button>
       <button class="pri" onclick="post('/api/transport',{action:'play'})">Play</button>
       <button onclick="post('/api/transport',{action:'pause'})">Pause</button>
       <button onclick="post('/api/transport',{action:'stop'})">Stop</button>
+      <button id="btn-next" class="hd" onclick="post('/api/playlists/play',{action:'next'})">Next</button>
     </div>
   </section>
 
@@ -257,7 +275,64 @@ nav a.act{color:var(--fg);background:#1e293b;border-color:var(--bd)}
     </div>
     <div class="row"><div class="bar"><div id="usbupbar" class="fill"></div></div></div>
     <div id="usbupstat" class="meta"></div>
+    <div id="usb-pl-bar" class="plbar">
+      <div class="row">
+        <button class="minbtn" onclick="selectAllUsb()">Select All</button>
+        <button class="minbtn" onclick="clearSelUsb()">Clear</button>
+        <span id="usbselcnt" class="pill">0 selected</span>
+        <select id="usbplsel" style="flex:1;min-width:130px" onchange="onUsbPlSel()">
+          <option value="">-- New Playlist --</option>
+        </select>
+        <input id="usbplnew" maxlength="47" placeholder="New playlist name..." style="flex:1;min-width:130px">
+        <button class="pri" onclick="addSelToPlaylist()">Add to Playlist</button>
+      </div>
+      <div id="usbplstat" class="meta"></div>
+    </div>
     <ul id="usblist"></ul>
+  </section>
+
+  <section id="c-pl-list" class="card hd">
+    <h2>Playlists</h2>
+    <div class="row">
+      <input id="plnewname" maxlength="47" placeholder="New playlist name..." style="flex:1">
+      <button class="pri" onclick="createPlaylist()">Create</button>
+    </div>
+    <div id="plliststat" class="meta"></div>
+    <ul id="pllist"></ul>
+  </section>
+
+  <section id="c-pl-edit" class="card span2 hd">
+    <div class="row" style="justify-content:space-between;margin-top:0">
+      <h2 id="ple-hdr" style="margin:0">Playlist Editor</h2>
+      <div class="acts">
+        <button id="plrenbtn" class="minbtn hd" onclick="showPlRename(1)">Rename</button>
+      </div>
+    </div>
+    <div id="pl-ren-row" class="row hd">
+      <input id="plreninp" maxlength="47" placeholder="Playlist name..." style="flex:1">
+      <button class="pri" onclick="renameCurPlaylist()">Apply</button>
+      <button onclick="showPlRename(0)">Cancel</button>
+    </div>
+    <div id="pl-ctl-row" class="row hd">
+      <button class="pri" onclick="playCurPlaylist(0)">Play</button>
+      <button onclick="post('/api/playlists/play',{action:'prev'}).then(loadPlaylists)">Prev</button>
+      <button onclick="post('/api/playlists/play',{action:'next'}).then(loadPlaylists)">Next</button>
+      <select id="plrep" style="width:auto" onchange="setPlMode()">
+        <option value="off">Repeat: Off</option>
+        <option value="all">Repeat: All</option>
+        <option value="one">Repeat: One</option>
+      </select>
+      <label style="display:inline-flex;align-items:center;gap:6px;width:auto;cursor:pointer;color:var(--fg)">
+        <input id="plshuf" type="checkbox" style="width:auto" onchange="setPlMode()">Shuffle
+      </label>
+    </div>
+    <div id="pl-add-row" class="row hd">
+      <input id="pladduri" maxlength="191" placeholder="/media/song.flac or http://..." style="flex:2">
+      <input id="pladdtitle" maxlength="63" placeholder="Title (optional)" style="flex:1">
+      <button onclick="addPlaylistEntry()">Add</button>
+    </div>
+    <div id="pleditstat" class="meta">Select a playlist to view or edit entries.</div>
+    <ul id="plentries"></ul>
   </section>
 
   <section id="c-mod" class="card span2 hd">
@@ -369,6 +444,8 @@ nav a.act{color:var(--fg);background:#1e293b;border-color:var(--bd)}
 <script>
 const g=id=>document.getElementById(id);
 let muted=0,usbPath='/media',delTarget=null,activeWs=null,upCancel=false,upBusy=false,audTmr=null,audHold=0,artRev=-1,artBusy=false,audioExts=['wav','pcm'];
+const usbSel=new Map();
+let usbCurAudio=[],plNames=[],curPl=null,lastSt={};
 const TRASH_SVG='<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4h6v2"/></svg>';
 function fmtSz(n){return n>=1048576?(n/1048576).toFixed(1)+' MB':n>=1024?(n/1024).toFixed(1)+' KB':n+' B';}
 function isAudio(n){const i=n.lastIndexOf('.');return i>0&&audioExts.includes(n.slice(i+1).toLowerCase());}
@@ -406,6 +483,7 @@ async function post(u,obj){
   return r.json().catch(()=>({ok:false,error:'http_'+r.status}));
 }
 function applyStatus(s){
+  lastSt=s||{};
   g('netpill').textContent=(s.ip||'-')+' ('+(s.mac||'')+')';
   document.title=(s.device_name&&s.device_name!=='PanoTune')?(s.device_name+' - PanoTune'):'PanoTune Network Audio Receiver';
   const alb=(s.album||'').trim();
@@ -414,6 +492,14 @@ function applyStatus(s){
   setMarq('title',s.title||'Idle');
   setMarq('artist',s.artist||'-');
   setMarq('src',s.url||('http://'+(s.hostname||'panotune')+'.local/'));
+  const pla=!!s.pl_active;
+  if(g('pl-now-row'))g('pl-now-row').classList.toggle('hd',!pla);
+  if(g('btn-prev'))g('btn-prev').classList.toggle('hd',!pla);
+  if(g('btn-next'))g('btn-next').classList.toggle('hd',!pla);
+  if(pla)setMarq('pl-now',(s.pl_name||'')+' ('+((s.pl_idx||0)+1)+'/'+(s.pl_cnt||0)+')');
+  if(g('plrep')&&s.pl_rep)g('plrep').value=s.pl_rep;
+  if(g('plshuf')&&s.pl_shuf!==undefined)g('plshuf').checked=!!s.pl_shuf;
+  if(pg==='/playlists'&&curPl)renderPlEntries();
   g('state').textContent=s.state||'-';g('proto').textContent=s.proto||'-';
   g('codec').textContent=s.codec||'-';g('rate').textContent=s.rate||0;
   g('d-state').textContent=s.state;g('d-proto').textContent=s.proto;
@@ -452,13 +538,66 @@ function sendAudio(){
   post('/api/audio',{volume:v,bass:b,treble:t,mute:muted,route:g('route').value});
 }
 function toggleMute(){muted=muted?0:1;sendAudio();}
+function updUsbSelUi(){
+  if(g('usbselcnt'))g('usbselcnt').textContent=usbSel.size+' selected';
+}
+function selectAllUsb(){
+  for(const f of usbCurAudio)usbSel.set(f.path,f.name);
+  updUsbSelUi();
+  g('usblist').querySelectorAll('input.usbchk').forEach(c=>{c.checked=true;});
+}
+function clearSelUsb(){
+  usbSel.clear();
+  updUsbSelUi();
+  g('usblist').querySelectorAll('input.usbchk').forEach(c=>{c.checked=false;});
+}
+function onUsbPlSel(){
+  const sel=g('usbplsel'),nw=g('usbplnew');
+  if(!sel||!nw)return;
+  nw.classList.toggle('hd',sel.value!=='');
+}
+async function loadUsbPlaylists(prefName){
+  try{
+    const d=await (await fetch('/api/playlists')).json();
+    const sel=g('usbplsel');if(!sel)return;
+    const prev=(prefName!==undefined)?prefName:sel.value;
+    plNames=(d&&Array.isArray(d.playlists))?d.playlists.map(x=>x.name):[];
+    sel.innerHTML='';
+    const o0=document.createElement('option');o0.value='';o0.textContent='-- New Playlist --';sel.append(o0);
+    for(const nm of plNames){
+      const o=document.createElement('option');o.value=nm;o.textContent=nm;sel.append(o);
+    }
+    if(prev&&plNames.includes(prev))sel.value=prev;
+    onUsbPlSel();
+  }catch(_){}
+}
+async function addSelToPlaylist(){
+  const st=g('usbplstat');
+  if(!usbSel.size){st.textContent='Select one or more audio files first.';return;}
+  const sel=g('usbplsel'),nm=(sel&&sel.value)?sel.value:g('usbplnew').value.trim();
+  if(!nm){st.textContent='Enter a playlist name or pick an existing playlist.';return;}
+  const entries=[];
+  for(const [path,title] of usbSel.entries())entries.push({uri:path,title});
+  st.textContent='Saving '+entries.length+' track(s) to "'+nm+'"...';
+  const r=await post('/api/playlists/save',{name:nm,mode:'append',entries});
+  if(r&&r.ok){
+    st.textContent='Added '+r.added+' track(s) to "'+r.name+'" ('+r.count+' total).';
+    if(!sel.value)g('usbplnew').value='';
+    await loadUsbPlaylists(r.name);
+    clearSelUsb();
+  }else{
+    st.textContent='Save failed: '+(r&&r.error?r.error:'err');
+  }
+}
 async function loadUsb(path,rescan){
   if(path)usbPath=path;
   const d=await (await fetch('/api/usb/files?path='+encodeURIComponent(usbPath)+(rescan?'&rescan=1':''))).json();
   const ul=g('usblist');ul.innerHTML='';
+  usbCurAudio=[];
   if(!d.mounted){
     g('usbstat').textContent='No USB drive mounted (USB devs: '+(d.devs||0)+')';
     ul.innerHTML='<li>No USB drive mounted</li>';
+    updUsbSelUi();
     return;
   }
   const mb=Math.round((d.blocks||0)/2048);
@@ -473,38 +612,60 @@ async function loadUsb(path,rescan){
     li.append(sp,b);ul.append(li);
   }
   const ents=d.entries||[];
-  if(!ents.length){const li=document.createElement('li');li.textContent='(empty directory)';ul.append(li);return;}
+  if(!ents.length){const li=document.createElement('li');li.textContent='(empty directory)';ul.append(li);updUsbSelUi();return;}
   for(const e of ents){
     const li=document.createElement('li');
+    const lbl=document.createElement('span');lbl.className='usblbl';
+    const aud=!e.dir&&isAudio(e.name);
+    if(aud){
+      usbCurAudio.push({path:e.path,name:e.name});
+      const cb=document.createElement('input');cb.type='checkbox';cb.className='usbchk';
+      cb.checked=usbSel.has(e.path);
+      cb.setAttribute('aria-label','Select '+e.name);
+      cb.onchange=()=>{if(cb.checked)usbSel.set(e.path,e.name);else usbSel.delete(e.path);updUsbSelUi();};
+      lbl.append(cb);
+    }
     const sp=document.createElement('span');
     sp.textContent=e.dir?('[DIR] '+e.name):(e.name+' ('+fmtSz(e.size||0)+')');
+    lbl.append(sp);
     const acts=document.createElement('span');acts.className='acts';
     if(e.dir){
       const b=document.createElement('button');b.textContent='Open';b.onclick=()=>loadUsb(e.path,0);
       acts.append(b);
-    }else if(isAudio(e.name)){
+    }else if(aud){
       const b=document.createElement('button');b.textContent='Play';b.onclick=()=>post('/api/usb/play',{path:e.path});
       acts.append(b);
     }
     const db=document.createElement('button');db.className='del';db.title='Delete';db.setAttribute('aria-label','Delete '+e.name);db.innerHTML=TRASH_SVG;
-    db.onclick=()=>askDel(e);
+    db.onclick=()=>askDel({kind:'usb',dir:e.dir,path:e.path});
     acts.append(db);
-    li.append(sp,acts);
+    li.append(lbl,acts);
     ul.append(li);
   }
+  updUsbSelUi();
 }
 function askDel(e){
   delTarget=e;g('delerr').textContent='';g('delgo').disabled=false;g('delcan').disabled=false;
-  g('deltxt').textContent=(e.dir?'Delete folder "'+e.path+'"? This will permanently delete this folder and everything inside it.':'Delete file "'+e.path+'" permanently?');
+  if(e.kind==='pl')g('deltxt').textContent='Delete playlist "'+e.name+'" permanently?';
+  else g('deltxt').textContent=(e.dir?'Delete folder "'+e.path+'"? This will permanently delete this folder and everything inside it.':'Delete file "'+e.path+'" permanently?');
   g('delmod').classList.add('open');
 }
 function closeDel(){g('delmod').classList.remove('open');delTarget=null;}
 async function confirmDel(){
   if(!delTarget)return;
   g('delgo').disabled=true;g('delcan').disabled=true;g('delerr').textContent='Deleting...';
-  const r=await post('/api/usb/delete',{path:delTarget.path});
-  if(r.ok){closeDel();loadUsb(usbPath,0);}
-  else{g('delerr').textContent='Delete failed: '+(r.error||'err')+(r.rc!==undefined?' (rc='+r.rc+')':'');g('delgo').disabled=false;g('delcan').disabled=false;}
+  const r=(delTarget.kind==='pl')
+    ?await post('/api/playlists/delete',{name:delTarget.name})
+    :await post('/api/usb/delete',{path:delTarget.path});
+  if(r.ok){
+    const wasPl=(delTarget.kind==='pl'),nm=delTarget.name;
+    closeDel();
+    if(wasPl){if(curPl&&curPl.name===nm){curPl=null;renderPlEntries();}loadPlaylists();}
+    else loadUsb(usbPath,0);
+  }else{
+    g('delerr').textContent='Delete failed: '+(r.error||'err')+(r.rc!==undefined?' (rc='+r.rc+')':'');
+    g('delgo').disabled=false;g('delcan').disabled=false;
+  }
 }
 document.addEventListener('keydown',ev=>{if(ev.key==='Escape'&&g('delmod').classList.contains('open'))closeDel();});
 async function startHttp(){
@@ -844,6 +1005,165 @@ async function loadDiagCpu(){
     }
   }catch(_){}
 }
+async function loadPlaylists(openName){
+  const d=await (await fetch('/api/playlists')).json();
+  const ul=g('pllist'),st=g('plliststat');
+  if(!ul)return;
+  ul.innerHTML='';
+  if(!d||!d.usb_mounted){
+    st.textContent='No USB drive mounted.';
+    ul.innerHTML='<li>Mount a FAT32 USB drive to store playlists.</li>';
+    curPl=null;renderPlEntries();
+    return;
+  }
+  const list=d.playlists||[];
+  plNames=list.map(x=>x.name);
+  const a=d.active||{};
+  if(g('plrep')&&a.repeat)g('plrep').value=a.repeat;
+  if(g('plshuf')&&a.shuffle!==undefined)g('plshuf').checked=!!a.shuffle;
+  st.textContent=list.length?(list.length+' playlist(s) on USB'):'No playlists in /playlists yet.';
+  if(!list.length){
+    ul.innerHTML='<li>(empty)</li>';
+    curPl=null;renderPlEntries();
+    return;
+  }
+  for(const p of list){
+    const li=document.createElement('li');
+    if(a.playing&&a.name===p.name)li.className='plact';
+    const nm=document.createElement('span');
+    nm.textContent=p.name+' ('+fmtSz(p.size||0)+')';
+    const acts=document.createElement('span');acts.className='acts';
+    const pb=document.createElement('button');pb.className='minbtn';pb.textContent='Play';
+    pb.onclick=()=>playPlaylist(p.name,0);
+    const eb=document.createElement('button');eb.className='minbtn';eb.textContent='Edit';
+    eb.onclick=()=>openPlaylist(p.name);
+    const db=document.createElement('button');db.className='del';db.title='Delete';db.innerHTML=TRASH_SVG;
+    db.onclick=()=>askDel({kind:'pl',name:p.name});
+    acts.append(pb,eb,db);
+    li.append(nm,acts);
+    ul.append(li);
+  }
+  const target=openName||(curPl&&plNames.includes(curPl.name)?curPl.name:(a.playing&&plNames.includes(a.name)?a.name:plNames[0]));
+  if(target)await openPlaylist(target);
+}
+async function openPlaylist(name){
+  const d=await (await fetch('/api/playlists/get?name='+encodeURIComponent(name))).json();
+  if(!d||!d.ok){
+    g('pleditstat').textContent='Failed to load playlist.';
+    return;
+  }
+  curPl={name:d.name,entries:Array.isArray(d.entries)?d.entries:[]};
+  showPlRename(0);
+  renderPlEntries();
+}
+function renderPlEntries(){
+  const ul=g('plentries'),hdr=g('ple-hdr'),st=g('pleditstat');
+  if(!ul)return;
+  ul.innerHTML='';
+  const has=!!curPl;
+  g('plrenbtn').classList.toggle('hd',!has);
+  g('pl-ctl-row').classList.toggle('hd',!has);
+  g('pl-add-row').classList.toggle('hd',!has);
+  if(!has){
+    hdr.textContent='Playlist Editor';
+    st.textContent='Create or select a playlist.';
+    return;
+  }
+  hdr.textContent=curPl.name+' ('+curPl.entries.length+')';
+  st.textContent=curPl.entries.length?'Ordered entries saved as Extended M3U in /playlists/':'Playlist is empty. Add a USB file path, use USB Files checkboxes, or enter an http:// URL.';
+  const actOn=(lastSt.pl_active&&lastSt.pl_name===curPl.name)?lastSt.pl_idx:-1;
+  curPl.entries.forEach((e,idx)=>{
+    const li=document.createElement('li');
+    if(idx===actOn)li.className='plact';
+    const left=document.createElement('span');left.className='usblbl';
+    const isH=e.uri.toLowerCase().startsWith('http://');
+    const bdg=document.createElement('span');bdg.className='bdg '+(isH?'bdg-http':'bdg-usb');bdg.textContent=isH?'HTTP':'USB';
+    const txt=document.createElement('span');
+    txt.style.cssText='overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
+    const disp=(e.title&&e.title.trim())?(e.title+' — '+e.uri):e.uri;
+    txt.textContent=(idx+1)+'. '+disp;
+    txt.title=disp;
+    left.append(bdg,txt);
+    const acts=document.createElement('span');acts.className='acts';
+    const pb=document.createElement('button');pb.className='minbtn';pb.textContent='Play';pb.onclick=()=>playPlaylist(curPl.name,idx);
+    const ub=document.createElement('button');ub.className='minbtn';ub.textContent='\u2191';ub.disabled=(idx===0);ub.onclick=()=>movePlEntry(idx,-1);
+    const dw=document.createElement('button');dw.className='minbtn';dw.textContent='\u2193';dw.disabled=(idx+1>=curPl.entries.length);dw.onclick=()=>movePlEntry(idx,1);
+    const db=document.createElement('button');db.className='del';db.title='Remove';db.innerHTML=TRASH_SVG;db.onclick=()=>delPlEntry(idx);
+    acts.append(pb,ub,dw,db);
+    li.append(left,acts);
+    ul.append(li);
+  });
+}
+async function saveCurPl(){
+  if(!curPl)return;
+  const r=await post('/api/playlists/save',{name:curPl.name,mode:'overwrite',entries:curPl.entries});
+  if(r&&r.ok){
+    renderPlEntries();
+    await loadPlaylists(curPl.name);
+  }else{
+    g('pleditstat').textContent='Save failed: '+(r&&r.error?r.error:'err');
+  }
+}
+async function createPlaylist(){
+  const inp=g('plnewname'),nm=inp.value.trim();
+  if(!nm){g('plliststat').textContent='Enter a playlist name.';return;}
+  const r=await post('/api/playlists/save',{name:nm,mode:'overwrite',entries:[]});
+  if(r&&r.ok){
+    inp.value='';
+    await loadPlaylists(r.name);
+  }else{
+    g('plliststat').textContent='Create failed: '+(r&&r.error?r.error:'err');
+  }
+}
+function showPlRename(on){
+  g('pl-ren-row').classList.toggle('hd',!on);
+  if(on&&curPl){g('plreninp').value=curPl.name;g('plreninp').focus();}
+}
+async function renameCurPlaylist(){
+  if(!curPl)return;
+  const nw=g('plreninp').value.trim();
+  if(!nw||nw===curPl.name){showPlRename(0);return;}
+  const r=await post('/api/playlists/save',{name:nw,rename_from:curPl.name});
+  if(r&&r.ok){
+    curPl.name=r.name;
+    showPlRename(0);
+    await loadPlaylists(r.name);
+  }else{
+    g('pleditstat').textContent='Rename failed: '+(r&&r.error?r.error:'err');
+  }
+}
+async function playPlaylist(name,idx){
+  const r=await post('/api/playlists/play',{name,index:idx||0,repeat:g('plrep').value,shuffle:g('plshuf').checked});
+  if(r&&!r.ok)g('pleditstat').textContent='Playback error: '+(r.error||'err');
+  else if(curPl&&curPl.name===name)g('pleditstat').textContent='Playing track '+(idx+1)+'...';
+}
+function playCurPlaylist(idx){if(curPl)playPlaylist(curPl.name,idx);}
+async function setPlMode(){
+  await post('/api/playlists/play',{repeat:g('plrep').value,shuffle:g('plshuf').checked});
+}
+async function addPlaylistEntry(){
+  if(!curPl)return;
+  const u=g('pladduri').value.trim(),t=g('pladdtitle').value.trim();
+  if(!(u.startsWith('/')||u.toLowerCase().startsWith('http://'))){
+    g('pleditstat').textContent='URI must start with "/" (USB path) or "http://".';
+    return;
+  }
+  curPl.entries.push({uri:u,title:t});
+  g('pladduri').value='';g('pladdtitle').value='';
+  await saveCurPl();
+}
+async function movePlEntry(idx,delta){
+  if(!curPl)return;
+  const ni=idx+delta;
+  if(ni<0||ni>=curPl.entries.length)return;
+  const tmp=curPl.entries[idx];curPl.entries[idx]=curPl.entries[ni];curPl.entries[ni]=tmp;
+  await saveCurPl();
+}
+async function delPlEntry(idx){
+  if(!curPl)return;
+  curPl.entries.splice(idx,1);
+  await saveCurPl();
+}
 const pg=location.pathname;
 const show=ids=>ids.forEach(id=>g(id).classList.remove('hd'));
 fetch('/api/status').then(r=>r.json()).then(applyStatus).catch(()=>{});
@@ -862,11 +1182,18 @@ if(pg==='/factory'){
   g('nav-ls').classList.add('act');
   show(['c-lightshow']);
   loadLightshow();
+}else if(pg==='/playlists'){
+  g('wrap').classList.add('pg-pl');
+  g('nav-pl').classList.add('act');
+  show(['c-now','c-pl-list','c-pl-edit']);
+  loadPlaylists();
+  const es=new EventSource('/api/events');
+  es.onmessage=e=>{try{applyStatus(JSON.parse(e.data));}catch(_){}};
 }else if(pg==='/files'){
   g('wrap').classList.add('pg-files');
   g('nav-files').classList.add('act');
   show(['c-usb','c-now']);
-  refreshCodecs().finally(()=>loadUsb('/media',0));
+  refreshCodecs().finally(()=>{loadUsb('/media',0);loadUsbPlaylists();});
   const es=new EventSource('/api/events');
   es.onmessage=e=>{try{applyStatus(JSON.parse(e.data));}catch(_){}};
 }else if(pg==='/configuration'){

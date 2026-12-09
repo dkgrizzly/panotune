@@ -43,7 +43,7 @@
 | `REQ-MOD-001` | Runtime ELF module loader (`*.pmod`) MUST dynamically load, link against the kernel export table, verify ABI/CRC, and unload/override codecs (with registered file extensions & FourCCs) and protocols in LPDDR from USB storage OR Web UI upload without recompiling base firmware. | M4–M5, M11–M13 |
 | `REQ-MOD-002` | Boot/USB `*.pmod` manager MUST store enabled modules in `/pmods` and disabled modules in `/pmods-disabled`, with Web UI Android/iOS-style Enable/Disable toggles (unload + move) and a separate single stateful `Load`/`Unload` button (temporary runtime action without moving files). | M15 |
 | `REQ-MOD-003` | Firmware MUST enforce a single active streaming speaker protocol across `{slimproto, snapcast, sendspin, mpd, rtp_udp}` (while `icecast` HTTP and local playback remain always available); enabling another speaker protocol disables and unloads the current one, whereas temporarily loading a disabled speaker protocol unloads the other without disabling it. | M15 |
-| `REQ-PL-001` | Local playlist manager MUST support creating, editing, saving, deleting, and playing FAT32-stored playlists containing local file paths and/or HTTP URLs, with multi-select checkboxes next to recognized audio file types in Web UI `/files`. | M14 |
+| `REQ-PL-001` | Local playlist manager MUST support creating, editing, saving, deleting, and playing FAT32-stored Extended M3U playlists (`/playlists/*.m3u` via `fw/kernel/playlist.c` and `GET`/`POST /api/playlists*`) containing local file paths and/or HTTP URLs, with multi-select checkboxes next to recognized audio file types in Web UI `/files` and `/playlists` manager. | M14 |
 
 ### Network Streaming & Web UI (`REQ-NET`)
 | ID | Requirement | Target Milestone |
@@ -88,7 +88,7 @@ Measured post-MAP/PAR utilization for current SoC gateware (M0–M7 + M9–M11):
 | Offset Range | Size | Contents |
 | :--- | ---: | :--- |
 | `0x000000 – 0x0BFFFF` | 768 KB | XC3S1600E Bitstream (~746 KB uncompressed) |
-| `0x0C0000 – 0x0EFFFF` | 192 KB | LZ4-compressed core firmware + gzipped Web UI (`119,368 B` `net_app.ptfw` with `flac.pmod`, `mp3.pmod`, `opus.pmod`, & `vorbis.pmod` external; only WAV/PCM internal) |
+| `0x0C0000 – 0x0EFFFF` | 192 KB | LZ4-compressed core firmware + gzipped Web UI (`133,507 B` `net_app.ptfw` with `flac.pmod`, `mp3.pmod`, `opus.pmod`, & `vorbis.pmod` external; only WAV/PCM internal) |
 | `0x0F0000 – 0x0FFFFF` | 64 KB | Persistent configuration sector (`PTCF` 32 B V1 network/MAC + backwards-compatible `PTX2` `/lightshow` LED presets to `92 B` + `PTX3` `device_name`/`hostname` tail to `180 B` + `PTX4` `vga_vu_mode`/`vga_led_theme` tail to `192 B` + `PTX5` VU style/theme/hue/LED-sync tail to `208 B`) |
 
 ### MT46H8M32LFB5-6 Mobile LPDDR (32 MB at `0x4000_0000`, uncached `0x6000_0000`)

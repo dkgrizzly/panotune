@@ -653,6 +653,12 @@ void stream_pump(void)
         uint32_t q = dma_sync_queued();
         if (q >= STREAM_PREBUF_BYTES || (g_eos && q >= 32u))
             start_audio_hw(g_sr);
+        else if (g_eos && q < 32u &&
+                 (stream_in_avail() == 0u || g_codec == STREAM_CODEC_AUTO ||
+                  g_codec == STREAM_CODEC_WAV ||
+                  (g_codec == STREAM_CODEC_DYNAMIC && g_dyn_eof))) {
+            g_state = STREAM_IDLE;
+        }
     } else if (g_eos && stream_in_avail() == 0u && g_skip_bytes == 0u &&
                (g_codec != STREAM_CODEC_DYNAMIC || g_dyn_eof)) {
         // Zero upcoming silence ahead of rd_off cleanly once EOS drains

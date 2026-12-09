@@ -23,7 +23,7 @@ typedef struct {
     uint32_t       body_got;
     char           method[8];
     char           path[64];
-    char           query[96];
+    char           query[128];
     char           ws_key[40];
     uint32_t       next_sse_ms;
     uint32_t       start_ms;
@@ -36,8 +36,8 @@ static http_app_ops_t g_ops;
 static http_conn_t    g_conns[HTTP_MAX_CONNS];
 static int            g_body_owner = -1;
 static uint8_t       *g_body_buf   = 0;
-static char           g_http_json[4096];
-static char           g_http_sse[1280];
+static char           g_http_json[12288];
+static char           g_http_sse[1536];
 static uint8_t        g_ws_rx[4608];
 static uint32_t       g_ws_rx_len  = 0u;
 static int            g_ws_owner   = -1;
@@ -429,9 +429,9 @@ static void dispatch_request(int idx, const uint8_t *body, uint32_t body_len)
 
     if (s_eq(c->method, "GET") &&
         (s_eq(c->path, "/") || s_eq(c->path, "/index.html") ||
-         s_eq(c->path, "/files") || s_eq(c->path, "/configuration") ||
-         s_eq(c->path, "/factory") || s_eq(c->path, "/diag") ||
-         s_eq(c->path, "/lightshow"))) {
+         s_eq(c->path, "/files") || s_eq(c->path, "/playlists") ||
+         s_eq(c->path, "/configuration") || s_eq(c->path, "/factory") ||
+         s_eq(c->path, "/diag") || s_eq(c->path, "/lightshow"))) {
         if (g_ops.index_gz && g_ops.index_gz_len > 0u) {
             start_http_raw_reply(idx, 200, "text/html; charset=utf-8", "gzip", 0,
                                  g_ops.index_gz, g_ops.index_gz_len);

@@ -15,6 +15,7 @@
 #include "usb_hid.h"
 #include "pmod_loader.h"
 #include "pmod_usb_mgr.h"
+#include "playlist.h"
 #include "vga_console.h"
 #include "led_fx.h"
 #include "net_stack.h"
@@ -65,6 +66,9 @@ static int             g_usb_inited  = 0;
 static fat32_file_t    g_usb_file;
 static int             g_usb_playing = 0;
 static uint8_t         g_usb_chunk[4096];
+static pl_mgr_t        g_pl;
+static pl_doc_t        g_pl_scratch;
+static uint8_t         g_pl_io_buf[PLAYLIST_IO_BUF_SIZE];
 static uint32_t        g_reboot_at_ms = 0u;
 static uint32_t        g_hid_next_ms  = 0u;
 
@@ -306,6 +310,10 @@ static int usb_hid_service(void)
     } else if (ev == HID_EV_MUTE) {
         g_mute = !g_mute;
         (void)wm8750_set_mute(g_mute);
+    } else if (ev == HID_EV_NEXT) {
+        if (g_pl.active) (void)pl_next(&g_pl, 0);
+    } else if (ev == HID_EV_PREV) {
+        if (g_pl.active) (void)pl_prev(&g_pl);
     }
     return 1;
 }
@@ -489,6 +497,12 @@ static int get_status_json(char *out, uint32_t max_len, void *ctx)
     p = jstr(out, p, max_len, "\",\"hostname\":\""); p = jesc(out, p, max_len, g_host_eff);
     p = jstr(out, p, max_len, "\",\"cpu_pct\":"); p = ji32(out, p, max_len, g_cpu_tot_pct);
     p = jstr(out, p, max_len, ",\"cpu_audio\":"); p = ji32(out, p, max_len, g_cpu_aud_pct);
+    p = jstr(out, p, max_len, ",\"pl_active\":"); p = jstr(out, p, max_len, g_pl.active ? "true" : "false");
+    p = jstr(out, p, max_len, ",\"pl_name\":\""); p = jesc(out, p, max_len, g_pl.active ? g_pl.doc.name : "");
+    p = jstr(out, p, max_len, "\",\"pl_idx\":"); p = ji32(out, p, max_len, g_pl.active ? (int32_t)g_pl.cur_entry : 0);
+    p = jstr(out, p, max_len, ",\"pl_cnt\":"); p = ji32(out, p, max_len, g_pl.active ? (int32_t)g_pl.doc.count : 0);
+    p = jstr(out, p, max_len, ",\"pl_rep\":\""); p = jstr(out, p, max_len, pl_repeat_name(g_pl.repeat));
+    p = jstr(out, p, max_len, "\",\"pl_shuf\":"); p = jstr(out, p, max_len, g_pl.shuffle ? "true" : "false");
     p = jstr(out, p, max_len, "}");
     return (int)p;
 }
@@ -516,11 +530,86 @@ static int get_diag_cpu_json(char *out, uint32_t max_len)
     return (int)jstr(out, p, max_len, "}");
 }
 
-static void stop_active_streams(void)
+static void stop_active_streams_keep_pl(void)
 {
     g_usb_playing = 0;
     pmod_proto_stop_all(&g_pmod);
     stream_stop();
+}
+
+static void stop_active_streams(void)
+{
+    pl_deactivate(&g_pl);
+    stop_active_streams_keep_pl();
+}
+
+static int pl_play_local_cb(const char *path, const char *title, void *user)
+{
+    (void)user;
+    if (!g_fs.mounted)
+        return -1;
+    fat32_file_t nf;
+    if (fat32_open(&g_fs, path, &nf) < 0)
+        return -2;
+    stop_active_streams_keep_pl();
+    g_usb_file = nf;
+    stream_reset("usb", path);
+    stream_set_title((title && title[0]) ? title : path_basename(path));
+    g_usb_playing = 1;
+    return 0;
+}
+
+static int pl_play_http_cb(const char *url, const char *title, void *user)
+{
+    (void)user;
+    if (!pmod_has_proto(&g_pmod, "icecast"))
+        return -10;
+    stop_active_streams_keep_pl();
+    int rc = pmod_proto_start(&g_pmod, "icecast", url);
+    if (rc != 0)
+        return rc;
+    if (title && title[0])
+        stream_set_title(title);
+    return 0;
+}
+
+static void pl_stop_cb(void *user)
+{
+    (void)user;
+    stop_active_streams_keep_pl();
+}
+
+static int str_eq_ci_local(const char *a, const char *b)
+{
+    while (*a && *b) {
+        char ca = *a++, cb = *b++;
+        if (ca >= 'A' && ca <= 'Z') ca = (char)(ca + ('a' - 'A'));
+        if (cb >= 'A' && cb <= 'Z') cb = (char)(cb + ('a' - 'A'));
+        if (ca != cb)
+            return 0;
+    }
+    return (*a == 0 && *b == 0);
+}
+
+static uint32_t append_pl_active_json(char *out, uint32_t p, uint32_t max_len)
+{
+    p = jstr(out, p, max_len, "{\"playing\":");
+    p = jstr(out, p, max_len, g_pl.active ? "true" : "false");
+    p = jstr(out, p, max_len, ",\"name\":\"");
+    p = jesc(out, p, max_len, g_pl.active ? g_pl.doc.name : "");
+    p = jstr(out, p, max_len, "\",\"index\":");
+    p = ji32(out, p, max_len, g_pl.active ? (int32_t)g_pl.cur_entry : 0);
+    p = jstr(out, p, max_len, ",\"pos\":");
+    p = ji32(out, p, max_len, g_pl.active ? (int32_t)g_pl.cur_pos : 0);
+    p = jstr(out, p, max_len, ",\"count\":");
+    p = ji32(out, p, max_len, g_pl.active ? (int32_t)g_pl.doc.count : 0);
+    p = jstr(out, p, max_len, ",\"repeat\":\"");
+    p = jstr(out, p, max_len, pl_repeat_name(g_pl.repeat));
+    p = jstr(out, p, max_len, "\",\"shuffle\":");
+    p = jstr(out, p, max_len, g_pl.shuffle ? "true" : "false");
+    p = jstr(out, p, max_len, ",\"error\":\"");
+    p = jesc(out, p, max_len, g_pl.last_error);
+    return jstr(out, p, max_len, "\"}");
 }
 
 static uint64_t k_time_us64(void)
@@ -1733,6 +1822,239 @@ static int handle_api(const char *method, const char *path, const char *query,
         return get_lightshow_json(json_out, max_json, saved);
     }
 
+    if (str_eq(method, "GET") && str_eq(path, "/api/playlists")) {
+        uint32_t p = jstr(json_out, 0u, max_json, "{\"ok\":true,\"usb_mounted\":");
+        p = jstr(json_out, p, max_json, g_fs.mounted ? "true" : "false");
+        p = jstr(json_out, p, max_json, ",\"active\":");
+        p = append_pl_active_json(json_out, p, max_json);
+        p = jstr(json_out, p, max_json, ",\"playlists\":[");
+        if (g_fs.mounted) {
+            pl_list_item_t items[PLAYLIST_MAX_LIST];
+            uint32_t cnt = pl_list(&g_fs, items, PLAYLIST_MAX_LIST);
+            for (uint32_t i = 0u; i < cnt; i++) {
+                if (p + 128u >= max_json)
+                    break;
+                if (i) p = jstr(json_out, p, max_json, ",");
+                p = jstr(json_out, p, max_json, "{\"name\":\"");
+                p = jesc(json_out, p, max_json, items[i].name);
+                p = jstr(json_out, p, max_json, "\",\"size\":");
+                p = ji32(json_out, p, max_json, (int32_t)items[i].size);
+                p = jstr(json_out, p, max_json, "}");
+            }
+        }
+        return (int)jstr(json_out, p, max_json, "]}");
+    }
+
+    if (str_eq(method, "GET") && str_eq(path, "/api/playlists/get")) {
+        if (!g_fs.mounted) {
+            *status_code_out = 400;
+            return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"usb_not_mounted\"}");
+        }
+        char raw_name[64] = "", clean[PLAYLIST_NAME_MAX];
+        if (http_query_get_param(query, "name", raw_name, sizeof(raw_name)) <= 0 ||
+            pl_sanitize_name(raw_name, clean, sizeof(clean)) != 0) {
+            *status_code_out = 400;
+            return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"bad_name\"}");
+        }
+        int rc = pl_load(&g_fs, clean, &g_pl_scratch, g_pl_io_buf, sizeof(g_pl_io_buf));
+        if (rc != 0) {
+            *status_code_out = (rc == -3) ? 404 : 400;
+            return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"not_found\"}");
+        }
+        uint32_t p = jstr(json_out, 0u, max_json, "{\"ok\":true,\"name\":\"");
+        p = jesc(json_out, p, max_json, g_pl_scratch.name);
+        p = jstr(json_out, p, max_json, "\",\"count\":");
+        p = ji32(json_out, p, max_json, (int32_t)g_pl_scratch.count);
+        p = jstr(json_out, p, max_json, ",\"entries\":[");
+        for (uint32_t i = 0u; i < g_pl_scratch.count; i++) {
+            if (p + 320u >= max_json)
+                break;
+            if (i) p = jstr(json_out, p, max_json, ",");
+            p = jstr(json_out, p, max_json, "{\"title\":\"");
+            p = jesc(json_out, p, max_json, g_pl_scratch.entries[i].title);
+            p = jstr(json_out, p, max_json, "\",\"uri\":\"");
+            p = jesc(json_out, p, max_json, g_pl_scratch.entries[i].uri);
+            p = jstr(json_out, p, max_json, "\"}");
+        }
+        return (int)jstr(json_out, p, max_json, "]}");
+    }
+
+    if (str_eq(method, "POST") && str_eq(path, "/api/playlists/save")) {
+        if (!g_fs.mounted) {
+            *status_code_out = 400;
+            return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"usb_not_mounted\"}");
+        }
+        char raw_name[64] = "", clean[PLAYLIST_NAME_MAX];
+        if (http_json_get_str(jb, "name", raw_name, sizeof(raw_name)) <= 0 ||
+            pl_sanitize_name(raw_name, clean, sizeof(clean)) != 0) {
+            *status_code_out = 400;
+            return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"bad_name\"}");
+        }
+        char mode[16] = "overwrite", rename_raw[64] = "", rename_clean[PLAYLIST_NAME_MAX] = "";
+        (void)http_json_get_str(jb, "mode", mode, sizeof(mode));
+        int has_rename = (http_json_get_str(jb, "rename_from", rename_raw, sizeof(rename_raw)) > 0);
+        if (has_rename && pl_sanitize_name(rename_raw, rename_clean, sizeof(rename_clean)) != 0) {
+            *status_code_out = 400;
+            return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"bad_rename_from\"}");
+        }
+        int is_append = str_eq_ci_local(mode, "append");
+
+        memset(&g_pl_scratch, 0, sizeof(g_pl_scratch));
+        (void)jstr(g_pl_scratch.name, 0u, sizeof(g_pl_scratch.name), clean);
+
+        int added = 0;
+        if (has_rename && !is_append && !str_eq_ci_local(rename_clean, clean)) {
+            int test_n = pl_parse_json_entries(jb, &g_pl_scratch, 0);
+            if (test_n < 0) {
+                int rrc = pl_rename(&g_fs, rename_clean, clean);
+                if (rrc != 0) {
+                    *status_code_out = (rrc == -3) ? 404 : 400;
+                    uint32_t p = jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"rename_failed\",\"rc\":");
+                    p = ji32(json_out, p, max_json, rrc);
+                    return (int)jstr(json_out, p, max_json, "}");
+                }
+                if (g_pl.active && str_eq_ci_local(g_pl.doc.name, rename_clean))
+                    (void)jstr(g_pl.doc.name, 0u, sizeof(g_pl.doc.name), clean);
+                uint32_t p = jstr(json_out, 0u, max_json, "{\"ok\":true,\"name\":\"");
+                p = jesc(json_out, p, max_json, clean);
+                return (int)jstr(json_out, p, max_json, "\",\"renamed\":true}");
+            }
+            added = test_n;
+        } else {
+            if (is_append) {
+                const char *src_name = has_rename ? rename_clean : clean;
+                int lrc = pl_load(&g_fs, src_name, &g_pl_scratch, g_pl_io_buf, sizeof(g_pl_io_buf));
+                if (lrc != 0 && lrc != -3) {
+                    *status_code_out = 400;
+                    return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"load_failed\"}");
+                }
+                (void)jstr(g_pl_scratch.name, 0u, sizeof(g_pl_scratch.name), clean);
+            }
+            int prs = pl_parse_json_entries(jb, &g_pl_scratch, is_append);
+            if (prs < 0) {
+                *status_code_out = 400;
+                return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"bad_entries\"}");
+            }
+            added = prs;
+        }
+
+        int src_save = pl_save(&g_fs, clean, &g_pl_scratch, g_pl_io_buf, sizeof(g_pl_io_buf));
+        if (src_save != 0) {
+            *status_code_out = 400;
+            uint32_t p = jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"save_failed\",\"rc\":");
+            p = ji32(json_out, p, max_json, src_save);
+            return (int)jstr(json_out, p, max_json, "}");
+        }
+        if (has_rename && !str_eq_ci_local(rename_clean, clean))
+            (void)pl_delete(&g_fs, rename_clean);
+
+        if (g_pl.active &&
+            (str_eq_ci_local(g_pl.doc.name, clean) ||
+             (has_rename && str_eq_ci_local(g_pl.doc.name, rename_clean)))) {
+            if (is_append && !has_rename) {
+                uint32_t old_cnt = g_pl.doc.count;
+                g_pl.doc = g_pl_scratch;
+                for (uint32_t k = old_cnt; k < g_pl.doc.count; k++)
+                    g_pl.order[k] = (uint8_t)k;
+            } else if (g_pl.cur_entry < g_pl_scratch.count &&
+                       str_eq(g_pl.doc.entries[g_pl.cur_entry].uri,
+                              g_pl_scratch.entries[g_pl.cur_entry].uri)) {
+                g_pl.doc = g_pl_scratch;
+                for (uint32_t k = 0u; k < g_pl.doc.count; k++)
+                    g_pl.order[k] = (uint8_t)k;
+                if (!g_pl.shuffle)
+                    g_pl.cur_pos = g_pl.cur_entry;
+            } else {
+                (void)jstr(g_pl.doc.name, 0u, sizeof(g_pl.doc.name), clean);
+            }
+        }
+
+        uint32_t p = jstr(json_out, 0u, max_json, "{\"ok\":true,\"name\":\"");
+        p = jesc(json_out, p, max_json, clean);
+        p = jstr(json_out, p, max_json, "\",\"count\":");
+        p = ji32(json_out, p, max_json, (int32_t)g_pl_scratch.count);
+        p = jstr(json_out, p, max_json, ",\"added\":");
+        p = ji32(json_out, p, max_json, (int32_t)added);
+        return (int)jstr(json_out, p, max_json, "}");
+    }
+
+    if (str_eq(method, "POST") && str_eq(path, "/api/playlists/delete")) {
+        if (!g_fs.mounted) {
+            *status_code_out = 400;
+            return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"usb_not_mounted\"}");
+        }
+        char raw_name[64] = "", clean[PLAYLIST_NAME_MAX];
+        if (http_json_get_str(jb, "name", raw_name, sizeof(raw_name)) <= 0 ||
+            pl_sanitize_name(raw_name, clean, sizeof(clean)) != 0) {
+            *status_code_out = 400;
+            return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"bad_name\"}");
+        }
+        if (g_pl.active && str_eq_ci_local(g_pl.doc.name, clean))
+            pl_deactivate(&g_pl);
+        int rc = pl_delete(&g_fs, clean);
+        if (rc != 0) {
+            *status_code_out = (rc == -3) ? 404 : 400;
+            return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"delete_failed\"}");
+        }
+        uint32_t p = jstr(json_out, 0u, max_json, "{\"ok\":true,\"name\":\"");
+        p = jesc(json_out, p, max_json, clean);
+        return (int)jstr(json_out, p, max_json, "\"}");
+    }
+
+    if (str_eq(method, "POST") && str_eq(path, "/api/playlists/play")) {
+        char rep_s[16] = "";
+        if (http_json_get_str(jb, "repeat", rep_s, sizeof(rep_s)) > 0) {
+            pl_repeat_t rep = PL_REPEAT_OFF;
+            if (pl_parse_repeat(rep_s, &rep) != 0) {
+                *status_code_out = 400;
+                return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"bad_repeat\"}");
+            }
+            pl_set_repeat(&g_pl, rep);
+        }
+        int32_t shuf_v = -1;
+        uint32_t seed = REG_TIME_US_LO ^ net_now_ms();
+        if (parse_json_bool_field(jb, "shuffle", &shuf_v) == 0)
+            pl_set_shuffle(&g_pl, shuf_v != 0, seed);
+
+        char act[16] = "", pname[64] = "";
+        int has_act  = (http_json_get_str(jb, "action", act, sizeof(act)) > 0);
+        int has_name = (http_json_get_str(jb, "name", pname, sizeof(pname)) > 0);
+        int32_t idx = 0;
+        (void)http_json_get_int(jb, "index", &idx);
+        if (idx < 0) idx = 0;
+
+        int rc = 0;
+        if (has_act && str_eq_ci_local(act, "stop")) {
+            stop_active_streams();
+        } else if (has_act && str_eq_ci_local(act, "next")) {
+            if (!g_pl.active) {
+                *status_code_out = 400;
+                return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"no_active_playlist\"}");
+            }
+            rc = pl_next(&g_pl, 0);
+        } else if (has_act && str_eq_ci_local(act, "prev")) {
+            if (!g_pl.active) {
+                *status_code_out = 400;
+                return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"no_active_playlist\"}");
+            }
+            rc = pl_prev(&g_pl);
+        } else if (has_name) {
+            rc = pl_start(&g_pl, pname, (uint32_t)idx, seed);
+        }
+
+        if (rc != 0) {
+            *status_code_out = (rc == -3) ? 404 : 400;
+            uint32_t p = jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"");
+            p = jesc(json_out, p, max_json, g_pl.last_error[0] ? g_pl.last_error : "play_failed");
+            p = jstr(json_out, p, max_json, "\",\"active\":");
+            p = append_pl_active_json(json_out, p, max_json);
+            return (int)jstr(json_out, p, max_json, "}");
+        }
+        uint32_t p = jstr(json_out, 0u, max_json, "{\"ok\":true,\"active\":");
+        p = append_pl_active_json(json_out, p, max_json);
+        return (int)jstr(json_out, p, max_json, "}");
+    }
+
     if (str_eq(method, "POST") && str_eq(path, "/api/system/reboot")) {
         uint32_t t = net_now_ms() + 200u;
         g_reboot_at_ms = t ? t : 1u;
@@ -2151,6 +2473,10 @@ void app_main(void)
 
     pmod_mgr_init(&g_pmod, app_log);
     init_pmod_usb_mgr();
+    pl_mgr_init(&g_pl, &g_fs, g_pl_io_buf, sizeof(g_pl_io_buf));
+    g_pl.play_local_fn = pl_play_local_cb;
+    g_pl.play_http_fn  = pl_play_http_cb;
+    g_pl.stop_fn       = pl_stop_cb;
     init_pmod_net_api();
     (void)idt_set_rate_family(0);
     (void)idt_wait_lock(12288u, 300u);
@@ -2284,6 +2610,8 @@ void app_main(void)
         uint32_t fr0 = stream_get_frames_decoded(), av0 = stream_in_avail();
         t0 = REG_TIME_US_LO;
         stream_pump();
+        if (g_pl.active && g_pl.awaiting_eos && !g_usb_playing && stream_get_state() == STREAM_IDLE)
+            (void)pl_on_track_eos(&g_pl);
         dt = REG_TIME_US_LO - t0;
         if (stream_get_frames_decoded() != fr0 || stream_in_avail() != av0 || dt >= 60u) {
             cpu_audio_us += dt;

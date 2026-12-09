@@ -370,6 +370,7 @@ NET_FW_SRCS := \
 	fw/drivers/led_fx.c \
 	fw/kernel/pmod_loader.c \
 	fw/kernel/pmod_usb_mgr.c \
+	fw/kernel/playlist.c \
 	fw/codecs/codec_wav.c \
 	fw/net/net_stack.c \
 	fw/net/http_server.c \
@@ -638,7 +639,25 @@ test-m9-unit: $(BUILD_DIR)
 		-o $(BUILD_DIR)/test_m9_unit
 	$(HOST_SAN_ENV) $(BUILD_DIR)/test_m9_unit
 
-test-host-san: test-m3-codecs test-m5b-unit test-m6-unit test-m9-unit test-m10-unit test-m11-unit test-m12a-unit test-m12b-unit test-m12c-unit test-m13-unit test-m15-unit
+test-host-san: test-m3-codecs test-m5b-unit test-m6-unit test-m9-unit test-m10-unit test-m11-unit test-m12a-unit test-m12b-unit test-m12c-unit test-m13-unit test-m14-unit test-m15-unit
+
+test-m14-unit: $(BUILD_DIR)
+	gcc -std=gnu11 -O2 -Wall -Werror $(HOST_SAN_FLAGS) -DPMOD_HOST_TEST -Ifw/kernel -Ifw/drivers \
+		tools/test_m14_unit.c fw/drivers/fat32.c fw/kernel/playlist.c \
+		-o $(BUILD_DIR)/test_m14_unit
+	$(HOST_SAN_ENV) $(BUILD_DIR)/test_m14_unit
+
+test-m14-verilator: fw-boot fw-modules fw-net-m15-sim
+	$(PYTHON) tools/mk_test_fat32_m14.py -o $(BUILD_DIR)/test_usb_m14.img
+	$(VERILATOR) --cc --exe --build -j 4 -Wall -Wno-fatal \
+		-DSIMULATION $(HAZARD3_INC) \
+		--top-module soc_sim_top \
+		-GFLASH_INIT_HEX=\"build/flash_sim_m15.hex\" \
+		sim/verilator/soc_sim_top.v $(SOC_RTL_SRCS) $(LPDDR_SRCS) \
+		sim/models/lpddr_model.v sim/models/m25p80_model.v \
+		sim/verilator/tb_soc_m14.cpp \
+		--Mdir $(BUILD_DIR)/obj_m14 -o tb_soc_m14
+	$(BUILD_DIR)/obj_m14/tb_soc_m14
 
 test-m15-unit: $(BUILD_DIR)
 	gcc -std=gnu11 -O2 -Wall -Werror $(HOST_SAN_FLAGS) -DPMOD_HOST_TEST -Ifw/kernel -Ifw/drivers -Ifw/boot \
