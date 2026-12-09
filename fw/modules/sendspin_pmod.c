@@ -17,8 +17,8 @@
 #define SS_TCP_CLOSE_WAIT  8
 
 #define SS_HDR_MAX        1024u
-#define SS_RX_MAX         20480u
-#define SS_PT_MAX         16640u
+#define SS_RX_MAX         196608u
+#define SS_PT_MAX         196608u
 #define SS_TX_MAX         2048u
 
 #define SS_MODE_IDLE      0
@@ -83,6 +83,9 @@ static uint8_t  g_hdr[SS_HDR_MAX];
 static uint32_t g_hdr_len = 0u;
 static uint8_t  g_rx[SS_RX_MAX];
 static uint32_t g_rx_len  = 0u;
+static uint8_t  g_frag[SS_RX_MAX];
+static uint32_t g_frag_len = 0u;
+static uint8_t  g_frag_op  = 0u;
 static uint8_t  g_pt[SS_PT_MAX];
 static char     g_tx_json[SS_TX_MAX];
 static uint8_t  g_tx_enc[SS_TX_MAX + 32u];
@@ -168,12 +171,13 @@ static int s_starts_ci(const char *s, const char *pfx)
     return 1;
 }
 
-static uint32_t app_str(char *dst, uint32_t pos, uint32_t max_len, const char *s)
+static __attribute__((noinline)) uint32_t app_str(char *dst, uint32_t pos, uint32_t max_len, const char *s)
 {
-    while (s && *s && (pos + 1u) < max_len)
+    if (!dst || max_len == 0u || pos >= max_len)
+        return pos;
+    while (s && *s && pos < (max_len - 1u))
         dst[pos++] = *s++;
-    if (pos < max_len)
-        dst[pos] = 0;
+    dst[pos] = 0;
     return pos;
 }
 
@@ -555,9 +559,54 @@ static void ss_send_json(const char *json, uint32_t len)
     }
 }
 
+static int api_has_img_hooks(void)
+{
+    return (g_api &&
+            g_api->api_size >= (uint32_t)(__builtin_offsetof(pmod_kernel_api_t, art_decode) +
+                                          sizeof(g_api->art_decode)) &&
+            g_api->image_has && g_api->art_decode) ? 1 : 0;
+}
+
+static const char *preferred_art_fmt(void)
+{
+    if (!api_has_img_hooks())
+        return 0;
+    if (g_api->image_has("jpeg"))
+        return "jpeg";
+    if (g_api->image_has("png"))
+        return "png";
+    return 0;
+}
+
+static void sendspin_clear_art(void)
+{
+    if (g_api &&
+        g_api->api_size >= (uint32_t)(__builtin_offsetof(pmod_kernel_api_t, art_decode) +
+                                      sizeof(g_api->art_decode)) &&
+        g_api->art_decode) {
+        (void)g_api->art_decode(0, 0u);
+    }
+}
+
+static int json_clear_targets_role(const char *msg, uint32_t len, const char *role)
+{
+    uint32_t off = 0u;
+    if (json_find_key(msg, len, "roles", &off) != 0)
+        return 1;
+    uint32_t rlen = s_len(role);
+    for (uint32_t i = off; i + rlen + 2u <= len; i++) {
+        if (msg[i] == '"' && s_eq_n(msg + i + 1u, role, rlen) && msg[i + 1u + rlen] == '"')
+            return 1;
+        if (msg[i] == ']')
+            break;
+    }
+    return 0;
+}
+
 static void send_client_hello(void)
 {
-    const char *dname = pmod_api_dev_name(g_api);
+    const char *dname   = pmod_api_dev_name(g_api);
+    const char *art_fmt = preferred_art_fmt();
     uint32_t p = 0u;
     p = app_str(g_tx_json, p, sizeof(g_tx_json), "{\"type\":\"client/hello\",\"payload\":{");
     p = app_str(g_tx_json, p, sizeof(g_tx_json), "\"client_id\":\"");
@@ -572,8 +621,12 @@ static void send_client_hello(void)
     }
     p = app_str(g_tx_json, p, sizeof(g_tx_json), "\",\"version\":1,");
     p = app_str(g_tx_json, p, sizeof(g_tx_json),
-                "\"supported_roles\":[\"player@v1\",\"metadata@v1\",\"controller@v1\"],");
-    p = app_str(g_tx_json, p, sizeof(g_tx_json), "\"player@v1_support\":{\"supported_formats\":[");
+                "\"device_info\":{\"product_name\":\"PanoTune\",\"manufacturer\":\"David Kuder\",\"software_version\":\"1.0\"},");
+    p = app_str(g_tx_json, p, sizeof(g_tx_json),
+                "\"supported_roles\":[\"player@v1\",\"metadata@v1\",\"controller@v1\"");
+    if (art_fmt)
+        p = app_str(g_tx_json, p, sizeof(g_tx_json), ",\"artwork@v1\"");
+    p = app_str(g_tx_json, p, sizeof(g_tx_json), "],\"player@v1_support\":{\"supported_formats\":[");
     p = app_str(g_tx_json, p, sizeof(g_tx_json),
                 "{\"codec\":\"pcm\",\"channels\":2,\"sample_rate\":48000,\"bit_depth\":16},");
     p = app_str(g_tx_json, p, sizeof(g_tx_json),
@@ -585,7 +638,15 @@ static void send_client_hello(void)
                     "{\"codec\":\"flac\",\"channels\":2,\"sample_rate\":44100,\"bit_depth\":16}");
     }
     p = app_str(g_tx_json, p, sizeof(g_tx_json),
-                "],\"buffer_capacity\":262144,\"supported_commands\":[\"volume\",\"mute\"]}}}");
+                "],\"buffer_capacity\":262144,\"supported_commands\":[\"volume\",\"mute\"]}");
+    if (art_fmt) {
+        p = app_str(g_tx_json, p, sizeof(g_tx_json),
+                    ",\"artwork@v1_support\":{\"channels\":[{\"source\":\"album\",\"format\":\"");
+        p = app_str(g_tx_json, p, sizeof(g_tx_json), art_fmt);
+        p = app_str(g_tx_json, p, sizeof(g_tx_json),
+                    "\",\"media_width\":256,\"media_height\":256}]}");
+    }
+    p = app_str(g_tx_json, p, sizeof(g_tx_json), "}}");
     ss_send_json(g_tx_json, p);
     g_hello_sent = 1;
 }
@@ -604,13 +665,21 @@ static void send_client_time(void)
 
 static void send_client_state(int vol, int muted)
 {
+    const char *art_fmt = preferred_art_fmt();
     uint32_t p = 0u;
     p = app_str(g_tx_json, p, sizeof(g_tx_json),
                 "{\"type\":\"client/state\",\"payload\":{\"player\":{\"state\":\"synchronized\",\"volume\":");
     p = app_i32(g_tx_json, p, sizeof(g_tx_json), vol);
     p = app_str(g_tx_json, p, sizeof(g_tx_json), ",\"muted\":");
     p = app_str(g_tx_json, p, sizeof(g_tx_json), muted ? "true" : "false");
-    p = app_str(g_tx_json, p, sizeof(g_tx_json), "}}}");
+    p = app_str(g_tx_json, p, sizeof(g_tx_json), "}");
+    if (art_fmt) {
+        p = app_str(g_tx_json, p, sizeof(g_tx_json),
+                    ",\"artwork\":{\"channels\":[{\"source\":\"album\",\"format\":\"");
+        p = app_str(g_tx_json, p, sizeof(g_tx_json), art_fmt);
+        p = app_str(g_tx_json, p, sizeof(g_tx_json), "\",\"width\":256,\"height\":256}]}");
+    }
+    p = app_str(g_tx_json, p, sizeof(g_tx_json), "}}");
     ss_send_json(g_tx_json, p);
 }
 
@@ -698,12 +767,26 @@ static void handle_sendspin_json(const char *msg, uint32_t len)
         return;
     }
 
-    if (s_eq(mtype, "stream/clear") || s_eq(mtype, "stream/end")) {
+    if (s_eq(mtype, "stream/end")) {
         g_stream_active = 0;
         g_have_anchor   = 0;
         g_meta_album[0] = 0;
         if (g_api->stream_stop)
             g_api->stream_stop();
+        sendspin_clear_art();
+        return;
+    }
+
+    if (s_eq(mtype, "stream/clear")) {
+        if (json_clear_targets_role(msg, len, "player")) {
+            g_stream_active = 0;
+            g_have_anchor   = 0;
+            g_meta_album[0] = 0;
+            if (g_api->stream_stop)
+                g_api->stream_stop();
+        }
+        if (json_clear_targets_role(msg, len, "artwork"))
+            sendspin_clear_art();
         return;
     }
 
@@ -754,6 +837,13 @@ static void handle_sendspin_json(const char *msg, uint32_t len)
                 g_api->stream_set_title(g_meta_title);
         }
     }
+}
+
+static void handle_artwork_chunk(const uint8_t *pay, uint32_t len)
+{
+    if (len < 9u || !api_has_img_hooks())
+        return;
+    (void)g_api->art_decode((len > 9u) ? (pay + 9u) : 0, len - 9u);
 }
 
 static void handle_audio_chunk(const uint8_t *pay, uint32_t len)
@@ -845,7 +935,7 @@ static void handle_ws_frame_payload(uint8_t opcode, const uint8_t *pay, uint32_t
         }
 
         if (g_noise_active && g_noise.hs_done) {
-            if (plen - 16u > sizeof(g_pt))
+            if (plen < 16u || (plen - 16u) > sizeof(g_pt))
                 return;
             uint32_t pt_len = 0u;
             if (ss_noise_decrypt(&g_noise, pay, plen, g_pt, &pt_len) != 0 || pt_len == 0u)
@@ -856,9 +946,13 @@ static void handle_ws_frame_payload(uint8_t opcode, const uint8_t *pay, uint32_t
                 handle_sendspin_json((const char *)g_pt, pt_len);
             else if (g_pt[0] == 0x04u)
                 handle_audio_chunk(g_pt, pt_len);
+            else if (g_pt[0] == 0x08u)
+                handle_artwork_chunk(g_pt, pt_len);
         } else {
             if (plen >= 1u && pay[0] == 0x04u)
                 handle_audio_chunk(pay, plen);
+            else if (plen >= 1u && pay[0] == 0x08u)
+                handle_artwork_chunk(pay, plen);
             else if (plen >= 1u && pay[0] == '{')
                 handle_sendspin_json((const char *)pay, plen);
         }
@@ -872,6 +966,8 @@ static void reset_conn_state(void)
 {
     g_hdr_len      = 0u;
     g_rx_len       = 0u;
+    g_frag_len     = 0u;
+    g_frag_op      = 0u;
     g_noise_active = 0;
     g_hello_sent   = 0;
     g_server_hello = 0;
@@ -999,6 +1095,7 @@ static void pump_ws_rx(void)
         if (g_rx_len < 2u)
             return;
 
+        int     fin     = (g_rx[0] & 0x80u) != 0u;
         uint8_t opcode  = g_rx[0] & 0x0Fu;
         int     masked  = (g_rx[1] & 0x80u) != 0u;
         uint32_t plen   = g_rx[1] & 0x7Fu;
@@ -1026,7 +1123,38 @@ static void pump_ws_rx(void)
             for (uint32_t i = 0u; i < plen; i++)
                 g_rx[hlen + i] ^= m[i & 3u];
         }
-        handle_ws_frame_payload(opcode, g_rx + hlen, plen);
+        const uint8_t *pay = g_rx + hlen;
+        if (opcode >= 0x08u) {
+            handle_ws_frame_payload(opcode, pay, plen);
+        } else if (fin && opcode != 0x00u) {
+            g_frag_op  = 0u;
+            g_frag_len = 0u;
+            handle_ws_frame_payload(opcode, pay, plen);
+        } else if (!fin && opcode != 0x00u) {
+            if (plen <= sizeof(g_frag)) {
+                g_frag_op  = opcode;
+                g_frag_len = plen;
+                ss_memcpy(g_frag, pay, plen);
+            } else {
+                g_frag_op  = 0u;
+                g_frag_len = 0u;
+            }
+        } else if (opcode == 0x00u && g_frag_op != 0u) {
+            if (g_frag_len + plen <= sizeof(g_frag)) {
+                ss_memcpy(g_frag + g_frag_len, pay, plen);
+                g_frag_len += plen;
+                if (fin) {
+                    uint8_t fop = g_frag_op;
+                    uint32_t flen = g_frag_len;
+                    g_frag_op  = 0u;
+                    g_frag_len = 0u;
+                    handle_ws_frame_payload(fop, g_frag, flen);
+                }
+            } else {
+                g_frag_op  = 0u;
+                g_frag_len = 0u;
+            }
+        }
         if (g_sock < 0)
             return;
 
@@ -1170,6 +1298,7 @@ static void sendspin_stop(void)
     g_sock = -1;
     g_conn_mode = SS_MODE_IDLE;
     reset_conn_state();
+    sendspin_clear_art();
 }
 
 static void sendspin_poll(void)
@@ -1259,7 +1388,8 @@ int PMOD_INIT_FN(const pmod_kernel_api_t *api)
 {
     if (!api || api->abi_ver != PMOD_ABI_VER)
         return -1;
-    if (api->api_size < sizeof(pmod_kernel_api_t) ||
+    if (api->api_size < (uint32_t)(__builtin_offsetof(pmod_kernel_api_t, net_tcp_unlisten) +
+                                   sizeof(api->net_tcp_unlisten)) ||
         !api->stream_reset || !api->stream_push_bytes ||
         !api->net_tcp_listen || !api->net_tcp_unlisten)
         return -2;

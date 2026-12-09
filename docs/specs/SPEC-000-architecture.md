@@ -88,7 +88,7 @@ Measured post-MAP/PAR utilization for current SoC gateware (M0–M7 + M9–M11):
 | Offset Range | Size | Contents |
 | :--- | ---: | :--- |
 | `0x000000 – 0x0BFFFF` | 768 KB | XC3S1600E Bitstream (~746 KB uncompressed) |
-| `0x0C0000 – 0x0EFFFF` | 192 KB | LZ4-compressed core firmware + gzipped Web UI (`135,588 B` `net_app.ptfw` with `flac.pmod`, `mp3.pmod`, `opus.pmod`, & `vorbis.pmod` external; only WAV/PCM internal) |
+| `0x0C0000 – 0x0EFFFF` | 192 KB | LZ4-compressed core firmware + gzipped Web UI (`136,786 B` `net_app.ptfw` with `flac.pmod`, `mp3.pmod`, `opus.pmod`, & `vorbis.pmod` external; only WAV/PCM internal) |
 | `0x0F0000 – 0x0FFFFF` | 64 KB | Persistent configuration sector (`PTCF` 32 B V1 network/MAC + backwards-compatible `PTX2` `/lightshow` LED presets to `92 B` + `PTX3` `device_name`/`hostname` tail to `180 B` + `PTX4` `vga_vu_mode` [`0..2` incl. Disabled] / `vga_led_theme` tail to `192 B` + `PTX5` VU style/theme/hue/LED-sync tail to `208 B` + `PTX6` `vga_ui_theme` tail to `220 B`) |
 
 ### MT46H8M32LFB5-6 Mobile LPDDR (32 MB at `0x4000_0000`, uncached `0x6000_0000`)
@@ -100,6 +100,7 @@ Measured post-MAP/PAR utilization for current SoC gateware (M0–M7 + M9–M11):
 | `0x4038_0000 – 0x403B_FFFF` | 256 KB | HTTP / WebSocket `.pmod` upload staging buffer |
 | `0x4040_0000 – 0x4043_FFFF` | 256 KB | Compressed streaming input ring (`stream_engine`) |
 | `0x4048_0000 – 0x40C7_FFFF` | 8 MB | Dynamic codec scratchpad & decoded sample/state arena (`codec_scratch`) |
+| `0x40C8_0000 – 0x40E7_FFFF` | 2 MB | Dedicated image artwork decoder scratchpad (`img_scratch` for `jpeg.pmod` / `png.pmod`, isolated from audio `codec_scratch`) |
 | `0x40F8_0000 – 0x40F8_7FFF` | 32 KB | Optional VGA `80×30` 4096-color double-buffered text framebuffer (`0x60F8_0000` uncached) |
 | `0x40FA_0000 – 0x40FB_FFFF` | 128 KB | Optional VGA `256×256` / `128×128` 2×2 RGB565 album art sprite buffer (`0x60FA_0000` uncached) |
 | `0x4100_0000 – 0x4100_FFFF` | 64 KB | Audio I2S DMA circular PCM buffer (uncached alias `0x6100_0000`) |

@@ -182,6 +182,12 @@ static uint32_t m_hint_sr = 0u;
 static char     m_title[128], m_mdns_svc[64];
 static uint16_t m_mdns_port = 0u;
 static uint32_t m_dma_fill = 0u;
+static int      m_has_jpeg = 1;
+static int      m_has_png  = 1;
+static int      m_art_calls = 0;
+static int      m_art_clears = 0;
+static uint8_t  m_art_last[512];
+static uint32_t m_art_len = 0u;
 
 static void mock_log(const char *s) { (void)s; }
 static uint32_t mock_time_us(void) { return (uint32_t)m_time_us; }
@@ -257,10 +263,30 @@ static void mock_mdns_reg(const char *svc, uint16_t port, const char *txt)
     else { m_mdns_svc[0] = 0; m_mdns_port = 0u; }
 }
 
-static void push_ws_frame_to_rx(uint8_t opcode, const uint8_t *pay, uint32_t len)
+static int mock_image_has(const char *name)
+{
+    if (!name) return 0;
+    if (strcmp(name, "jpeg") == 0) return m_has_jpeg;
+    if (strcmp(name, "png") == 0)  return m_has_png;
+    return 0;
+}
+static int mock_art_decode(const uint8_t *data, uint32_t len)
+{
+    m_art_calls++;
+    if (!data || len == 0u) {
+        m_art_clears++;
+        m_art_len = 0u;
+        return 0;
+    }
+    m_art_len = (len < sizeof(m_art_last)) ? len : (uint32_t)sizeof(m_art_last);
+    memcpy(m_art_last, data, m_art_len);
+    return 0;
+}
+
+static void push_ws_frag_to_rx(uint8_t fin, uint8_t opcode, const uint8_t *pay, uint32_t len)
 {
     uint32_t pos = m_rx_len;
-    m_rx_buf[pos++] = (uint8_t)(0x80u | opcode);
+    m_rx_buf[pos++] = (uint8_t)((fin ? 0x80u : 0x00u) | (opcode & 0x0Fu));
     if (len < 126u) {
         m_rx_buf[pos++] = (uint8_t)len;
     } else {
@@ -268,9 +294,15 @@ static void push_ws_frame_to_rx(uint8_t opcode, const uint8_t *pay, uint32_t len
         m_rx_buf[pos++] = (uint8_t)(len >> 8);
         m_rx_buf[pos++] = (uint8_t)(len & 0xFFu);
     }
-    memcpy(m_rx_buf + pos, pay, len);
+    if (len > 0u && pay)
+        memcpy(m_rx_buf + pos, pay, len);
     pos += len;
     m_rx_len = pos;
+}
+
+static void push_ws_frame_to_rx(uint8_t opcode, const uint8_t *pay, uint32_t len)
+{
+    push_ws_frag_to_rx(1u, opcode, pay, len);
 }
 
 static uint32_t pop_ws_frame_from_tx(uint8_t *out)
@@ -329,6 +361,9 @@ static void test_sendspin_pmod_session(void)
     api.wm8750_set_mute      = mock_wm_mute;
     api.player_get_info      = mock_player_info;
     api.net_mdns_register_svc = mock_mdns_reg;
+    api.image_has             = mock_image_has;
+    api.art_decode            = mock_art_decode;
+    m_has_jpeg = 1; m_has_png = 1; m_art_calls = 0; m_art_clears = 0; m_art_len = 0u;
 
     assert(sendspin_pmod_init(&api) == 0);
     assert(m_proto != 0 && strcmp(m_proto->name, "sendspin") == 0);
@@ -364,14 +399,19 @@ static void test_sendspin_pmod_session(void)
     assert(ss_noise_read_msg2(&ini, msg2, m2l, pay, &pl) == 0);
 
     /* client/hello arrives encrypted in next WS frame */
-    uint8_t hello_ct[1024], hello_pt[1024];
+    uint8_t hello_ct[2048], hello_pt[2048];
     uint32_t hcl = pop_ws_frame_from_tx(hello_ct);
     uint32_t hpl = 0u;
     assert(ss_noise_decrypt(&ini, hello_ct, hcl, hello_pt, &hpl) == 0);
     assert(hello_pt[0] == 0x00u);
     hello_pt[hpl] = 0;
     assert(strstr((char *)(hello_pt + 1), "\"type\":\"client/hello\"") != 0);
+    assert(strstr((char *)(hello_pt + 1), "\"manufacturer\":\"David Kuder\"") != 0);
+    assert(strstr((char *)(hello_pt + 1), "\"product_name\":\"PanoTune\"") != 0);
     assert(strstr((char *)(hello_pt + 1), "player@v1") != 0);
+    assert(strstr((char *)(hello_pt + 1), "artwork@v1") != 0);
+    assert(strstr((char *)(hello_pt + 1), "\"format\":\"jpeg\"") != 0);
+    assert(strstr((char *)(hello_pt + 1), "\"media_width\":256") != 0);
 
     /* Send server/hello + server/command(volume=72) + server/state(title) + stream/start + audio */
     send_enc_json(&ini, "{\"type\":\"server/hello\",\"payload\":{\"server_id\":\"srv1\"}}");
@@ -403,6 +443,17 @@ static void test_sendspin_pmod_session(void)
     }
     assert(m_pushed_len == 320u);
     assert(sendspin_test_slips_issued() >= 1u);
+
+    /* Send Noise-encrypted type 8 artwork chunk */
+    uint8_t art[24], act[64];
+    art[0] = 0x08u;
+    memset(art + 1, 0, 8u);
+    art[9] = 0xFFu; art[10] = 0xD8u; art[11] = 0xFFu; art[12] = 0xD9u;
+    uint32_t acl = 0u;
+    assert(ss_noise_encrypt(&ini, art, 13u, act, &acl) == 0);
+    push_ws_frame_to_rx(0x02u, act, acl);
+    m_proto->poll();
+    assert(m_art_calls == 1 && m_art_len == 4u && m_art_last[0] == 0xFFu && m_art_last[3] == 0xD9u);
 
     sendspin_pmod_exit();
     assert(m_mdns_svc[0] == 0);
@@ -436,7 +487,11 @@ static void test_sendspin_plaintext_music_assistant(void)
     api.wm8750_set_mute       = mock_wm_mute;
     api.player_get_info       = mock_player_info;
     api.net_mdns_register_svc = mock_mdns_reg;
+    api.image_has             = mock_image_has;
+    api.art_decode            = mock_art_decode;
 
+    /* First verify PNG-only fallback + fragmented plaintext artwork + empty clear */
+    m_has_jpeg = 0; m_has_png = 1; m_art_calls = 0; m_art_clears = 0; m_art_len = 0u;
     m_accept_cb = 0; m_rx_len = 0u; m_tx_len = 0u; m_tcp_state = 5; m_vol = 80; m_mute = 0;
     assert(sendspin_pmod_init(&api) == 0);
     assert(m_accept_cb != 0);
@@ -460,10 +515,13 @@ static void test_sendspin_plaintext_music_assistant(void)
 
     /* Verify plaintext WS client/hello emitted immediately without Noise */
     assert((m_tx_buf[0] & 0x0Fu) == 0x01u);
-    uint8_t out[1024];
+    uint8_t out[2048];
     uint32_t ol = pop_ws_frame_from_tx(out);
     out[ol] = 0;
     assert(strstr((char *)out, "\"type\":\"client/hello\"") != 0);
+    assert(strstr((char *)out, "\"manufacturer\":\"David Kuder\"") != 0);
+    assert(strstr((char *)out, "\"product_name\":\"PanoTune\"") != 0);
+    assert(strstr((char *)out, "\"format\":\"png\"") != 0);
 
     /* Feed Music Assistant server/hello (no server/activate!) + muted command */
     const char *sh = "{\"type\":\"server/hello\",\"payload\":{\"server_id\":\"ma\",\"version\":1,\"active_roles\":[\"player@v1\"]}}";
@@ -475,11 +533,44 @@ static void test_sendspin_plaintext_music_assistant(void)
     ol = pop_ws_frame_from_tx(out); out[ol] = 0;
     assert(strstr((char *)out, "\"type\":\"client/state\"") != 0);
     assert(strstr((char *)out, "\"state\":\"synchronized\"") != 0);
+    assert(strstr((char *)out, "\"artwork\":{\"channels\":[{\"source\":\"album\",\"format\":\"png\",\"width\":256,\"height\":256}]}") != 0);
 
     ol = pop_ws_frame_from_tx(out); out[ol] = 0;
     assert(strstr((char *)out, "\"type\":\"client/time\"") != 0);
     assert(m_mute == 1);
 
+    /* Inject fragmented type 8 PNG artwork frame across 2 WS frames */
+    uint8_t part1[13] = {0x08u, 0,0,0,0,0,0,0,1, 0x89u, 'P', 'N', 'G'};
+    uint8_t part2[4]  = {0x0Du, 0x0Au, 0x1Au, 0x0Au};
+    push_ws_frag_to_rx(0u, 0x02u, part1, sizeof(part1));
+    push_ws_frag_to_rx(1u, 0x00u, part2, sizeof(part2));
+    m_proto->poll();
+    assert(m_art_calls == 1 && m_art_len == 8u && m_art_last[0] == 0x89u && m_art_last[7] == 0x0Au);
+
+    /* Inject empty type 8 clear frame (len == 9) */
+    uint8_t clr[9] = {0x08u, 0,0,0,0,0,0,0,2};
+    push_ws_frame_to_rx(0x02u, clr, sizeof(clr));
+    m_proto->poll();
+    assert(m_art_clears == 1);
+
+    sendspin_pmod_exit();
+
+    /* Also confirm artwork@v1 omitted when no image decoder pmod loaded */
+    m_has_jpeg = 0; m_has_png = 0;
+    m_accept_cb = 0; m_rx_len = 0u; m_tx_len = 0u; m_tcp_state = 5;
+    assert(sendspin_pmod_init(&api) == 0);
+    m_accept_cb(3, 0);
+    memcpy(m_rx_buf, ws_req, strlen(ws_req));
+    m_rx_len = (uint32_t)strlen(ws_req);
+    m_proto->poll();
+    ws_start = strstr((char *)m_tx_buf, "\r\n\r\n");
+    assert(ws_start != 0);
+    http_len = (uint32_t)((ws_start + 4) - (char *)m_tx_buf);
+    memmove(m_tx_buf, m_tx_buf + http_len, m_tx_len - http_len);
+    m_tx_len -= http_len;
+    ol = pop_ws_frame_from_tx(out); out[ol] = 0;
+    assert(strstr((char *)out, "\"manufacturer\":\"David Kuder\"") != 0);
+    assert(strstr((char *)out, "artwork@v1") == 0);
     sendspin_pmod_exit();
 }
 

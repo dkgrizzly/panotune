@@ -753,6 +753,28 @@ static uint32_t k_codec_list_exts(char *out, uint32_t max_len)
 
 #define CODEC_SCRATCH_ADDR 0x40480000u
 #define CODEC_SCRATCH_SIZE (8u * 1024u * 1024u)
+#define IMG_SCRATCH_ADDR   0x40C80000u
+#define IMG_SCRATCH_SIZE   (2u * 1024u * 1024u)
+
+static int k_image_has(const char *name)
+{
+    return pmod_image_has(&g_pmod, name);
+}
+
+static int k_art_decode(const uint8_t *data, uint32_t len)
+{
+    if (!data || len == 0u) {
+        vga_render_default_art();
+        return 0;
+    }
+    uint16_t *out_rgb565 = (uint16_t *)IMG_SCRATCH_ADDR;
+    void *work           = (void *)(IMG_SCRATCH_ADDR + 131072u);
+    uint32_t work_sz     = IMG_SCRATCH_SIZE - 131072u;
+    int rc = pmod_image_decode(&g_pmod, data, len, out_rgb565, 256u, 256u, work, work_sz);
+    if (rc == 0)
+        (void)vga_set_art_rgb565((const uint8_t *)out_rgb565, 131072u);
+    return rc;
+}
 
 static void init_pmod_net_api(void)
 {
@@ -810,6 +832,10 @@ static void init_pmod_net_api(void)
     ext.stream_set_album        = stream_set_album;
     ext.device_get_name         = k_device_get_name;
     ext.device_get_hostname     = k_device_get_hostname;
+    ext.image_has               = k_image_has;
+    ext.art_decode              = k_art_decode;
+    ext.img_scratch             = (void *)IMG_SCRATCH_ADDR;
+    ext.img_scratch_size        = IMG_SCRATCH_SIZE;
     pmod_mgr_set_net_api(&g_pmod, &ext);
 }
 
@@ -1853,12 +1879,24 @@ static int handle_api(const char *method, const char *path, const char *query,
     }
 
     if (str_eq(method, "POST") && str_eq(path, "/api/vga/art")) {
-        if (vga_set_art_rgb565(body, body_len) != 0) {
+        uint32_t reported_bytes = body_len;
+        int is_jpeg = (body && body_len >= 3u && body[0] == 0xFFu && body[1] == 0xD8u && body[2] == 0xFFu);
+        int is_png  = (body && body_len >= 8u && body[0] == 0x89u && body[1] == 0x50u && body[2] == 0x4Eu &&
+                       body[3] == 0x47u && body[4] == 0x0Du && body[5] == 0x0Au && body[6] == 0x1Au && body[7] == 0x0Au);
+        if (is_jpeg || is_png) {
+            if (k_art_decode(body, body_len) != 0) {
+                *status_code_out = 400;
+                return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"art_decode_failed\"}");
+            }
+            reported_bytes = 131072u;
+        } else if (vga_set_art_rgb565(body, body_len) != 0) {
             *status_code_out = 400;
             return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"bad_art_size\"}");
         }
         uint32_t p = jstr(json_out, 0u, max_json, "{\"ok\":true,\"bytes\":");
-        p = ji32(json_out, p, max_json, (int32_t)body_len);
+        p = ji32(json_out, p, max_json, (int32_t)reported_bytes);
+        p = jstr(json_out, p, max_json, ",\"art_rev\":");
+        p = ji32(json_out, p, max_json, (int32_t)vga_get_art_rev());
         p = jstr(json_out, p, max_json, ",\"spr_2x\":");
         p = jstr(json_out, p, max_json, vga_is_spr_2x() ? "true" : "false");
         return (int)jstr(json_out, p, max_json, "}");

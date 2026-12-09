@@ -271,6 +271,29 @@ static int k_register_proto(const pmod_proto_ops_t *ops)
     return 0;
 }
 
+static int k_register_image(const pmod_image_ops_t *ops)
+{
+    if (!g_active_mgr || !ops || !ops->name || !ops->probe || !ops->decode_rgb565)
+        return -1;
+    int free_idx = -1;
+    for (int i = 0; i < (int)PMOD_MAX_IMAGES; i++) {
+        pmod_image_entry_t *ie = &g_active_mgr->images[i];
+        if (ie->active && ie->ops && ie->ops->name && str_eq_ci(ie->ops->name, ops->name)) {
+            ie->ops      = ops;
+            ie->slot_idx = (g_loading_slot >= 0) ? (uint8_t)g_loading_slot : 0xFFu;
+            return 0;
+        }
+        if (!ie->active && free_idx < 0)
+            free_idx = i;
+    }
+    if (free_idx < 0)
+        return -2;
+    g_active_mgr->images[free_idx].active   = 1u;
+    g_active_mgr->images[free_idx].slot_idx = (g_loading_slot >= 0) ? (uint8_t)g_loading_slot : 0xFFu;
+    g_active_mgr->images[free_idx].ops      = ops;
+    return 0;
+}
+
 static uint32_t rd32_u(const uint8_t *p)
 {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
@@ -309,6 +332,7 @@ void pmod_mgr_init(pmod_mgr_t *mgr, void (*log_puts_fn)(const char *s))
     mgr->api.crc32          = k_crc32;
     mgr->api.register_codec = k_register_codec;
     mgr->api.register_proto = k_register_proto;
+    mgr->api.register_image = k_register_image;
     mgr->api.api_size       = (uint32_t)sizeof(mgr->api);
 }
 
@@ -369,6 +393,10 @@ void pmod_mgr_set_net_api(pmod_mgr_t *mgr, const pmod_kernel_api_t *net_api)
     mgr->api.stream_set_album       = net_api->stream_set_album;
     mgr->api.device_get_name        = net_api->device_get_name;
     mgr->api.device_get_hostname    = net_api->device_get_hostname;
+    mgr->api.image_has              = net_api->image_has;
+    mgr->api.art_decode             = net_api->art_decode;
+    mgr->api.img_scratch            = net_api->img_scratch;
+    mgr->api.img_scratch_size       = net_api->img_scratch_size;
 }
 
 void pmod_mgr_set_codec_unload_cb(pmod_mgr_t *mgr, void (*cb)(const pmod_codec_ops_t *ops))
@@ -797,6 +825,13 @@ int pmod_unload(pmod_mgr_t *mgr, const char *name)
                     pe->ops     = 0;
                 }
             }
+            for (int im = 0; im < (int)PMOD_MAX_IMAGES; im++) {
+                pmod_image_entry_t *ie = &mgr->images[im];
+                if (ie->active && ie->slot_idx == (uint8_t)i) {
+                    ie->active = 0u;
+                    ie->ops    = 0;
+                }
+            }
             if (mgr->slots[i].exit_fn)
                 mgr->slots[i].exit_fn();
             mgr->slots[i].active = 0u;
@@ -1017,4 +1052,36 @@ uint32_t pmod_codec_list_exts(const pmod_mgr_t *mgr, char *out, uint32_t max_len
         }
     }
     return pos;
+}
+
+int pmod_image_has(const pmod_mgr_t *mgr, const char *name)
+{
+    if (!mgr || !name || !name[0])
+        return 0;
+    for (int i = 0; i < (int)PMOD_MAX_IMAGES; i++) {
+        const pmod_image_entry_t *ie = &mgr->images[i];
+        if (!ie->active || !ie->ops)
+            continue;
+        if (ie->ops->name && str_eq_ci(ie->ops->name, name))
+            return 1;
+        if (ie->ops->exts && csv_has_ci(ie->ops->exts, name))
+            return 1;
+    }
+    return 0;
+}
+
+int pmod_image_decode(const pmod_mgr_t *mgr, const uint8_t *data, uint32_t len,
+                      uint16_t *out_rgb565, uint32_t target_w, uint32_t target_h,
+                      void *scratch, uint32_t scratch_size)
+{
+    if (!mgr || !data || len == 0u || !out_rgb565 || target_w == 0u || target_h == 0u)
+        return -1;
+    for (int i = 0; i < (int)PMOD_MAX_IMAGES; i++) {
+        const pmod_image_entry_t *ie = &mgr->images[i];
+        if (!ie->active || !ie->ops || !ie->ops->probe || !ie->ops->decode_rgb565)
+            continue;
+        if (ie->ops->probe(data, len))
+            return ie->ops->decode_rgb565(data, len, out_rgb565, target_w, target_h, scratch, scratch_size);
+    }
+    return -2;
 }

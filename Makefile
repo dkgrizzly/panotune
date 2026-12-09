@@ -609,6 +609,16 @@ fw-modules: $(BUILD_DIR)
 		$(BUILD_DIR)/vorbis_raw.o $(BUILD_DIR)/vorbis.o
 	@test -z "$$($(RV_PREFIX)nm -u $(BUILD_DIR)/vorbis.o)" || (echo "ERROR: Undefined symbols in vorbis.o:" && $(RV_PREFIX)nm -u $(BUILD_DIR)/vorbis.o && exit 1)
 	$(PYTHON) tools/pack_pmod.py $(BUILD_DIR)/vorbis.o -o $(BUILD_DIR)/vorbis.pmod
+	$(RV_GCC) $(RV_ARCH) -O2 -Wall -Werror -ffreestanding -nostdlib -fno-builtin -fno-tree-loop-distribute-patterns \
+		-fno-pic -mno-relax -fno-jump-tables -fno-asynchronous-unwind-tables -Ifw/kernel \
+		-c fw/modules/jpeg_pmod.c -o $(BUILD_DIR)/jpeg.o
+	@test -z "$$($(RV_PREFIX)nm -u $(BUILD_DIR)/jpeg.o)" || (echo "ERROR: Undefined symbols in jpeg.o:" && $(RV_PREFIX)nm -u $(BUILD_DIR)/jpeg.o && exit 1)
+	$(PYTHON) tools/pack_pmod.py $(BUILD_DIR)/jpeg.o -o $(BUILD_DIR)/jpeg.pmod
+	$(RV_GCC) $(RV_ARCH) -O2 -Wall -Werror -ffreestanding -nostdlib -fno-builtin -fno-tree-loop-distribute-patterns \
+		-fno-pic -mno-relax -fno-jump-tables -fno-asynchronous-unwind-tables -Ifw/kernel \
+		-c fw/modules/png_pmod.c -o $(BUILD_DIR)/png.o
+	@test -z "$$($(RV_PREFIX)nm -u $(BUILD_DIR)/png.o)" || (echo "ERROR: Undefined symbols in png.o:" && $(RV_PREFIX)nm -u $(BUILD_DIR)/png.o && exit 1)
+	$(PYTHON) tools/pack_pmod.py $(BUILD_DIR)/png.o -o $(BUILD_DIR)/png.pmod
 
 test-m6-unit: $(BUILD_DIR)
 	gcc -O2 -Wall -Werror $(HOST_SAN_FLAGS) -DPMOD_HOST_TEST -Ifw/kernel \
@@ -639,7 +649,13 @@ test-m9-unit: $(BUILD_DIR)
 		-o $(BUILD_DIR)/test_m9_unit
 	$(HOST_SAN_ENV) $(BUILD_DIR)/test_m9_unit
 
-test-host-san: test-m3-codecs test-m5b-unit test-m6-unit test-m9-unit test-m10-unit test-m11-unit test-m12a-unit test-m12b-unit test-m12c-unit test-m13-unit test-m14-unit test-m15-unit
+test-img-unit: $(BUILD_DIR)
+	gcc -O2 -Wall -Werror $(HOST_SAN_FLAGS) -DPMOD_HOST_TEST -Ifw/kernel \
+		tools/test_img_unit.c fw/modules/jpeg_pmod.c fw/modules/png_pmod.c \
+		-o $(BUILD_DIR)/test_img_unit
+	$(HOST_SAN_ENV) $(BUILD_DIR)/test_img_unit
+
+test-host-san: test-m3-codecs test-m5b-unit test-m6-unit test-m9-unit test-m10-unit test-m11-unit test-m12a-unit test-m12b-unit test-m12c-unit test-m13-unit test-m14-unit test-m15-unit test-img-unit
 
 test-m14-unit: $(BUILD_DIR)
 	gcc -std=gnu11 -O2 -Wall -Werror $(HOST_SAN_FLAGS) -DPMOD_HOST_TEST -Ifw/kernel -Ifw/drivers \

@@ -14,6 +14,7 @@
 #define PMOD_MAX_SLOTS  16u
 #define PMOD_MAX_PROTOS 8u
 #define PMOD_MAX_CODECS 8u
+#define PMOD_MAX_IMAGES 4u
 
 #define PMOD_CODEC_F_WHOLE_FILE (1u << 0)
 #define PMOD_CODEC_F_STREAMING  (1u << 1)
@@ -61,6 +62,15 @@ typedef struct {
     void (*stop)(void);
     void (*poll)(void);
 } pmod_proto_ops_t;
+
+typedef struct {
+    const char *name; /* "jpeg", "png" */
+    const char *exts; /* "jpg,jpeg", "png" */
+    int (*probe)(const uint8_t *data, uint32_t len);
+    int (*decode_rgb565)(const uint8_t *data, uint32_t len,
+                         uint16_t *out_rgb565, uint32_t target_w, uint32_t target_h,
+                         void *scratch, uint32_t scratch_size);
+} pmod_image_ops_t;
 
 typedef struct {
     int      state;         // 0=idle, 1=buffering, 2=playing, 3=paused
@@ -138,6 +148,11 @@ typedef struct {
     void     (*stream_set_album)(const char *album);
     const char *(*device_get_name)(void);
     const char *(*device_get_hostname)(void);
+    int      (*register_image)(const pmod_image_ops_t *ops);
+    int      (*image_has)(const char *name);
+    int      (*art_decode)(const uint8_t *data, uint32_t len);
+    void    *img_scratch;
+    uint32_t img_scratch_size;
 } pmod_kernel_api_t;
 
 static inline const char *pmod_api_dev_name(const pmod_kernel_api_t *api)
@@ -178,6 +193,12 @@ typedef struct {
 } pmod_proto_entry_t;
 
 typedef struct {
+    uint8_t                 active;
+    uint8_t                 slot_idx;
+    const pmod_image_ops_t *ops;
+} pmod_image_entry_t;
+
+typedef struct {
     uint8_t  active;
     char     name[24];
     uint32_t base_addr;
@@ -192,6 +213,7 @@ typedef struct {
     pmod_slot_t        slots[PMOD_MAX_SLOTS];
     pmod_proto_entry_t protos[PMOD_MAX_PROTOS];
     pmod_codec_entry_t codecs[PMOD_MAX_CODECS];
+    pmod_image_entry_t images[PMOD_MAX_IMAGES];
     void               (*on_codec_unload)(const pmod_codec_ops_t *ops);
     char               codec_name[24];
     uint32_t           codec_overrides;
@@ -216,5 +238,9 @@ const pmod_codec_ops_t *pmod_codec_find_by_fourcc(const pmod_mgr_t *mgr, const c
 const pmod_codec_ops_t *pmod_codec_probe(const pmod_mgr_t *mgr, const uint8_t *hdr, uint32_t len, int eos);
 int  pmod_has_codec(const pmod_mgr_t *mgr, const char *name_or_fourcc);
 uint32_t pmod_codec_list_exts(const pmod_mgr_t *mgr, char *out, uint32_t max_len);
+int  pmod_image_has(const pmod_mgr_t *mgr, const char *name);
+int  pmod_image_decode(const pmod_mgr_t *mgr, const uint8_t *data, uint32_t len,
+                       uint16_t *out_rgb565, uint32_t target_w, uint32_t target_h,
+                       void *scratch, uint32_t scratch_size);
 
 #endif

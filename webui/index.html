@@ -743,7 +743,7 @@ function setVgaVuHue(h,save){
   updVuHueUi(h,g('vgavutheme')?g('vgavutheme').value:'gradient');
   post('/api/vga',{vu_hue:h,save:save?1:0});
 }
-const MOD_LBL={slimproto:'SlimProto',snapcast:'Snapcast',sendspin:'Sendspin',mpd:'MPD',rtp_udp:'RTP/UDP',icecast:'Icecast',flac:'FLAC',mp3:'MP3',opus:'Opus',vorbis:'Vorbis',maxmod:'Maxmod'};
+const MOD_LBL={slimproto:'SlimProto',snapcast:'Snapcast',sendspin:'Sendspin',mpd:'MPD',rtp_udp:'RTP/UDP',icecast:'Icecast',flac:'FLAC',mp3:'MP3',opus:'Opus',vorbis:'Vorbis',maxmod:'Maxmod',jpeg:'JPEG',png:'PNG'};
 const KIND_RANK={speaker:0,stream:1,codec:2,other:3};
 const KIND_LBL={speaker:'Speaker',stream:'Stream',codec:'Codec'};
 const KIND_CLS={speaker:'bdg bdg-spk',stream:'bdg bdg-str',codec:'bdg bdg-cod',other:'bdg'};
