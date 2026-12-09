@@ -3,9 +3,9 @@
 """Unified Network Flash & Discovery Utility for Pano Logic G1 / PanoTune.
 
 Supports:
-  1. Panologic factory TNP/EP0 UDP protocol (:8320 discovery, :8321 reliable stream)
-     for initial installation of build/gateware.bin (+ net_app.ptfw / PTCF) onto
-     stock factory thin clients without JTAG.
+  1. Panologic factory TNP/EP0 UDP protocol (:8320 source -> :8321 DGRAM discovery,
+     :8321 reliable stream) for initial installation of build/gateware.bin (+ net_app.ptfw
+     / PTCF) onto stock factory thin clients without JTAG.
   2. Native PanoTune HTTP REST flash protocol (/api/flash/*) for upgrading
      gateware (0x000000) and/or application firmware (0x0C0000) over Ethernet,
      preserving the 0x0F0000 PTCF config sector.
@@ -18,6 +18,7 @@ import argparse
 import hashlib
 import json
 import pathlib
+import select
 import socket
 import struct
 import sys
@@ -35,9 +36,10 @@ PT_CMD_BOOT_EXEC = 0x12
 PT_HDR_FMT = "<2sBBIII"
 PT_HDR_SIZE = struct.calcsize(PT_HDR_FMT)
 
-# Panologic factory TNP / EP0 constants (:8320 / :8321)
-TNP_DISCOVER_PORT = 8320
+# Panologic factory TNP / EP0 constants (:8320 source -> :8321 target)
+TNP_DISCOVER_SRC_PORT = 8320
 TNP_STREAM_PORT = 8321
+TNP_DISCOVER_PORT = TNP_STREAM_PORT
 
 TNP_FLAG_SYN = 0x80
 TNP_FLAG_ACK = 0x40
@@ -179,6 +181,11 @@ def tnp_unpack_hdr(pkt: bytes) -> tuple[int, int, int, int, bytes]:
     return flags, seq, ack, param, pkt[8:]
 
 
+def tnp_seq_sub(a: int, b: int) -> int:
+    d = (a - b) & 0xFFF
+    return d - 0x1000 if d > 0x7FF else d
+
+
 def tnp_pack_ep_msg(ep: int, payload: bytes) -> bytes:
     hdr = ((ep & 0x1F) << 11) | (len(payload) & 0x7FF)
     return struct.pack(">H", hdr) + payload
@@ -241,10 +248,11 @@ class FactoryTnpClient:
         self.timeout = timeout
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.settimeout(0.25)
-        self.tx_seq = 1
+        self.tx_seq = 0
         self.rx_seq = 0
         self.tid = 1
         self.connected = False
+        self._stash: list[tuple[int, bytes]] = []
 
     def close(self) -> None:
         if self.connected:
@@ -267,82 +275,107 @@ class FactoryTnpClient:
             except socket.timeout:
                 continue
             try:
-                flags, rseq, rack, _, _ = tnp_unpack_hdr(raw)
+                flags, rseq, _rack, _, _ = tnp_unpack_hdr(raw)
             except ValueError:
                 continue
             if (flags & (TNP_FLAG_SYN | TNP_FLAG_ACK)) == (TNP_FLAG_SYN | TNP_FLAG_ACK):
                 self.tx_seq = (syn_seq + 1) & 0xFFF
-                self.rx_seq = (rseq + 1) & 0xFFF
+                self.rx_seq = rseq
                 ack_pkt = tnp_pack_hdr(TNP_FLAG_ACK, self.tx_seq, self.rx_seq)
                 self.sock.sendto(ack_pkt, (self.host, self.port))
                 self.connected = True
                 return
             if flags & TNP_FLAG_RST:
                 raise RuntimeError("Peer rejected TNP connection (RST)")
+            # Clear stale session state if a non-SYN, non-RST packet arrives in SYN_SENT
+            self.sock.sendto(tnp_pack_hdr(TNP_FLAG_RST, syn_seq, 0), (self.host, self.port))
         raise TimeoutError(f"TNP SYN timeout connecting to {self.host}:{self.port}")
+
+    def _recv_tnp_step(self, pkt_seq: int, acked: bool, wait_until: float) -> tuple[bool, list[tuple[int, bytes]]]:
+        """Receive one UDP packet and update cumulative ACK / rx_seq state."""
+        self.sock.settimeout(max(0.02, wait_until - time.monotonic()))
+        raw, _ = self.sock.recvfrom(2048)
+        flags, rseq, rack, _, payload = tnp_unpack_hdr(raw)
+        if flags & TNP_FLAG_RST:
+            self.connected = False
+            raise RuntimeError("Peer sent TNP RST")
+        if not acked and (flags & TNP_FLAG_ACK) and tnp_seq_sub(rack, pkt_seq) >= 0:
+            acked = True
+        if not payload:
+            return acked, []
+        diff = tnp_seq_sub(rseq, self.rx_seq)
+        if diff == 1:
+            self.rx_seq = rseq
+            self.sock.sendto(tnp_pack_hdr(TNP_FLAG_ACK, self.tx_seq, self.rx_seq), (self.host, self.port))
+            return acked, tnp_unpack_ep_msgs(payload)
+        if diff <= 0:
+            # Duplicate packet: re-ack with last contiguous rx_seq
+            self.sock.sendto(tnp_pack_hdr(TNP_FLAG_ACK, self.tx_seq, self.rx_seq), (self.host, self.port))
+        else:
+            # Out-of-order packet: request retransmission starting after rx_seq
+            self.sock.sendto(
+                tnp_pack_hdr(TNP_FLAG_NACK, self.tx_seq, (self.rx_seq + 1) & 0xFFF),
+                (self.host, self.port),
+            )
+        return acked, []
 
     def _ep0_tx_rx(self, op: int, addr: int, words: list[int] | None = None, want_resp: bool = False) -> list[int]:
         if not self.connected:
             raise RuntimeError("Not connected")
-        self._stash: list[tuple[int, bytes]] = getattr(self, "_stash", [])
         tid = self.tid
         self.tid = (self.tid + 1) & 0xFFFF
         req = ep0_pack_msg(op, addr, tid, words)
         seq = self.tx_seq
+        self.tx_seq = (seq + 1) & 0xFFF
         pkt = tnp_pack_hdr(TNP_FLAG_ACK, seq, self.rx_seq) + tnp_pack_ep_msg(0, req)
 
         deadline = time.monotonic() + self.timeout
         acked = False
+        matched_rwords: list[int] | None = None
         while time.monotonic() < deadline:
             if not acked:
                 self.sock.sendto(pkt, (self.host, self.port))
             wait_until = min(deadline, time.monotonic() + 0.25)
             while time.monotonic() < wait_until:
-                # Drain stashed EP0 messages first
-                for idx, (ep, emsg) in enumerate(self._stash):
-                    if ep != 0:
-                        continue
-                    rop, _raddr, rtid, rwords = ep0_unpack_msg(emsg)
-                    if rtid == tid and rop in (EP0_OP_CFG_READ_RESP, EP0_OP_MEM_READ_RESP):
-                        self._stash.pop(idx)
-                        if acked:
-                            return rwords
-                self.sock.settimeout(max(0.02, wait_until - time.monotonic()))
+                if want_resp:
+                    if matched_rwords is None:
+                        for idx, (ep, emsg) in enumerate(self._stash):
+                            if ep != 0:
+                                continue
+                            rop, _raddr, rtid, rwords = ep0_unpack_msg(emsg)
+                            if rtid == tid and rop in (EP0_OP_CFG_READ_RESP, EP0_OP_MEM_READ_RESP):
+                                self._stash.pop(idx)
+                                matched_rwords = rwords
+                                break
+                    if acked and matched_rwords is not None:
+                        return matched_rwords
+                elif acked:
+                    return []
+
                 try:
-                    raw, _ = self.sock.recvfrom(2048)
+                    acked, msgs = self._recv_tnp_step(seq, acked, wait_until)
                 except socket.timeout:
                     break
-                try:
-                    flags, rseq, rack, _, payload = tnp_unpack_hdr(raw)
                 except ValueError:
                     continue
-                if flags & TNP_FLAG_RST:
-                    self.connected = False
-                    raise RuntimeError("Peer sent TNP RST")
-                if not acked and (flags & TNP_FLAG_ACK) and rack == ((seq + 1) & 0xFFF):
-                    self.tx_seq = rack
-                    acked = True
-                    if not want_resp:
-                        if payload and rseq == self.rx_seq:
-                            self.rx_seq = (rseq + 1) & 0xFFF
-                            self.sock.sendto(tnp_pack_hdr(TNP_FLAG_ACK, self.tx_seq, self.rx_seq), (self.host, self.port))
-                        return []
-                if payload:
-                    if rseq == self.rx_seq:
-                        self.rx_seq = (rseq + 1) & 0xFFF
-                        ack_pkt = tnp_pack_hdr(TNP_FLAG_ACK, self.tx_seq, self.rx_seq)
-                        self.sock.sendto(ack_pkt, (self.host, self.port))
-                    elif ((rseq - self.rx_seq) & 0xFFF) > 2048:
-                        # Duplicate packet: re-ack
-                        ack_pkt = tnp_pack_hdr(TNP_FLAG_ACK, self.tx_seq, self.rx_seq)
-                        self.sock.sendto(ack_pkt, (self.host, self.port))
+
+                for ep, emsg in msgs:
+                    if ep != 0:
+                        self._stash.append((ep, emsg))
                         continue
-                    for ep, emsg in tnp_unpack_ep_msgs(payload):
-                        if ep != 0:
-                            continue
-                        rop, _raddr, rtid, rwords = ep0_unpack_msg(emsg)
-                        if rtid == tid and rop in (EP0_OP_CFG_READ_RESP, EP0_OP_MEM_READ_RESP):
-                            return rwords
+                    rop, _raddr, rtid, rwords = ep0_unpack_msg(emsg)
+                    if want_resp and matched_rwords is None and rtid == tid and rop in (
+                        EP0_OP_CFG_READ_RESP, EP0_OP_MEM_READ_RESP
+                    ):
+                        matched_rwords = rwords
+                    else:
+                        self._stash.append((ep, emsg))
+
+                if want_resp:
+                    if acked and matched_rwords is not None:
+                        return matched_rwords
+                elif acked:
+                    return []
         raise TimeoutError(f"EP0 timeout op={op} addr=0x{addr:X} tid={tid}")
 
     def cfg_read(self, reg: int) -> int:
@@ -386,47 +419,35 @@ class FactoryTnpClient:
                 ep_chunks.extend(tnp_pack_ep_msg(0, ep0_pack_msg(EP0_OP_MEM_READ, 0x5000, tid_r, None)))
 
             seq = self.tx_seq
+            self.tx_seq = (seq + 1) & 0xFFF
             pkt = tnp_pack_hdr(TNP_FLAG_ACK, seq, self.rx_seq) + bytes(ep_chunks)
             results: list[int | None] = [None] * n
             remaining = n
             deadline = time.monotonic() + max(self.timeout, 3.0)
             acked = False
-            while remaining > 0 and time.monotonic() < deadline:
+            while (remaining > 0 or not acked) and time.monotonic() < deadline:
                 if not acked:
                     self.sock.sendto(pkt, (self.host, self.port))
                 wait_until = min(deadline, time.monotonic() + 0.25)
-                while remaining > 0 and time.monotonic() < wait_until:
-                    self.sock.settimeout(max(0.02, wait_until - time.monotonic()))
+                while (remaining > 0 or not acked) and time.monotonic() < wait_until:
                     try:
-                        raw, _ = self.sock.recvfrom(2048)
+                        acked, msgs = self._recv_tnp_step(seq, acked, wait_until)
                     except socket.timeout:
                         break
-                    try:
-                        flags, rseq, rack, _, payload = tnp_unpack_hdr(raw)
                     except ValueError:
                         continue
-                    if flags & TNP_FLAG_RST:
-                        self.connected = False
-                        raise RuntimeError("Peer sent TNP RST")
-                    if not acked and (flags & TNP_FLAG_ACK) and rack == ((seq + 1) & 0xFFF):
-                        self.tx_seq = rack
-                        acked = True
-                    if payload:
-                        if rseq == self.rx_seq:
-                            self.rx_seq = (rseq + 1) & 0xFFF
-                            self.sock.sendto(tnp_pack_hdr(TNP_FLAG_ACK, self.tx_seq, self.rx_seq), (self.host, self.port))
-                        elif ((rseq - self.rx_seq) & 0xFFF) > 2048:
-                            self.sock.sendto(tnp_pack_hdr(TNP_FLAG_ACK, self.tx_seq, self.rx_seq), (self.host, self.port))
+                    for ep, emsg in msgs:
+                        if ep != 0:
+                            self._stash.append((ep, emsg))
                             continue
-                        for ep, emsg in tnp_unpack_ep_msgs(payload):
-                            if ep != 0:
-                                continue
-                            rop, _raddr, rtid, rwords = ep0_unpack_msg(emsg)
-                            if rop == EP0_OP_MEM_READ_RESP and rtid in tid_to_idx and rwords:
-                                ridx = tid_to_idx[rtid]
-                                if results[ridx] is None:
-                                    results[ridx] = rwords[0]
-                                    remaining -= 1
+                        rop, _raddr, rtid, rwords = ep0_unpack_msg(emsg)
+                        if rop == EP0_OP_MEM_READ_RESP and rtid in tid_to_idx and rwords:
+                            ridx = tid_to_idx[rtid]
+                            if results[ridx] is None:
+                                results[ridx] = rwords[0]
+                                remaining -= 1
+                        else:
+                            self._stash.append((ep, emsg))
             if remaining > 0:
                 raise TimeoutError(f"Batched SPI read timeout at word 0x{start_word + pos:06X} (missing {remaining}/{n})")
             out.extend(int(x) for x in results)  # type: ignore[arg-type]
@@ -514,33 +535,64 @@ def pt_udp_call(sock: socket.socket, host: str, port: int, cmd: int,
 def cmd_discover(args: argparse.Namespace) -> int:
     pt_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     tnp_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    tnp_sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    if args.tnp_discover_src_port > 0 and args.broadcast != "127.0.0.1":
+        try:
+            tnp_sock.bind(("", args.tnp_discover_src_port))
+        except OSError:
+            pass
     for s in (pt_sock, tnp_sock):
         s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
         s.settimeout(0.05)
 
-    pt_sock.sendto(struct.pack(PT_HDR_FMT, b"PT", PT_CMD_DISCOVER, 0, 1, 0, 0),
-                   (args.broadcast, args.pt_port))
-    tnp_pkt = tnp_pack_hdr(TNP_FLAG_DGRAM, 0, 0) + tnp_pack_ep_msg(0, b"\x00\x00\x00\x00\x00\x01")
-    tnp_sock.sendto(tnp_pkt, (args.broadcast, args.tnp_discover_port))
+    pt_pkt = struct.pack(PT_HDR_FMT, b"PT", PT_CMD_DISCOVER, 0, 1, 0, 0)
+    tnp_pkt = tnp_pack_hdr(TNP_FLAG_DGRAM, 0x123, 0) + tnp_pack_ep_msg(0, b"\x00\x00\x00\x00\x00\x01")
 
     seen_pt: dict[str, dict] = {}
     seen_factory: set[str] = set()
-    end = time.monotonic() + args.timeout
-    while time.monotonic() < end:
-        for sock, kind in ((pt_sock, "pt"), (tnp_sock, "tnp")):
+    now = time.monotonic()
+    end = now + args.timeout
+    next_probe = now
+    while now < end:
+        if now >= next_probe:
+            pt_sock.sendto(pt_pkt, (args.broadcast, args.pt_port))
+            tnp_sock.sendto(tnp_pkt, (args.broadcast, args.tnp_discover_port))
+            next_probe = now + 0.5
+        wait_s = min(0.05, max(0.005, end - now))
+        readable, _, _ = select.select([pt_sock, tnp_sock], [], [], wait_s)
+        for sock in readable:
             try:
                 data, addr = sock.recvfrom(2048)
-            except socket.timeout:
+            except OSError:
                 continue
             ip = addr[0]
-            if kind == "pt" and len(data) >= PT_HDR_SIZE + 32 and data[:2] == b"pt" and ip not in seen_pt:
+            if sock is pt_sock and len(data) >= PT_HDR_SIZE + 32 and data[:2] == b"pt" and ip not in seen_pt:
                 pay = data[PT_HDR_SIZE:PT_HDR_SIZE + 32]
                 mac = fmt_mac(pay[0:6])
                 seen_pt[ip] = {"mac": mac}
                 print(f"{ip:15s}  proto=panotune  mac={mac}")
-            elif kind == "tnp" and len(data) >= 8 and data[0] == 1 and ip not in seen_factory:
-                seen_factory.add(ip)
-                print(f"{ip:15s}  proto=factory   (TNP :8321)")
+            elif sock is tnp_sock and ip not in seen_factory:
+                try:
+                    flags, _seq, _ack, _p, pay = tnp_unpack_hdr(data)
+                except ValueError:
+                    continue
+                if not (flags & TNP_FLAG_DGRAM):
+                    continue
+                for ep, emsg in tnp_unpack_ep_msgs(pay):
+                    if ep != 0:
+                        continue
+                    try:
+                        rop, _raddr, _rtid, rwords = ep0_unpack_msg(emsg)
+                    except ValueError:
+                        continue
+                    if rop == EP0_OP_CFG_READ_RESP:
+                        seen_factory.add(ip)
+                        if rwords:
+                            print(f"{ip:15s}  proto=factory   (TNP :8321, board_id=0x{rwords[0]:08X})")
+                        else:
+                            print(f"{ip:15s}  proto=factory   (TNP :8321)")
+                        break
+        now = time.monotonic()
 
     pt_sock.close()
     tnp_sock.close()
@@ -555,7 +607,7 @@ def probe_panotune(host: str, port: int, timeout: float = 2.5) -> dict | None:
         return None
 
 
-def probe_factory(host: str, port: int = TNP_STREAM_PORT, timeout: float = 2.0) -> dict | None:
+def _probe_factory_strict(host: str, port: int = TNP_STREAM_PORT, timeout: float = 2.0) -> dict:
     cli = FactoryTnpClient(host, port=port, timeout=timeout)
     try:
         cli.connect()
@@ -572,10 +624,15 @@ def probe_factory(host: str, port: int = TNP_STREAM_PORT, timeout: float = 2.0) 
             "spi0": spi0,
             "spi1": spi1,
         }
-    except Exception:
-        return None
     finally:
         cli.close()
+
+
+def probe_factory(host: str, port: int = TNP_STREAM_PORT, timeout: float = 2.0) -> dict | None:
+    try:
+        return _probe_factory_strict(host, port=port, timeout=timeout)
+    except Exception:
+        return None
 
 
 def cmd_probe(args: argparse.Namespace) -> int:
@@ -593,7 +650,11 @@ def cmd_probe(args: argparse.Namespace) -> int:
             print(f"ERROR: {args.host}:{args.http_port} did not respond to /api/flash/info", file=sys.stderr)
             return 1
     if mode in ("auto", "factory"):
-        res_fac = probe_factory(args.host, args.tnp_port)
+        fac_err: Exception | None = None
+        try:
+            res_fac = _probe_factory_strict(args.host, args.tnp_port)
+        except Exception as e:
+            fac_err = e
         if res_fac is not None:
             maj = (res_fac["fpga_rev"] >> 16) & 0xFFFF
             minr = res_fac["fpga_rev"] & 0xFFFF
@@ -602,6 +663,9 @@ def cmd_probe(args: argparse.Namespace) -> int:
             print(f"  MAC:      {res_fac['mac']}")
             print(f"  SPI[0..1]: 0x{res_fac['spi0']:08X} 0x{res_fac['spi1']:08X}")
             return 0
+        if mode == "factory" and fac_err is not None:
+            print(f"ERROR: Failed to probe {args.host} via factory: {fac_err}", file=sys.stderr)
+            return 1
     print(f"ERROR: Failed to probe {args.host} via {mode}", file=sys.stderr)
     return 1
 
@@ -894,6 +958,7 @@ def main() -> int:
     ap.add_argument("--pt-port", type=int, default=PT_UDP_PORT)
     ap.add_argument("--tnp-port", type=int, default=TNP_STREAM_PORT)
     ap.add_argument("--tnp-discover-port", type=int, default=TNP_DISCOVER_PORT)
+    ap.add_argument("--tnp-discover-src-port", type=int, default=TNP_DISCOVER_SRC_PORT)
     sub = ap.add_subparsers(dest="subcmd", required=True)
 
     p_disc = sub.add_parser("discover", help="Discover PanoTune and stock Factory Pano boards")

@@ -63,7 +63,10 @@ class MockFactoryServer:
         self.strm_sock.settimeout(0.05)
         self.stop_ev = threading.Event()
         self.peer_rx_seq = 0
-        self.tx_seq = 1
+        self.tx_seq = 100
+        self.syn_ack_seen = False
+        self.drop_next_data_ack = False
+        self.protocol_errors: list[str] = []
         self.thr = threading.Thread(target=self._run, daemon=True)
         self.thr.start()
 
@@ -79,10 +82,20 @@ class MockFactoryServer:
             if self.disc_sock in readable:
                 try:
                     raw, addr = self.disc_sock.recvfrom(2048)
-                    flags, seq, _ack, _p, _pay = pf.tnp_unpack_hdr(raw)
+                    flags, seq, _ack, _p, pay = pf.tnp_unpack_hdr(raw)
                     if flags & pf.TNP_FLAG_DGRAM:
-                        rsp = pf.tnp_pack_hdr(pf.TNP_FLAG_DGRAM, seq, 0) + pf.tnp_pack_ep_msg(0, b"\x00\x00\x00\x00\x00\x02")
-                        self.disc_sock.sendto(rsp, addr)
+                        for ep, emsg in pf.tnp_unpack_ep_msgs(pay):
+                            if ep != 0:
+                                continue
+                            op, maddr, tid, _words = pf.ep0_unpack_msg(emsg)
+                            if op == pf.EP0_OP_CFG_READ and maddr == 0:
+                                ack_rsp = pf.tnp_pack_hdr(pf.TNP_FLAG_DGRAM | pf.TNP_FLAG_ACK, 0, seq)
+                                self.disc_sock.sendto(ack_rsp, addr)
+                                rsp = pf.tnp_pack_hdr(pf.TNP_FLAG_DGRAM, 0, 0) + pf.tnp_pack_ep_msg(
+                                    0,
+                                    struct.pack(">BBBBHI", (pf.EP0_OP_CFG_READ_RESP << 4), 0, 0, 0, tid, 0x00050000),
+                                )
+                                self.disc_sock.sendto(rsp, addr)
                 except ValueError:
                     pass
 
@@ -90,69 +103,99 @@ class MockFactoryServer:
                 continue
             try:
                 raw, addr = self.strm_sock.recvfrom(2048)
-                flags, seq, _ack, _p, pay = pf.tnp_unpack_hdr(raw)
+                flags, seq, ack, _p, pay = pf.tnp_unpack_hdr(raw)
             except ValueError:
                 continue
 
             if flags & pf.TNP_FLAG_SYN:
-                self.peer_rx_seq = (seq + 1) & 0xFFF
+                if seq != 0:
+                    self.protocol_errors.append(f"SYN seq={seq} expected 0")
+                self.peer_rx_seq = seq
                 self.tx_seq = 100
+                self.syn_ack_seen = False
                 synack = pf.tnp_pack_hdr(pf.TNP_FLAG_SYN | pf.TNP_FLAG_ACK, self.tx_seq, self.peer_rx_seq)
-                self.tx_seq = (self.tx_seq + 1) & 0xFFF
                 self.strm_sock.sendto(synack, addr)
                 continue
 
             if flags & pf.TNP_FLAG_RST:
                 continue
 
-            if pay:
-                self.peer_rx_seq = (seq + 1) & 0xFFF
-                resp_ep = b""
-                for ep, msg in pf.tnp_unpack_ep_msgs(pay):
-                    if ep != 0:
-                        continue
-                    op, maddr, tid, words = pf.ep0_unpack_msg(msg)
-                    if op == pf.EP0_OP_CFG_READ:
-                        val = 0
-                        if maddr == 0:
-                            val = 0x00050000
-                        elif maddr == 1:
-                            val = 0x0004000E
-                        elif maddr == 0x10:
-                            val = struct.unpack(">H", self.mac[0:2])[0]
-                        elif maddr == 0x11:
-                            val = struct.unpack(">I", self.mac[2:6])[0]
-                        resp_ep += pf.tnp_pack_ep_msg(
-                            0,
-                            struct.pack(">BBBBHI", ((pf.EP0_OP_CFG_READ_RESP) << 4),
-                                        (maddr >> 16) & 0xFF, (maddr >> 8) & 0xFF, maddr & 0xFF, tid, val)
-                        )
-                    elif op == pf.EP0_OP_MEM_WRITE:
-                        val = words[0]
-                        if maddr == 0xFC:
-                            self.write_enable = val
-                        elif maddr == 0x5001:
-                            self.pending_spi_addr = val & 0x7FFFFFFF
-                        elif maddr == 0x5002 and self.write_enable:
-                            baddr = (self.pending_spi_addr << 2) & ~0xFFFF
-                            self.spi[baddr:baddr + 0x10000] = b"\xFF" * 0x10000
-                        elif maddr == 0x5000 and self.write_enable:
-                            boff = self.pending_spi_addr << 2
-                            self.spi[boff:boff + 4] = struct.pack(">I", val)
-                    elif op == pf.EP0_OP_MEM_READ:
+            if not pay:
+                if (flags & pf.TNP_FLAG_ACK) and not self.syn_ack_seen:
+                    if ack != self.tx_seq:
+                        self.protocol_errors.append(f"Handshake ACK={ack} expected {self.tx_seq}")
+                    else:
+                        self.syn_ack_seen = True
+                continue
+
+            if not self.syn_ack_seen:
+                self.protocol_errors.append("Data packet arrived before handshake ACK completed")
+
+            diff = pf.tnp_seq_sub(seq, self.peer_rx_seq)
+            if diff == 0:
+                # Duplicate packet: Series 1 replies with cumulative last-received ACK
+                self.strm_sock.sendto(
+                    pf.tnp_pack_hdr(pf.TNP_FLAG_ACK, self.tx_seq, self.peer_rx_seq),
+                    addr,
+                )
+                continue
+            if diff != 1:
+                self.protocol_errors.append(f"Out-of-order seq={seq} peer_rx_seq={self.peer_rx_seq}")
+                continue
+
+            self.peer_rx_seq = seq
+            if self.drop_next_data_ack:
+                self.drop_next_data_ack = False
+                # Force client retransmit without advancing peer_rx_seq (roll back for test)
+                self.peer_rx_seq = (seq - 1) & 0xFFF
+                continue
+
+            resp_ep = b""
+            for ep, msg in pf.tnp_unpack_ep_msgs(pay):
+                if ep != 0:
+                    continue
+                op, maddr, tid, words = pf.ep0_unpack_msg(msg)
+                if op == pf.EP0_OP_CFG_READ:
+                    val = 0
+                    if maddr == 0:
+                        val = 0x00050000
+                    elif maddr == 1:
+                        val = 0x0004000E
+                    elif maddr == 0x10:
+                        val = struct.unpack(">H", self.mac[0:2])[0]
+                    elif maddr == 0x11:
+                        val = struct.unpack(">I", self.mac[2:6])[0]
+                    resp_ep += pf.tnp_pack_ep_msg(
+                        0,
+                        struct.pack(">BBBBHI", (pf.EP0_OP_CFG_READ_RESP << 4),
+                                    (maddr >> 16) & 0xFF, (maddr >> 8) & 0xFF, maddr & 0xFF, tid, val)
+                    )
+                elif op == pf.EP0_OP_MEM_WRITE:
+                    val = words[0]
+                    if maddr == 0xFC:
+                        self.write_enable = val
+                    elif maddr == 0x5001:
+                        self.pending_spi_addr = val & 0x7FFFFFFF
+                    elif maddr == 0x5002 and self.write_enable:
+                        baddr = (self.pending_spi_addr << 2) & ~0xFFFF
+                        self.spi[baddr:baddr + 0x10000] = b"\xFF" * 0x10000
+                    elif maddr == 0x5000 and self.write_enable:
                         boff = self.pending_spi_addr << 2
-                        rval = struct.unpack(">I", self.spi[boff:boff + 4])[0] if maddr == 0x5000 else 0
-                        resp_ep += pf.tnp_pack_ep_msg(
-                            0,
-                            struct.pack(">BBBBHI", ((pf.EP0_OP_MEM_READ_RESP) << 4),
-                                        (maddr >> 16) & 0xFF, (maddr >> 8) & 0xFF, maddr & 0xFF, tid, rval)
-                        )
-                if resp_ep:
-                    pkt = pf.tnp_pack_hdr(pf.TNP_FLAG_ACK, self.tx_seq, self.peer_rx_seq) + resp_ep
-                    self.tx_seq = (self.tx_seq + 1) & 0xFFF
-                    self.strm_sock.sendto(pkt, addr)
-                else:
-                    self.strm_sock.sendto(pf.tnp_pack_hdr(pf.TNP_FLAG_ACK, self.tx_seq, self.peer_rx_seq), addr)
+                        self.spi[boff:boff + 4] = struct.pack(">I", val)
+                elif op == pf.EP0_OP_MEM_READ:
+                    boff = self.pending_spi_addr << 2
+                    rval = struct.unpack(">I", self.spi[boff:boff + 4])[0] if maddr == 0x5000 else 0
+                    resp_ep += pf.tnp_pack_ep_msg(
+                        0,
+                        struct.pack(">BBBBHI", (pf.EP0_OP_MEM_READ_RESP << 4),
+                                    (maddr >> 16) & 0xFF, (maddr >> 8) & 0xFF, maddr & 0xFF, tid, rval)
+                    )
+            if resp_ep:
+                self.tx_seq = (self.tx_seq + 1) & 0xFFF
+                pkt = pf.tnp_pack_hdr(pf.TNP_FLAG_ACK, self.tx_seq, self.peer_rx_seq) + resp_ep
+                self.strm_sock.sendto(pkt, addr)
+            else:
+                self.strm_sock.sendto(pf.tnp_pack_hdr(pf.TNP_FLAG_ACK, self.tx_seq, self.peer_rx_seq), addr)
 
 
 def make_mock_http_server():
@@ -257,13 +300,18 @@ def main() -> int:
         orig_fac_spi = bytes(((i * 7 + (i >> 8)) & 0xFF) for i in range(1024 * 1024))
         fac.spi[:] = orig_fac_spi
         try:
+            assert pf.tnp_seq_sub(5, 3) == 2
+            assert pf.tnp_seq_sub(0, 0xFFF) == 1
+            assert pf.tnp_seq_sub(0xFFF, 0) == -1
+            assert pf.tnp_seq_sub(100, 100) == 0
+
             disc_out = subprocess.check_output(
                 [sys.executable, str(ROOT / "tools/panoflash.py"),
                  "--tnp-discover-port", str(fac.disc_sock.getsockname()[1]),
                  "discover", "--broadcast", "127.0.0.1", "--timeout", "0.4"],
                 text=True,
             )
-            assert "127.0.0.1" in disc_out and "proto=factory" in disc_out, disc_out
+            assert "127.0.0.1" in disc_out and "proto=factory" in disc_out and "0x00050000" in disc_out, disc_out
 
             prb_out = subprocess.check_output(
                 [sys.executable, str(ROOT / "tools/panoflash.py"),
@@ -272,6 +320,20 @@ def main() -> int:
                 text=True,
             )
             assert "00:1C:02:12:34:56" in prb_out, prb_out
+            assert fac.syn_ack_seen, "Handshake ACK not seen"
+            assert not fac.protocol_errors, fac.protocol_errors
+
+            # Retransmit & duplicate-ACK recovery check via in-process FactoryTnpClient
+            fac.drop_next_data_ack = True
+            cli = pf.FactoryTnpClient("127.0.0.1", port=fac.strm_sock.getsockname()[1], timeout=2.0)
+            try:
+                cli.connect()
+                assert cli.cfg_read(0) == 0x00050000
+                assert not fac.drop_next_data_ack
+                assert cli.cfg_read(1) == 0x0004000E
+            finally:
+                cli.close()
+            assert not fac.protocol_errors, fac.protocol_errors
 
             # Partial backup with --batch 1 and --batch 32
             bk1_p = tdp / "fac_bk1.bin"
@@ -306,6 +368,7 @@ def main() -> int:
             assert fac.spi[pf.APP_BYTE_OFF:pf.APP_BYTE_OFF + len(ptfw_blob)] == ptfw_blob
             ptcf_got = fac.spi[pf.CONFIG_BYTE_OFF:pf.CONFIG_BYTE_OFF + 32]
             assert ptcf_got == pf.build_ptcf_v1(b"\x00\x1c\x02\x12\x34\x56")
+            assert not fac.protocol_errors, fac.protocol_errors
         finally:
             fac.close()
 
