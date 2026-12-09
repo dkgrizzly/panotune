@@ -135,19 +135,28 @@ int wm8750_set_rate(uint32_t sample_rate_hz, int is_24bit)
     return (rc == 0) ? 0 : -1;
 }
 
+static int apply_output_volumes(void)
+{
+    // Map 0..100% -> 0 (mute) or 0x30..0x79 (-73 dB .. 0 dB), with immediate update bit 8
+    uint16_t code        = (g_volume == 0u) ? 0u : (uint16_t)(0x30u + (((uint32_t)g_volume * (0x79u - 0x30u)) / 100u));
+    uint16_t active_regv = 0x100u | code;
+    uint16_t mute_regv   = 0x100u; // Bits 6:0 = 0 (analogue mute), bit 8 = immediate volume update
+    uint16_t out1_regv   = (g_route == WM8750_ROUTE_SPEAKER)   ? mute_regv : active_regv;
+    uint16_t out2_regv   = (g_route == WM8750_ROUTE_HEADPHONE) ? mute_regv : active_regv;
+
+    int rc = wm8750_write_reg(WM_R2_LOUT1_VOL, out1_regv);
+    rc |= wm8750_write_reg(WM_R3_ROUT1_VOL, out1_regv);
+    rc |= wm8750_write_reg(WM_R40_LOUT2_VOL, out2_regv);
+    rc |= wm8750_write_reg(WM_R41_ROUT2_VOL, out2_regv);
+    return (rc == 0) ? 0 : -1;
+}
+
 int wm8750_set_volume(uint8_t vol_pct)
 {
     if (vol_pct > 100u)
         vol_pct = 100u;
     g_volume = vol_pct;
-    // Map 0..100% -> 0 (mute) or 0x30..0x79 (-73 dB .. 0 dB)
-    uint16_t code = (vol_pct == 0u) ? 0u : (uint16_t)(0x30u + (((uint32_t)vol_pct * (0x79u - 0x30u)) / 100u));
-    uint16_t regv = 0x100u | code; // Immediate Volume Update (no ZC stall when silent)
-    int rc = wm8750_write_reg(WM_R2_LOUT1_VOL, regv);
-    rc |= wm8750_write_reg(WM_R3_ROUT1_VOL, regv);
-    rc |= wm8750_write_reg(WM_R40_LOUT2_VOL, regv);
-    rc |= wm8750_write_reg(WM_R41_ROUT2_VOL, regv);
-    return (rc == 0) ? 0 : -1;
+    return apply_output_volumes();
 }
 
 int wm8750_set_mute(int mute)
@@ -179,6 +188,15 @@ int wm8750_set_eq(int8_t bass_db, int8_t treble_db)
 int wm8750_set_route(wm8750_route_t route)
 {
     g_route = route;
+    int rc = 0;
+    if (g_route == WM8750_ROUTE_SPEAKER) {
+        rc |= wm8750_write_reg(WM_R2_LOUT1_VOL, 0x100u);
+        rc |= wm8750_write_reg(WM_R3_ROUT1_VOL, 0x100u);
+    } else if (g_route == WM8750_ROUTE_HEADPHONE) {
+        rc |= wm8750_write_reg(WM_R40_LOUT2_VOL, 0x100u);
+        rc |= wm8750_write_reg(WM_R41_ROUT2_VOL, 0x100u);
+    }
+
     uint16_t pwr2 = 0x180u; // DACL + DACR
     uint16_t add2 = 0x010u; // ROUT2INV=1 (required for BTL mono internal speaker across LOUT2/ROUT2)
     switch (g_route) {
@@ -197,8 +215,9 @@ int wm8750_set_route(wm8750_route_t route)
             pwr2 |= 0x078u; // Both outputs active
             break;
     }
-    int rc = wm8750_write_reg(WM_R24_ADD2, add2);
+    rc |= wm8750_write_reg(WM_R24_ADD2, add2);
     rc |= wm8750_write_reg(WM_R26_PWR2, pwr2);
+    rc |= apply_output_volumes();
     return (rc == 0) ? 0 : -1;
 }
 
