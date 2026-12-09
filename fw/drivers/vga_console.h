@@ -55,6 +55,8 @@ int  vga_set_art_rgb565(const uint8_t *data, uint32_t len);
 void vga_set_spr_2x(int en2x);
 int  vga_is_spr_enabled(void);
 int  vga_is_spr_2x(void);
+uint32_t vga_get_art_rev(void);
+const uint8_t *vga_get_art_buf(uint32_t *len_out, uint16_t *dim_out);
 void vga_render_ui(const vga_ui_state_t *st);
 
 #endif

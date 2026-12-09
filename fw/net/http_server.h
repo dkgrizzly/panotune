@@ -16,6 +16,9 @@ typedef struct {
     int  (*handle_api)(const char *method, const char *path, const char *query,
                        const uint8_t *body, uint32_t body_len,
                        int *status_code_out, char *json_out, uint32_t max_json, void *ctx);
+    int  (*get_raw)(const char *path, const char *query,
+                    const uint8_t **data_out, uint32_t *len_out,
+                    const char **ctype_out, void *ctx);
     int  (*ws_on_open)(int conn_id, const char *path, const char *query, void *ctx);
     void (*ws_on_frame)(int conn_id, uint8_t opcode, const uint8_t *payload, uint32_t len, void *ctx);
     void (*ws_on_close)(int conn_id, void *ctx);

@@ -49,6 +49,21 @@ static uint32_t g_cap_cnt = 0;
 static int      g_ws_mock_conn = -1;
 static int      g_ws_closed    = 0;
 static uint32_t g_ws_bin_len   = 0;
+static uint8_t  g_mock_art[32768];
+
+static int mock_get_raw(const char *path, const char *query,
+                        const uint8_t **data_out, uint32_t *len_out,
+                        const char **ctype_out, void *ctx)
+{
+    (void)query; (void)ctx;
+    if (strcmp(path, "/api/vga/art") == 0) {
+        *data_out  = g_mock_art;
+        *len_out   = (uint32_t)sizeof(g_mock_art);
+        *ctype_out = "application/octet-stream";
+        return 1;
+    }
+    return 0;
+}
 
 static int mock_ws_open(int conn_id, const char *path, const char *query, void *ctx)
 {
@@ -309,6 +324,7 @@ static void test_http_tcp_and_sse(void)
     http_app_ops_t ops = {
         .get_status_json = mock_status_json,
         .handle_api      = mock_handle_api,
+        .get_raw         = mock_get_raw,
         .ws_on_open      = mock_ws_open,
         .ws_on_frame     = mock_ws_frame,
         .ws_on_close     = mock_ws_close,
@@ -512,6 +528,63 @@ static void test_http_tcp_and_sse(void)
     send_host_tcp(hip, dip, 51250u, 80u, ws_seq, ws_dseq + 1u, 0x18u, fclose_fr, sizeof(fclose_fr));
     http_server_poll();
     assert(g_ws_closed == 1);
+
+    // GET /api/vga/art -> non-blocking multi-chunk raw streaming > NET_TCP_TX_SIZE (32768 B)
+    for (uint32_t i = 0u; i < sizeof(g_mock_art); i++)
+        g_mock_art[i] = (uint8_t)((i * 7u + (i >> 8)) & 0xFFu);
+
+    g_cap_cnt = 0;
+    uint32_t aseq = 0x50000u;
+    send_host_tcp(hip, dip, 51260u, 80u, aseq++, 0u, 0x02u, 0, 0u);
+    assert(g_cap_cnt == 1u);
+    uint32_t adseq = rd32be(g_cap[0] + 38);
+    assert((g_cap[0][47] & 0x12u) == 0x12u);
+
+    const char *areq = "GET /api/vga/art HTTP/1.1\r\nHost: 192.0.2.199\r\n\r\n";
+    g_cap_cnt = 0;
+    send_host_tcp(hip, dip, 51260u, 80u, aseq, adseq + 1u, 0x10u, 0, 0u);
+    send_host_tcp(hip, dip, 51260u, 80u, aseq, adseq + 1u, 0x18u, areq, (uint32_t)strlen(areq));
+    aseq += (uint32_t)strlen(areq);
+
+    uint8_t rx_raw[40960];
+    uint32_t rx_tot = 0u;
+    uint32_t host_ack = adseq + 1u;
+    int saw_fin = 0;
+    g_cap_cnt = 0;
+    for (int iter = 0; iter < 80 && !saw_fin; iter++) {
+        http_server_poll();
+        net_poll();
+        uint32_t prev_ack = host_ack;
+        for (uint32_t i = 0; i < g_cap_cnt; i++) {
+            uint8_t flags = g_cap[i][47];
+            uint32_t seg_seq = rd32be(g_cap[i] + 38);
+            uint32_t pay_len = (g_cap_len[i] > 54u) ? (g_cap_len[i] - 54u) : 0u;
+            if (seg_seq == host_ack && pay_len > 0u) {
+                assert(rx_tot + pay_len <= sizeof(rx_raw));
+                memcpy(rx_raw + rx_tot, g_cap[i] + 54u, pay_len);
+                rx_tot += pay_len;
+                host_ack += pay_len;
+            }
+            if (flags & 0x01u) { // FIN
+                saw_fin = 1;
+                if (seg_seq + pay_len == host_ack)
+                    host_ack++;
+            }
+        }
+        g_cap_cnt = 0;
+        if (host_ack != prev_ack)
+            send_host_tcp(hip, dip, 51260u, 80u, aseq, host_ack, 0x10u, 0, 0u);
+    }
+    assert(saw_fin == 1);
+    rx_raw[rx_tot < sizeof(rx_raw) ? rx_tot : sizeof(rx_raw) - 1u] = 0;
+    const char *hdr_end = strstr((const char *)rx_raw, "\r\n\r\n");
+    assert(hdr_end != 0);
+    uint32_t hdr_len = (uint32_t)((hdr_end + 4) - (const char *)rx_raw);
+    assert(strstr((const char *)rx_raw, "200 OK") != 0);
+    assert(strstr((const char *)rx_raw, "Content-Type: application/octet-stream") != 0);
+    assert(strstr((const char *)rx_raw, "Content-Length: 32768") != 0);
+    assert(rx_tot - hdr_len == sizeof(g_mock_art));
+    assert(memcmp(rx_raw + hdr_len, g_mock_art, sizeof(g_mock_art)) == 0);
 }
 
 static char g_mock_proto_names[4][24];
@@ -778,6 +851,7 @@ static void test_http_net_route_and_timeouts(void)
     http_app_ops_t ops = {
         .get_status_json = mock_status_json,
         .handle_api      = mock_handle_api,
+        .get_raw         = mock_get_raw,
         .ws_on_open      = mock_ws_open,
         .ws_on_frame     = mock_ws_frame,
         .ws_on_close     = mock_ws_close,

@@ -336,6 +336,7 @@ static int get_status_json(char *out, uint32_t max_len, void *ctx)
     p = jstr(out, p, max_len, ",\"bytes_in\":"); p = ji32(out, p, max_len, (int32_t)stream_get_bytes_in());
     p = jstr(out, p, max_len, ",\"underruns\":"); p = ji32(out, p, max_len, (int32_t)REG_AUD_UNDERRUNS);
     p = jstr(out, p, max_len, ",\"rx_drops\":"); p = ji32(out, p, max_len, (int32_t)REG_ETH_RX_DROPS);
+    p = jstr(out, p, max_len, ",\"art_rev\":"); p = ji32(out, p, max_len, (int32_t)vga_get_art_rev());
     p = jstr(out, p, max_len, "}");
     return (int)p;
 }
@@ -644,7 +645,28 @@ static int get_vga_json(char *out, uint32_t max_len)
     p = jstr(out, p, max_len, vga_is_spr_2x() ? "true" : "false");
     p = jstr(out, p, max_len, ",\"frames\":");
     p = ji32(out, p, max_len, (int32_t)((st >> 24) & 0xFFu));
+    p = jstr(out, p, max_len, ",\"art_rev\":");
+    p = ji32(out, p, max_len, (int32_t)vga_get_art_rev());
     return (int)jstr(out, p, max_len, "}");
+}
+
+static int get_raw_handler(const char *path, const char *query,
+                           const uint8_t **data_out, uint32_t *len_out,
+                           const char **ctype_out, void *ctx)
+{
+    (void)query;
+    (void)ctx;
+    if (str_eq(path, "/api/vga/art")) {
+        uint32_t art_len = 0u;
+        const uint8_t *art_buf = vga_get_art_buf(&art_len, 0);
+        if (!art_buf || art_len == 0u)
+            return 0;
+        *data_out  = art_buf;
+        *len_out   = art_len;
+        *ctype_out = "application/octet-stream";
+        return 1;
+    }
+    return 0;
 }
 
 static void update_vga_display(uint32_t ms_now)
@@ -1881,6 +1903,7 @@ void app_main(void)
     static http_app_ops_t hops = {
         .get_status_json = get_status_json,
         .handle_api      = handle_api,
+        .get_raw         = get_raw_handler,
         .ws_on_open      = ws_on_open,
         .ws_on_frame     = ws_on_frame,
         .ws_on_close     = ws_on_close,

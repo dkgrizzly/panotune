@@ -39,6 +39,7 @@ static int      g_vga_spr_en       = 1;
 static int      g_vga_spr_2x       = 1;
 static int      g_vga_meta_dirty   = 1;
 static uint32_t g_vga_meta_hash    = 0u;
+static uint32_t g_vga_art_rev      = 0u;
 static uint32_t g_vga_page         = 0u;
 static uint16_t g_peak_hold_l      = 0u;
 static uint16_t g_peak_hold_r      = 0u;
@@ -195,8 +196,9 @@ void vga_render_default_art(void)
                     /* Glowing cyan/gold center record label + eighth-note icon */
                     int32_t nx = dx;
                     int32_t ny = dy;
-                    int in_note = ((nx >= -1 && nx <= 2 && ny >= -9 && ny <= 5) ||
-                                   (nx >= 2 && nx <= 6 && ny >= -9 && ny <= -6) ||
+                    int32_t fx = nx - 1;
+                    int in_note = ((nx >= -1 && nx <= 1 && ny >= -10 && ny <= 5) ||
+                                   (nx >= 1 && nx <= 8 && (ny + 10) >= fx && 2 * (ny + 6) <= fx) ||
                                    ((nx + 2) * (nx + 2) + (ny - 5) * (ny - 5) <= 12));
                     if (in_note) {
                         r8 = 0xFFu; g8 = 0xD2u; b8 = 0x4Cu;
@@ -228,6 +230,7 @@ void vga_render_default_art(void)
             dst[y * 64u + (x >> 1)] = (uint32_t)px[0] | ((uint32_t)px[1] << 16);
         }
     }
+    g_vga_art_rev++;
     vga_apply_ctrl();
 }
 
@@ -250,6 +253,7 @@ int vga_set_art_rgb565(const uint8_t *data, uint32_t len)
     }
     g_vga_spr_en = 1;
     g_vga_spr_2x = (len == 32768u) ? 1 : 0;
+    g_vga_art_rev++;
     vga_apply_ctrl();
     return 0;
 }
@@ -268,6 +272,20 @@ int vga_is_spr_enabled(void)
 int vga_is_spr_2x(void)
 {
     return g_vga_spr_2x;
+}
+
+uint32_t vga_get_art_rev(void)
+{
+    return g_vga_art_rev;
+}
+
+const uint8_t *vga_get_art_buf(uint32_t *len_out, uint16_t *dim_out)
+{
+    if (dim_out)
+        *dim_out = g_vga_spr_2x ? 128u : 256u;
+    if (len_out)
+        *len_out = g_vga_spr_2x ? 32768u : 131072u;
+    return (const uint8_t *)VGA_SPR_UNCACHED;
 }
 
 void vga_init(void)

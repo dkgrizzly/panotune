@@ -9,23 +9,27 @@ typedef enum {
     HCONN_RECV_HDR,
     HCONN_RECV_BODY,
     HCONN_SSE,
-    HCONN_WS
+    HCONN_WS,
+    HCONN_SEND_RAW
 } hconn_state_t;
 
 typedef struct {
-    hconn_state_t state;
-    int           sock;
-    uint8_t       hdr[HTTP_HDR_BUF_SIZE];
-    uint32_t      hdr_len;
-    uint32_t      hdr_end;
-    uint32_t      content_len;
-    uint32_t      body_got;
-    char          method[8];
-    char          path[64];
-    char          query[96];
-    char          ws_key[40];
-    uint32_t      next_sse_ms;
-    uint32_t      start_ms;
+    hconn_state_t  state;
+    int            sock;
+    uint8_t        hdr[HTTP_HDR_BUF_SIZE];
+    uint32_t       hdr_len;
+    uint32_t       hdr_end;
+    uint32_t       content_len;
+    uint32_t       body_got;
+    char           method[8];
+    char           path[64];
+    char           query[96];
+    char           ws_key[40];
+    uint32_t       next_sse_ms;
+    uint32_t       start_ms;
+    const uint8_t *tx_ptr;
+    uint32_t       tx_len;
+    uint32_t       tx_off;
 } http_conn_t;
 
 static http_app_ops_t g_ops;
@@ -106,8 +110,11 @@ static void conn_close(int idx)
     }
     if (g_conns[idx].sock >= 0)
         net_tcp_close(g_conns[idx].sock);
-    g_conns[idx].state = HCONN_FREE;
-    g_conns[idx].sock  = -1;
+    g_conns[idx].state  = HCONN_FREE;
+    g_conns[idx].sock   = -1;
+    g_conns[idx].tx_ptr = 0;
+    g_conns[idx].tx_len = 0u;
+    g_conns[idx].tx_off = 0u;
     if (was_ws && g_ops.ws_on_close)
         g_ops.ws_on_close(idx, g_ops.ctx);
 }
@@ -237,10 +244,10 @@ void http_ws_close(int conn_id)
     conn_close(conn_id);
 }
 
-static void send_http_reply(int sock, int code, const char *ctype,
-                            const char *cenc, const void *body, uint32_t blen)
+static void send_http_header(int sock, int code, const char *ctype,
+                             const char *cenc, int no_store, uint32_t blen)
 {
-    char hdr[256];
+    char hdr[288];
     uint32_t p = 0u;
     const char *reason = (code == 200) ? "OK" :
                          (code == 400) ? "Bad Request" :
@@ -256,13 +263,50 @@ static void send_http_reply(int sock, int code, const char *ctype,
         p = append_str(hdr, p, sizeof(hdr), "\r\nContent-Encoding: ");
         p = append_str(hdr, p, sizeof(hdr), cenc);
     }
+    if (no_store)
+        p = append_str(hdr, p, sizeof(hdr), "\r\nCache-Control: no-store");
     p = append_str(hdr, p, sizeof(hdr), "\r\nContent-Length: ");
     p = append_u32(hdr, p, sizeof(hdr), blen);
     p = append_str(hdr, p, sizeof(hdr), "\r\nConnection: close\r\nAccess-Control-Allow-Origin: *\r\n\r\n");
 
     (void)net_tcp_send(sock, hdr, p);
+}
+
+static void send_http_reply(int sock, int code, const char *ctype,
+                            const char *cenc, const void *body, uint32_t blen)
+{
+    send_http_header(sock, code, ctype, cenc, 0, blen);
     if (blen > 0u && body)
         (void)net_tcp_send(sock, body, blen);
+}
+
+static void start_http_raw_reply(int idx, int code, const char *ctype, const char *cenc,
+                                 int no_store, const uint8_t *body, uint32_t blen)
+{
+    http_conn_t *c = &g_conns[idx];
+    send_http_header(c->sock, code, ctype, cenc, no_store, blen);
+    if (blen == 0u || !body) {
+        conn_close(idx);
+        return;
+    }
+    uint32_t avail = net_tcp_tx_free(c->sock);
+    uint32_t take  = blen;
+    if (take > 4096u) take = 4096u;
+    if (take > avail) take = avail;
+    int sent = (take > 0u) ? net_tcp_send(c->sock, body, take) : 0;
+    if (sent < 0) {
+        conn_close(idx);
+        return;
+    }
+    if ((uint32_t)sent < blen) {
+        c->state    = HCONN_SEND_RAW;
+        c->tx_ptr   = body;
+        c->tx_len   = blen;
+        c->tx_off   = (uint32_t)sent;
+        c->start_ms = net_now_ms();
+    } else {
+        conn_close(idx);
+    }
 }
 
 static void on_http_accept(int sock_id, void *ctx)
@@ -281,6 +325,9 @@ static void on_http_accept(int sock_id, void *ctx)
             g_conns[i].query[0]    = 0;
             g_conns[i].ws_key[0]   = 0;
             g_conns[i].start_ms    = net_now_ms();
+            g_conns[i].tx_ptr      = 0;
+            g_conns[i].tx_len      = 0u;
+            g_conns[i].tx_off      = 0u;
             return;
         }
     }
@@ -386,12 +433,12 @@ static void dispatch_request(int idx, const uint8_t *body, uint32_t body_len)
          s_eq(c->path, "/factory") || s_eq(c->path, "/diag") ||
          s_eq(c->path, "/lightshow"))) {
         if (g_ops.index_gz && g_ops.index_gz_len > 0u) {
-            send_http_reply(c->sock, 200, "text/html; charset=utf-8", "gzip",
-                            g_ops.index_gz, g_ops.index_gz_len);
+            start_http_raw_reply(idx, 200, "text/html; charset=utf-8", "gzip", 0,
+                                 g_ops.index_gz, g_ops.index_gz_len);
         } else {
             send_http_reply(c->sock, 404, "text/plain", 0, "missing ui", 10u);
+            conn_close(idx);
         }
-        conn_close(idx);
         return;
     }
 
@@ -426,6 +473,17 @@ static void dispatch_request(int idx, const uint8_t *body, uint32_t body_len)
         return;
     }
 
+    if (s_eq(c->method, "GET") && g_ops.get_raw) {
+        const uint8_t *raw_data = 0;
+        uint32_t raw_len = 0u;
+        const char *raw_ctype = "application/octet-stream";
+        if (g_ops.get_raw(c->path, c->query, &raw_data, &raw_len, &raw_ctype, g_ops.ctx) > 0) {
+            start_http_raw_reply(idx, 200, raw_ctype ? raw_ctype : "application/octet-stream",
+                                 0, 1, raw_data, raw_len);
+            return;
+        }
+    }
+
     int status = 404;
     int jlen = 0;
     if (g_ops.handle_api) {
@@ -452,8 +510,11 @@ void http_server_init(const http_app_ops_t *ops)
     g_body_buf = (uint8_t *)HTTP_STAGING_ADDR;
 #endif
     for (uint32_t i = 0u; i < HTTP_MAX_CONNS; i++) {
-        g_conns[i].state = HCONN_FREE;
-        g_conns[i].sock  = -1;
+        g_conns[i].state  = HCONN_FREE;
+        g_conns[i].sock   = -1;
+        g_conns[i].tx_ptr = 0;
+        g_conns[i].tx_len = 0u;
+        g_conns[i].tx_off = 0u;
     }
     (void)net_tcp_listen(80u, on_http_accept, 0);
 }
@@ -473,10 +534,35 @@ void http_server_poll(void)
                 g_ws_owner  = -1;
                 g_ws_rx_len = 0u;
             }
-            c->state = HCONN_FREE;
-            c->sock  = -1;
+            c->state  = HCONN_FREE;
+            c->sock   = -1;
+            c->tx_ptr = 0;
+            c->tx_len = 0u;
+            c->tx_off = 0u;
             if (was_ws && g_ops.ws_on_close)
                 g_ops.ws_on_close(i, g_ops.ctx);
+            continue;
+        }
+        if (c->state == HCONN_SEND_RAW) {
+            if (ts == TCP_CLOSE_WAIT || (int32_t)(now - c->start_ms) > 15000) {
+                conn_close(i);
+                continue;
+            }
+            uint32_t avail = net_tcp_tx_free(c->sock);
+            if (avail > 0u && c->tx_off < c->tx_len) {
+                uint32_t rem  = c->tx_len - c->tx_off;
+                uint32_t take = rem;
+                if (take > 4096u) take = 4096u;
+                if (take > avail) take = avail;
+                int n = net_tcp_send(c->sock, c->tx_ptr + c->tx_off, take);
+                if (n < 0) {
+                    conn_close(i);
+                    continue;
+                }
+                c->tx_off += (uint32_t)n;
+            }
+            if (c->tx_off >= c->tx_len)
+                conn_close(i);
             continue;
         }
         if (c->state == HCONN_WS) {
