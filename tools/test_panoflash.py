@@ -122,7 +122,7 @@ class MockFactoryServer:
                             val = struct.unpack(">H", self.mac[0:2])[0]
                         elif maddr == 0x11:
                             val = struct.unpack(">I", self.mac[2:6])[0]
-                        resp_ep = pf.tnp_pack_ep_msg(
+                        resp_ep += pf.tnp_pack_ep_msg(
                             0,
                             struct.pack(">BBBBHI", ((pf.EP0_OP_CFG_READ_RESP) << 4),
                                         (maddr >> 16) & 0xFF, (maddr >> 8) & 0xFF, maddr & 0xFF, tid, val)
@@ -142,7 +142,7 @@ class MockFactoryServer:
                     elif op == pf.EP0_OP_MEM_READ:
                         boff = self.pending_spi_addr << 2
                         rval = struct.unpack(">I", self.spi[boff:boff + 4])[0] if maddr == 0x5000 else 0
-                        resp_ep = pf.tnp_pack_ep_msg(
+                        resp_ep += pf.tnp_pack_ep_msg(
                             0,
                             struct.pack(">BBBBHI", ((pf.EP0_OP_MEM_READ_RESP) << 4),
                                         (maddr >> 16) & 0xFF, (maddr >> 8) & 0xFF, maddr & 0xFF, tid, rval)
@@ -171,13 +171,27 @@ def make_mock_http_server():
             self.wfile.write(b)
 
         def do_GET(self):
-            if self.path == "/api/flash/info":
+            u = urllib.parse.urlparse(self.path)
+            if u.path == "/api/flash/info":
                 self._send_json(200, {
                     "ok": True, "proto": "panotune-flash-v1", "rdid": "202014", "rdsr": 0,
                     "mac": "00:1C:02:12:34:56",
                     "slots": {"gateware": {"off": 0, "max": pf.GATEWARE_MAX_BYTES},
                               "app": {"off": pf.APP_BYTE_OFF, "max": pf.APP_MAX_BYTES}},
                 })
+            elif u.path == "/api/flash/read":
+                q = urllib.parse.parse_qs(u.query)
+                off = int(q["off"][0])
+                rlen = int(q["len"][0])
+                if off < 0 or rlen <= 0 or rlen > 4096 or off + rlen > len(state["spi"]):
+                    self._send_json(404, {"ok": False})
+                    return
+                chunk = bytes(state["spi"][off:off + rlen])
+                self.send_response(200)
+                self.send_header("Content-Type", "application/octet-stream")
+                self.send_header("Content-Length", str(len(chunk)))
+                self.end_headers()
+                self.wfile.write(chunk)
             else:
                 self._send_json(404, {"ok": False})
 
@@ -238,8 +252,10 @@ def main() -> int:
         subprocess.check_call([sys.executable, str(ROOT / "tools/bit2bin.py"), str(bit_p), "-o", str(gw_p)])
         assert gw_p.read_bytes() == gw_raw
 
-        # 2. Factory TNP/EP0 loopback test
+        # 2. Factory TNP/EP0 loopback test (including batched/unbatched backup & flash --backup)
         fac = MockFactoryServer()
+        orig_fac_spi = bytes(((i * 7 + (i >> 8)) & 0xFF) for i in range(1024 * 1024))
+        fac.spi[:] = orig_fac_spi
         try:
             disc_out = subprocess.check_output(
                 [sys.executable, str(ROOT / "tools/panoflash.py"),
@@ -257,12 +273,35 @@ def main() -> int:
             )
             assert "00:1C:02:12:34:56" in prb_out, prb_out
 
+            # Partial backup with --batch 1 and --batch 32
+            bk1_p = tdp / "fac_bk1.bin"
+            subprocess.check_call(
+                [sys.executable, str(ROOT / "tools/panoflash.py"),
+                 "--tnp-port", str(fac.strm_sock.getsockname()[1]),
+                 "backup", "127.0.0.1", str(bk1_p), "--proto", "factory",
+                 "--offset", "256", "--size", "512", "--batch", "1"]
+            )
+            assert bk1_p.read_bytes() == orig_fac_spi[256:768]
+            assert fac.write_enable == 0
+
+            bk32_p = tdp / "fac_bk32.bin"
+            subprocess.check_call(
+                [sys.executable, str(ROOT / "tools/panoflash.py"),
+                 "--tnp-port", str(fac.strm_sock.getsockname()[1]),
+                 "backup", "127.0.0.1", str(bk32_p), "--proto", "factory", "--batch", "32"]
+            )
+            assert bk32_p.read_bytes() == orig_fac_spi
+            assert fac.write_enable == 0
+
+            pre_flash_bk = tdp / "fac_preflash.bin"
             subprocess.check_call(
                 [sys.executable, str(ROOT / "tools/panoflash.py"),
                  "--tnp-port", str(fac.strm_sock.getsockname()[1]),
                  "flash", "127.0.0.1", "--proto", "factory",
-                 "--gateware", str(gw_p), "--app", str(app_p), "--write-ptcf"]
+                 "--gateware", str(gw_p), "--app", str(app_p), "--write-ptcf",
+                 "--backup", str(pre_flash_bk)]
             )
+            assert pre_flash_bk.read_bytes() == orig_fac_spi
             assert fac.spi[0:len(gw_raw)] == gw_raw
             assert fac.spi[pf.APP_BYTE_OFF:pf.APP_BYTE_OFF + len(ptfw_blob)] == ptfw_blob
             ptcf_got = fac.spi[pf.CONFIG_BYTE_OFF:pf.CONFIG_BYTE_OFF + 32]
@@ -270,8 +309,10 @@ def main() -> int:
         finally:
             fac.close()
 
-        # 3. Native PanoTune HTTP /api/flash/* loopback test
+        # 3. Native PanoTune HTTP /api/flash/* loopback test (including backup & flash --backup)
         srv, hstate = make_mock_http_server()
+        orig_http_spi = bytes(((i * 13 + 5) & 0xFF) for i in range(1024 * 1024))
+        hstate["spi"][:] = orig_http_spi
         try:
             hport = srv.server_address[1]
             prb_pt = subprocess.check_output(
@@ -280,6 +321,14 @@ def main() -> int:
                 text=True,
             )
             assert "panotune-flash-v1" in prb_pt and "202014" in prb_pt, prb_pt
+
+            http_bk = tdp / "http_bk.bin"
+            subprocess.check_call(
+                [sys.executable, str(ROOT / "tools/panoflash.py"),
+                 "--http-port", str(hport),
+                 "backup", "127.0.0.1", str(http_bk), "--proto", "panotune"]
+            )
+            assert http_bk.read_bytes() == orig_http_spi
 
             subprocess.check_call(
                 [sys.executable, str(ROOT / "tools/panoflash.py"),
@@ -291,13 +340,15 @@ def main() -> int:
             assert hstate["spi"][0:len(gw_raw)] == gw_raw
             assert hstate["rebooted"] is False
 
+            pre_app_bk = tdp / "http_pre_app.bin"
             subprocess.check_call(
                 [sys.executable, str(ROOT / "tools/panoflash.py"),
                  "--http-port", str(hport),
                  "flash", "127.0.0.1", "--proto", "panotune",
-                 "--app", str(app_p),
+                 "--app", str(app_p), "--backup", str(pre_app_bk),
                  "--chunk-size", "1024", "--reboot"]
             )
+            assert pre_app_bk.read_bytes() == bytes(hstate["spi"][:0x0C0000]) + orig_http_spi[0x0C0000:]
             assert hstate["spi"][pf.APP_BYTE_OFF:pf.APP_BYTE_OFF + len(ptfw_blob)] == ptfw_blob
             assert hstate["rebooted"] is True
         finally:

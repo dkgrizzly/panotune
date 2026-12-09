@@ -15,6 +15,7 @@ Supports:
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import pathlib
 import socket
@@ -364,6 +365,74 @@ class FactoryTnpClient:
         self.mem_write(0x5001, 0x80000000 | (word_addr & 0xFFFFFF))
         return self.mem_read(0x5000)
 
+    def spi_read_words(self, start_word: int, count: int, batch: int = 32) -> list[int]:
+        if not self.connected:
+            raise RuntimeError("Not connected")
+        batch = max(1, min(64, int(batch)))
+        out: list[int] = []
+        pos = 0
+        while pos < count:
+            n = min(batch, count - pos)
+            tid_to_idx: dict[int, int] = {}
+            ep_chunks = bytearray()
+            for i in range(n):
+                waddr = 0x80000000 | ((start_word + pos + i) & 0xFFFFFF)
+                tid_w = self.tid
+                self.tid = (self.tid + 1) & 0xFFFF
+                tid_r = self.tid
+                self.tid = (self.tid + 1) & 0xFFFF
+                tid_to_idx[tid_r] = i
+                ep_chunks.extend(tnp_pack_ep_msg(0, ep0_pack_msg(EP0_OP_MEM_WRITE, 0x5001, tid_w, [waddr])))
+                ep_chunks.extend(tnp_pack_ep_msg(0, ep0_pack_msg(EP0_OP_MEM_READ, 0x5000, tid_r, None)))
+
+            seq = self.tx_seq
+            pkt = tnp_pack_hdr(TNP_FLAG_ACK, seq, self.rx_seq) + bytes(ep_chunks)
+            results: list[int | None] = [None] * n
+            remaining = n
+            deadline = time.monotonic() + max(self.timeout, 3.0)
+            acked = False
+            while remaining > 0 and time.monotonic() < deadline:
+                if not acked:
+                    self.sock.sendto(pkt, (self.host, self.port))
+                wait_until = min(deadline, time.monotonic() + 0.25)
+                while remaining > 0 and time.monotonic() < wait_until:
+                    self.sock.settimeout(max(0.02, wait_until - time.monotonic()))
+                    try:
+                        raw, _ = self.sock.recvfrom(2048)
+                    except socket.timeout:
+                        break
+                    try:
+                        flags, rseq, rack, _, payload = tnp_unpack_hdr(raw)
+                    except ValueError:
+                        continue
+                    if flags & TNP_FLAG_RST:
+                        self.connected = False
+                        raise RuntimeError("Peer sent TNP RST")
+                    if not acked and (flags & TNP_FLAG_ACK) and rack == ((seq + 1) & 0xFFF):
+                        self.tx_seq = rack
+                        acked = True
+                    if payload:
+                        if rseq == self.rx_seq:
+                            self.rx_seq = (rseq + 1) & 0xFFF
+                            self.sock.sendto(tnp_pack_hdr(TNP_FLAG_ACK, self.tx_seq, self.rx_seq), (self.host, self.port))
+                        elif ((rseq - self.rx_seq) & 0xFFF) > 2048:
+                            self.sock.sendto(tnp_pack_hdr(TNP_FLAG_ACK, self.tx_seq, self.rx_seq), (self.host, self.port))
+                            continue
+                        for ep, emsg in tnp_unpack_ep_msgs(payload):
+                            if ep != 0:
+                                continue
+                            rop, _raddr, rtid, rwords = ep0_unpack_msg(emsg)
+                            if rop == EP0_OP_MEM_READ_RESP and rtid in tid_to_idx and rwords:
+                                ridx = tid_to_idx[rtid]
+                                if results[ridx] is None:
+                                    results[ridx] = rwords[0]
+                                    remaining -= 1
+            if remaining > 0:
+                raise TimeoutError(f"Batched SPI read timeout at word 0x{start_word + pos:06X} (missing {remaining}/{n})")
+            out.extend(int(x) for x in results)  # type: ignore[arg-type]
+            pos += n
+        return out
+
     def spi_write_word(self, word_addr: int, word_val: int) -> None:
         self.mem_write(0x5001, 0x80000000 | (word_addr & 0xFFFFFF))
         self.mem_write(0x5000, word_val & 0xFFFFFFFF)
@@ -407,6 +476,15 @@ def http_json(url: str, method: str = "GET", obj: dict | None = None,
         except json.JSONDecodeError:
             err = {"ok": False, "http_status": e.code, "body": body}
         raise RuntimeError(f"HTTP {e.code} {url}: {err}") from e
+
+
+def http_raw(url: str, timeout: float = 15.0) -> bytes:
+    req = urllib.request.Request(url, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return resp.read()
+    except urllib.error.HTTPError as e:
+        raise RuntimeError(f"HTTP {e.code} {url}") from e
 
 
 def pt_udp_call(sock: socket.socket, host: str, port: int, cmd: int,
@@ -643,6 +721,104 @@ def flash_via_factory(args: argparse.Namespace, gw_data: bytes | None, app_data:
         cli.close()
 
 
+def detect_proto(args: argparse.Namespace) -> str:
+    mode = args.proto
+    if mode != "auto":
+        return mode
+    if probe_panotune(args.host, args.http_port, timeout=1.5) is not None:
+        return "panotune"
+    if probe_factory(args.host, args.tnp_port, timeout=1.5) is not None:
+        return "factory"
+    raise RuntimeError(f"{args.host} unreachable via PanoTune HTTP or Factory TNP")
+
+
+def _write_backup_report(out_path: pathlib.Path, data: bytes, host: str, mac: str, proto: str) -> None:
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    out_path.write_bytes(data)
+    crc = zlib.crc32(data) & 0xFFFFFFFF
+    sha = hashlib.sha256(data).hexdigest()
+    print(f"\n[{host}] Backup saved ({proto}): {out_path} ({len(data)} B, MAC={mac})")
+    print(f"[{host}]   CRC32=0x{crc:08X}  SHA256={sha}")
+
+
+def backup_via_factory(args: argparse.Namespace, out_path: pathlib.Path,
+                       offset: int, size: int, batch: int) -> int:
+    if (offset % 4) != 0 or (size % 4) != 0:
+        raise ValueError("Factory SPI backup requires 4-byte aligned offset and size")
+    cli = FactoryTnpClient(args.host, port=args.tnp_port, timeout=3.0)
+    try:
+        cli.connect()
+        board_id = cli.cfg_read(0)
+        fpga_rev = cli.cfg_read(1)
+        if fpga_rev <= 0x3000C:
+            raise RuntimeError(f"Unsupported legacy FPGA rev 0x{fpga_rev:08X} (need > 0x3000C)")
+        mac = fmt_mac(cli.get_mac())
+        cli.mem_write(0xFC, 0)  # Read-only guarantee: keep SPI write lock disabled
+        print(f"[{args.host}] Backing up {size} B from 0x{offset:06X} via Factory TNP (board=0x{board_id:08X} rev=0x{fpga_rev:08X} MAC={mac})...")
+
+        buf = bytearray()
+        word_off = offset >> 2
+        total_words = size >> 2
+        done = 0
+        chunk_words = max(1, min(64, batch)) * 16
+        while done < total_words:
+            nwords = min(chunk_words, total_words - done)
+            words = cli.spi_read_words(word_off + done, nwords, batch=batch)
+            for w in words:
+                buf.extend(struct.pack(">I", w))
+            done += nwords
+            pct = (done * 100) // total_words
+            print(f"[{args.host}] reading factory SPI: {done * 4}/{size} B ({pct}%)", end="\r", flush=True)
+
+        _write_backup_report(out_path, bytes(buf), args.host, mac, "factory TNP")
+        return 0
+    finally:
+        cli.close()
+
+
+def backup_via_panotune(args: argparse.Namespace, out_path: pathlib.Path,
+                        offset: int, size: int) -> int:
+    base = f"http://{args.host}:{args.http_port}"
+    info = http_json(f"{base}/api/flash/info", timeout=5.0)
+    rdid = info.get("rdid", "")
+    if rdid in ("", "000000", "FFFFFF"):
+        raise RuntimeError(f"Invalid target SPI RDID: {rdid!r} (no SPI flash present?)")
+    mac = info.get("mac", "?")
+    print(f"[{args.host}] Backing up {size} B from 0x{offset:06X} via PanoTune HTTP (MAC={mac} RDID=0x{rdid})...")
+
+    buf = bytearray()
+    got = 0
+    while got < size:
+        take = min(4096, size - got)
+        chunk = http_raw(f"{base}/api/flash/read?off={offset + got}&len={take}", timeout=15.0)
+        if len(chunk) != take:
+            raise RuntimeError(f"Short read from /api/flash/read at 0x{offset + got:06X}: got {len(chunk)}, expected {take}")
+        buf.extend(chunk)
+        got += take
+        pct = (got * 100) // size
+        print(f"[{args.host}] reading SPI: {got}/{size} B ({pct}%)", end="\r", flush=True)
+
+    _write_backup_report(out_path, bytes(buf), args.host, mac, "panotune HTTP")
+    return 0
+
+
+def cmd_backup(args: argparse.Namespace) -> int:
+    offset = int(args.offset)
+    size = int(args.size)
+    if offset < 0 or size <= 0 or (offset + size) > 0x100000:
+        print("ERROR: Backup range [offset, offset+size) must lie within 1 MB (0x000000..0x100000)", file=sys.stderr)
+        return 1
+    try:
+        mode = detect_proto(args)
+    except RuntimeError as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 1
+    out_path = pathlib.Path(args.output)
+    if mode == "panotune":
+        return backup_via_panotune(args, out_path, offset, size)
+    return backup_via_factory(args, out_path, offset, size, args.batch)
+
+
 def cmd_flash(args: argparse.Namespace) -> int:
     gw_data = None
     app_data = None
@@ -656,20 +832,28 @@ def cmd_flash(args: argparse.Namespace) -> int:
         print("ERROR: Specify at least one of --gateware or --app", file=sys.stderr)
         return 1
 
-    mode = args.proto
-    if mode == "auto":
-        if probe_panotune(args.host, args.http_port, timeout=1.5) is not None:
-            mode = "panotune"
-        elif probe_factory(args.host, args.tnp_port, timeout=1.5) is not None:
-            mode = "factory"
+    try:
+        mode = detect_proto(args)
+    except RuntimeError as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 1
+
+    if mode == "panotune" and args.write_ptcf:
+        print("ERROR: --write-ptcf is only for factory installs (use /api/config/factory for PanoTune)", file=sys.stderr)
+        return 1
+
+    if args.backup:
+        bpath = pathlib.Path(args.backup)
+        if args.dry_run:
+            print(f"[{args.host}] Dry run OK: would back up 1 MB SPI flash to {bpath} ({mode}) before flashing")
         else:
-            print(f"ERROR: {args.host} unreachable via PanoTune HTTP or Factory TNP", file=sys.stderr)
-            return 1
+            rc = (backup_via_panotune(args, bpath, 0, 0x100000)
+                  if mode == "panotune"
+                  else backup_via_factory(args, bpath, 0, 0x100000, args.batch))
+            if rc != 0:
+                return rc
 
     if mode == "panotune":
-        if args.write_ptcf:
-            print("ERROR: --write-ptcf is only for factory installs (use /api/config/factory for PanoTune)", file=sys.stderr)
-            return 1
         return flash_via_panotune(args, gw_data, app_data)
     return flash_via_factory(args, gw_data, app_data)
 
@@ -720,11 +904,21 @@ def main() -> int:
     p_prb.add_argument("host")
     p_prb.add_argument("--proto", choices=("auto", "factory", "panotune"), default="auto")
 
+    p_bk = sub.add_parser("backup", help="Read full or partial SPI flash image non-destructively")
+    p_bk.add_argument("host")
+    p_bk.add_argument("output", help="Output .bin backup file path")
+    p_bk.add_argument("--proto", choices=("auto", "factory", "panotune"), default="auto")
+    p_bk.add_argument("--offset", type=lambda x: int(x, 0), default=0)
+    p_bk.add_argument("--size", type=lambda x: int(x, 0), default=0x100000)
+    p_bk.add_argument("--batch", type=int, default=32, help="Pipelined words per TNP packet in factory mode (1..64)")
+
     p_fl = sub.add_parser("flash", help="Flash gateware.bin and/or net_app.ptfw over Ethernet")
     p_fl.add_argument("host")
     p_fl.add_argument("--proto", choices=("auto", "factory", "panotune"), default="auto")
     p_fl.add_argument("--gateware", default=None, help="Path to raw gateware.bin (0x000000)")
     p_fl.add_argument("--app", default=None, help="Path to net_app.ptfw (0x0C0000)")
+    p_fl.add_argument("--backup", default=None, help="Save full 1 MB SPI backup to file before flashing")
+    p_fl.add_argument("--batch", type=int, default=32, help="Pipelined words per TNP packet for --backup in factory mode")
     p_fl.add_argument("--mac", default=None, help="Explicit MAC override for --write-ptcf in factory mode")
     p_fl.add_argument("--write-ptcf", action="store_true", help="Write V1 PTCF sector (0x0F0000) in factory mode")
     p_fl.add_argument("--chunk-size", type=int, default=32768)
@@ -742,6 +936,8 @@ def main() -> int:
         return cmd_discover(args)
     if args.subcmd == "probe":
         return cmd_probe(args)
+    if args.subcmd == "backup":
+        return cmd_backup(args)
     if args.subcmd == "flash":
         return cmd_flash(args)
     if args.subcmd == "netboot":

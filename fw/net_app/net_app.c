@@ -77,6 +77,8 @@ static uint32_t        g_fl_off       = 0u;
 static uint32_t        g_fl_size      = 0u;
 static uint32_t        g_fl_crc       = 0u;
 static uint32_t        g_fl_rcvd      = 0u;
+static uint32_t        g_fl_last_ms   = 0u;
+static uint8_t         g_fl_rd_buf[4096];
 
 static int             g_up_active    = 0;
 static int             g_up_conn      = -1;
@@ -1410,7 +1412,6 @@ static int get_raw_handler(const char *path, const char *query,
                            const uint8_t **data_out, uint32_t *len_out,
                            const char **ctype_out, void *ctx)
 {
-    (void)query;
     (void)ctx;
     if (str_eq(path, "/api/vga/art")) {
         uint32_t art_len = 0u;
@@ -1419,6 +1420,27 @@ static int get_raw_handler(const char *path, const char *query,
             return 0;
         *data_out  = art_buf;
         *len_out   = art_len;
+        *ctype_out = "application/octet-stream";
+        return 1;
+    }
+    if (str_eq(path, "/api/flash/read")) {
+        char off_s[16] = "", len_s[16] = "";
+        uint32_t off = 0u, rd_len = 0u;
+        if (http_query_get_param(query, "off", off_s, sizeof(off_s)) <= 0 ||
+            http_query_get_param(query, "len", len_s, sizeof(len_s)) <= 0 ||
+            parse_u32_str(off_s, &off, 0) != 0 ||
+            parse_u32_str(len_s, &rd_len, 0) != 0)
+            return 0;
+        if (off >= 0x100000u || rd_len == 0u || rd_len > (uint32_t)sizeof(g_fl_rd_buf) ||
+            rd_len > (0x100000u - off))
+            return 0;
+        (void)spi_flash_wakeup();
+        uint32_t rdid = spi_flash_rdid();
+        if (rdid == 0u || rdid == 0xFFFFFFu)
+            return 0;
+        spi_flash_read(off, g_fl_rd_buf, rd_len);
+        *data_out  = g_fl_rd_buf;
+        *len_out   = rd_len;
         *ctype_out = "application/octet-stream";
         return 1;
     }
@@ -2628,11 +2650,12 @@ static int handle_api(const char *method, const char *path, const char *query,
             return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"bad_crc32\"}");
         }
         stop_active_streams();
-        g_fl_active = 1;
-        g_fl_off    = off;
-        g_fl_size   = (uint32_t)sz;
-        g_fl_crc    = crc;
-        g_fl_rcvd   = 0u;
+        g_fl_active  = 1;
+        g_fl_off     = off;
+        g_fl_size    = (uint32_t)sz;
+        g_fl_crc     = crc;
+        g_fl_rcvd    = 0u;
+        g_fl_last_ms = net_now_ms();
         uint32_t p = jstr(json_out, 0u, max_json, "{\"ok\":true,\"slot\":\"");
         p = jstr(json_out, p, max_json, slot);
         p = jstr(json_out, p, max_json, "\",\"size\":");
@@ -2657,6 +2680,7 @@ static int handle_api(const char *method, const char *path, const char *query,
             return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"bad_chunk\"}");
         }
         memcpy((uint8_t *)(uintptr_t)CODEC_SCRATCH_ADDR + off, body, body_len);
+        g_fl_last_ms = net_now_ms();
         if ((off + body_len) > g_fl_rcvd)
             g_fl_rcvd = off + body_len;
         uint32_t p = jstr(json_out, 0u, max_json, "{\"ok\":true,\"off\":");
@@ -3304,8 +3328,12 @@ void app_main(void)
     uint32_t cpu_busy_us = 0u;
     uint32_t cpu_audio_us = 0u;
     for (;;) {
+        if (g_fl_active && (uint32_t)(net_now_ms() - g_fl_last_ms) > 30000u)
+            g_fl_active = 0;
+
         /* Tier 1 (Highest Priority): Audio decode fills DMA output buffer until full or needing input */
-        pump_audio_highest_priority(&cpu_audio_us, &cpu_busy_us);
+        if (!g_fl_active)
+            pump_audio_highest_priority(&cpu_audio_us, &cpu_busy_us);
 
         /* Tier 2: Audio input feeders (Ethernet/protocols/USB) followed immediately by audio decode */
         uint32_t rx0 = net_rx_count(), tx0 = net_tx_count();
@@ -3326,21 +3354,23 @@ void app_main(void)
             announced_ip = 1;
         }
 
-        uint32_t av_pre_feed = stream_in_avail();
-        uint32_t bi0 = stream_get_bytes_in();
-        rx0 = net_rx_count(); tx0 = net_tx_count();
-        t0 = REG_TIME_US_LO;
-        pmod_proto_poll_all(&g_pmod);
-        dt = REG_TIME_US_LO - t0;
-        if (stream_get_bytes_in() != bi0 || net_rx_count() != rx0 || net_tx_count() != tx0 || dt >= 60u)
-            cpu_busy_us += dt;
+        if (!g_fl_active) {
+            uint32_t av_pre_feed = stream_in_avail();
+            uint32_t bi0 = stream_get_bytes_in();
+            rx0 = net_rx_count(); tx0 = net_tx_count();
+            t0 = REG_TIME_US_LO;
+            pmod_proto_poll_all(&g_pmod);
+            dt = REG_TIME_US_LO - t0;
+            if (stream_get_bytes_in() != bi0 || net_rx_count() != rx0 || net_tx_count() != tx0 || dt >= 60u)
+                cpu_busy_us += dt;
 
-        t0 = REG_TIME_US_LO;
-        if (usb_stream_pump())
-            cpu_busy_us += (REG_TIME_US_LO - t0);
+            t0 = REG_TIME_US_LO;
+            if (usb_stream_pump())
+                cpu_busy_us += (REG_TIME_US_LO - t0);
 
-        if (stream_in_avail() != av_pre_feed || stream_get_state() == STREAM_BUFFERING)
-            pump_audio_highest_priority(&cpu_audio_us, &cpu_busy_us);
+            if (stream_in_avail() != av_pre_feed || stream_get_state() == STREAM_BUFFERING)
+                pump_audio_highest_priority(&cpu_audio_us, &cpu_busy_us);
+        }
 
         /* Tier 3: Interactive control, HTTP/WS, HID, VGA/VU, and LED effects */
         t0 = REG_TIME_US_LO;
@@ -3356,7 +3386,7 @@ void app_main(void)
             cpu_busy_us += (REG_TIME_US_LO - t0);
 
         /* Tier 4 (Lowest Priority Background): uploads & artwork slices only when network RX is quiet */
-        if (net_rx_count() == loop_rx0) {
+        if (!g_fl_active && net_rx_count() == loop_rx0) {
             t0 = REG_TIME_US_LO;
             if (upload_service_pump())
                 cpu_busy_us += (REG_TIME_US_LO - t0);

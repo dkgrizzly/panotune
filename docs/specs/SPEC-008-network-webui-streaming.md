@@ -91,8 +91,9 @@ Zero-wait scratchpad (`0x3000_0000`, 16 KB) is owned exclusively by the active c
 | `GET /api/config` | Current `PTCF` MAC/flags/static IP/mask/gw, valid CRC status, and SPI flash `res`/`rdid`/`rdsr` |
 | `POST /api/config/factory` | JSON `{"mac":"00:1C:02:BE:EF:99","flags":0,"ip":"...","mask":"...","gw":"..."}` (supports `?dry_run=1`, preserves `PTX2` extended LED config across `PTCF` V1+V2 saves and legacy V1-only flash sectors on load) |
 | `GET /api/flash/info` | SPI flash telemetry (`proto="panotune-flash-v1"`, `rdid`, `rdsr`, `mac`, and slot bounds for `gateware` `0x000000`, `app` `0x0C0000`, `config` `0x0F0000`) |
-| `POST /api/flash/begin` | JSON `{"slot":"gateware"|"app","size":N,"crc32":"XXXXXXXX"}` — stops active audio streams, validates slot bounds, and opens staged SPI upgrade in `CODEC_SCRATCH_ADDR` (`chunk_max=65536`) |
-| `POST /api/flash/chunk?off=<n>` | Raw `application/octet-stream` chunk (`<= 65536 B`) written to staged image while stream state is `idle` |
+| `GET /api/flash/read?off=<n>&len=<m>` | Non-destructive raw `application/octet-stream` read of `len` bytes (`1..4096`) at SPI flash byte offset `off` (returns HTTP `404` on flashless units with `rdid=0`/`0xFFFFFF`), used by `tools/panoflash.py backup` and `flash --backup` (which also support factory Panologic TNP/EP0 `:8321` SPI readback prior to replacing factory firmware) |
+| `POST /api/flash/begin` | JSON `{"slot":"gateware"|"app","size":N,"crc32":"XXXXXXXX"}` — stops active audio streams, validates slot bounds, and opens staged SPI upgrade in `CODEC_SCRATCH_ADDR` (`chunk_max=65536`), setting `g_fl_active` (30s inactivity timeout) to quiesce audio decode, protocol polling, USB streaming, uploads, and artwork decoding while preserving HTTP/network control |
+| `POST /api/flash/chunk?off=<n>` | Raw `application/octet-stream` chunk (`<= 65536 B`) written to staged image while `g_fl_active` and stream state is `idle` (refreshes the 30s inactivity watchdog) |
 | `POST /api/flash/commit` | JSON `{"slot":"gateware"|"app","size":N,"crc32":"XXXXXXXX"}` — verifies full staged CRC32 and writes + readback-verifies SPI flash (`spi_flash_write_image()`, hard-locked against `0x0F0000` `PTCF`) via `tools/panoflash.py` |
 | `POST /api/system/reboot` | Schedule clean SoC soft reset (`REG_SOFT_RESET`) after HTTP response completes |
 
