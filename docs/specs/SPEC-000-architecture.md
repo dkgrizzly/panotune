@@ -133,8 +133,9 @@ Measured post-MAP/PAR utilization for current SoC gateware (M0–M7 + M9–M11):
 
 - **Simulation**: Icarus Verilog (`iverilog 12.0`) + Verilator (`5.032`)
 - **Open Synthesis**: Yosys (`0.52`, `synth_xilinx -family xc3se -ise -flatten`)
-- **Place, Route, Static Timing & Bitstream**: Xilinx ISE 14.7 WebPACK CLI (`/opt/Xilinx/14.7/ISE_DS`: `ngdbuild`, `map`, `par`, `trce`, `bitgen`) targeting `xc3s1600e-5-fg320`
+- **Place, Route, Static Timing & Bitstream**: Xilinx ISE 14.7 WebPACK CLI (`/opt/Xilinx/14.7/ISE_DS`: `ngdbuild`, `map`, `par`, `trce`, `bitgen -g Binary:Yes`) targeting `xc3s1600e-5-fg320`, emitting standalone `build/gateware.bin` via `tools/bit2bin.py` (`make gateware-bin`)
 - **Firmware Toolchain**: `riscv64-unknown-elf-gcc 14.2.0` (`-march=rv32imc -mabi=ilp32`) + `picolibc`
+- **Network Flashing**: `tools/panoflash.py` (clean-room GPLv3 utility supporting stock Panologic factory TNP/EP0 `:8320/:8321` for initial `build/gateware.bin` + `net_app.ptfw` + `PTCF` installation, native HTTP `/api/flash/*` upgrades, and UDP `:5054` netboot)
 - **JTAG Programmer**: `openFPGALoader` with DirtyJTAG (`1209:c0ca`)
 
 ---

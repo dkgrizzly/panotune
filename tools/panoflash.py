@@ -1,0 +1,753 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Unified Network Flash & Discovery Utility for Pano Logic G1 / PanoTune.
+
+Supports:
+  1. Panologic factory TNP/EP0 UDP protocol (:8320 discovery, :8321 reliable stream)
+     for initial installation of build/gateware.bin (+ net_app.ptfw / PTCF) onto
+     stock factory thin clients without JTAG.
+  2. Native PanoTune HTTP REST flash protocol (/api/flash/*) for upgrading
+     gateware (0x000000) and/or application firmware (0x0C0000) over Ethernet,
+     preserving the 0x0F0000 PTCF config sector.
+  3. PanoTune UDP :5054 netboot (net_boot) for RAM-booted / flashless devices.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import pathlib
+import socket
+import struct
+import sys
+import time
+import urllib.error
+import urllib.request
+import zlib
+
+# PanoTune UDP :5054 / :5055 constants (matches fw/boot/eth_netboot.c)
+PT_UDP_PORT = 5054
+PT_CMD_DISCOVER = 0x01
+PT_CMD_BOOT_BEGIN = 0x10
+PT_CMD_BOOT_DATA = 0x11
+PT_CMD_BOOT_EXEC = 0x12
+PT_HDR_FMT = "<2sBBIII"
+PT_HDR_SIZE = struct.calcsize(PT_HDR_FMT)
+
+# Panologic factory TNP / EP0 constants (:8320 / :8321)
+TNP_DISCOVER_PORT = 8320
+TNP_STREAM_PORT = 8321
+
+TNP_FLAG_SYN = 0x80
+TNP_FLAG_ACK = 0x40
+TNP_FLAG_NACK = 0x20
+TNP_FLAG_RST = 0x10
+TNP_FLAG_DGRAM = 0x08
+
+EP0_OP_CFG_READ = 0
+EP0_OP_CFG_WRITE = 1
+EP0_OP_CFG_READ_RESP = 2
+EP0_OP_MEM_READ = 3
+EP0_OP_MEM_WRITE = 4
+EP0_OP_MEM_READ_RESP = 5
+
+PTFW_MAGIC = 0x57465450  # "PTFW"
+PTFW_HEADER_SIZE = 32
+PTCF_MAGIC = 0x46435450  # "PTCF"
+PTCF_VERSION = 1
+
+GATEWARE_BYTE_OFF = 0x000000
+GATEWARE_MAX_BYTES = 0x0C0000
+APP_BYTE_OFF = 0x0C0000
+APP_MAX_BYTES = 0x030000
+CONFIG_BYTE_OFF = 0x0F0000
+
+
+def fmt_ip(u32: int) -> str:
+    return ".".join(str((u32 >> s) & 0xFF) for s in (24, 16, 8, 0))
+
+
+def parse_mac_str(s: str) -> bytes:
+    cleaned = s.strip().replace("-", ":")
+    parts = cleaned.split(":")
+    if len(parts) != 6:
+        raise ValueError(f"Invalid MAC address: {s!r}")
+    out = bytes(int(p, 16) for p in parts)
+    if (out[0] & 0x01) != 0 or out == b"\x00" * 6:
+        raise ValueError(f"Invalid unicast non-zero MAC address: {s!r}")
+    return out
+
+
+def fmt_mac(b: bytes) -> str:
+    return ":".join(f"{x:02X}" for x in b[:6])
+
+
+def validate_gateware(data: bytes) -> None:
+    if len(data) < 64 or len(data) > GATEWARE_MAX_BYTES:
+        raise ValueError(f"Gateware size {len(data)} out of range [64, {GATEWARE_MAX_BYTES}]")
+    if b"\xaa\x99\x55\x66" not in data[:256]:
+        raise ValueError("Gateware image missing Xilinx sync word 0xAA995566 (pass build/gateware.bin, not .bit)")
+
+
+def _lz4_decompress_block(src: bytes, expected_len: int) -> bytes:
+    out = bytearray()
+    i = 0
+    n = len(src)
+    while i < n:
+        token = src[i]
+        i += 1
+        lit_len = token >> 4
+        if lit_len == 15:
+            while True:
+                b = src[i]
+                i += 1
+                lit_len += b
+                if b != 255:
+                    break
+        out.extend(src[i:i + lit_len])
+        i += lit_len
+        if i >= n:
+            break
+        offset = struct.unpack_from("<H", src, i)[0]
+        i += 2
+        if offset == 0 or offset > len(out):
+            raise ValueError(f"Invalid LZ4 offset {offset}")
+        match_len = (token & 0x0F) + 4
+        if (token & 0x0F) == 15:
+            while True:
+                b = src[i]
+                i += 1
+                match_len += b
+                if b != 255:
+                    break
+        for _ in range(match_len):
+            out.append(out[-offset])
+    if len(out) != expected_len:
+        raise ValueError(f"PTFW LZ4 size mismatch: got {len(out)}, expected {expected_len}")
+    return bytes(out)
+
+
+def validate_ptfw(data: bytes) -> tuple[int, int]:
+    if len(data) < PTFW_HEADER_SIZE or len(data) > APP_MAX_BYTES:
+        raise ValueError(f"App image size {len(data)} out of range [{PTFW_HEADER_SIZE}, {APP_MAX_BYTES}]")
+    magic, ver, flags, comp_sz, uncomp_sz, load_addr, entry_addr, pay_crc, hdr_crc = struct.unpack(
+        "<IHHIIIIII", data[:PTFW_HEADER_SIZE]
+    )
+    if magic != PTFW_MAGIC or ver != 1:
+        raise ValueError(f"Invalid PTFW magic/version (0x{magic:08X} v{ver})")
+    if (zlib.crc32(data[:PTFW_HEADER_SIZE - 4]) & 0xFFFFFFFF) != hdr_crc:
+        raise ValueError("PTFW header CRC32 mismatch")
+    if comp_sz == 0 or PTFW_HEADER_SIZE + comp_sz != len(data):
+        raise ValueError(f"PTFW length mismatch (hdr comp_size={comp_sz}, file={len(data)})")
+    if uncomp_sz == 0 or uncomp_sz > 0x100000 or (load_addr & 3) != 0 or entry_addr < load_addr:
+        raise ValueError("Invalid PTFW uncomp_size/load/entry metadata")
+    payload = data[PTFW_HEADER_SIZE:]
+    raw = _lz4_decompress_block(payload, uncomp_sz) if (flags & 1) else payload
+    if (zlib.crc32(raw) & 0xFFFFFFFF) != pay_crc:
+        raise ValueError("PTFW decompressed payload CRC32 mismatch")
+    return comp_sz, uncomp_sz
+
+
+def build_ptcf_v1(mac: bytes, flags: int = 0, ip: int = 0, mask: int = 0, gw: int = 0) -> bytes:
+    if len(mac) != 6 or (mac[0] & 0x01) != 0 or mac == b"\x00" * 6:
+        raise ValueError("Invalid MAC for PTCF")
+    head = struct.pack("<IHH6sHIII", PTCF_MAGIC, PTCF_VERSION, flags, mac, 0, ip, mask, gw)
+    crc = zlib.crc32(head) & 0xFFFFFFFF
+    return head + struct.pack("<I", crc)
+
+
+# ---------------------------------------------------------------------------
+# Panologic TNP / EP0 Codec
+# ---------------------------------------------------------------------------
+def tnp_pack_hdr(flags: int, seq: int, ack: int, param: int = 0) -> bytes:
+    w1 = ((seq & 0xFFF) << 4) | ((ack >> 8) & 0xF)
+    w2 = ((ack & 0xFF) << 8) | ((param >> 16) & 0xFF)
+    w3 = param & 0xFFFF
+    return struct.pack(">BBHHH", 1, flags & 0xFF, w1, w2, w3)
+
+
+def tnp_unpack_hdr(pkt: bytes) -> tuple[int, int, int, int, bytes]:
+    if len(pkt) < 8:
+        raise ValueError("Short TNP packet")
+    ver, flags, w1, w2, w3 = struct.unpack(">BBHHH", pkt[:8])
+    if ver != 1:
+        raise ValueError(f"Unsupported TNP version {ver}")
+    seq = (w1 >> 4) & 0xFFF
+    ack = ((w1 & 0xF) << 8) | ((w2 >> 8) & 0xFF)
+    param = ((w2 & 0xFF) << 16) | w3
+    return flags, seq, ack, param, pkt[8:]
+
+
+def tnp_pack_ep_msg(ep: int, payload: bytes) -> bytes:
+    hdr = ((ep & 0x1F) << 11) | (len(payload) & 0x7FF)
+    return struct.pack(">H", hdr) + payload
+
+
+def tnp_unpack_ep_msgs(buf: bytes) -> list[tuple[int, bytes]]:
+    out = []
+    pos = 0
+    while pos + 2 <= len(buf):
+        hdr = struct.unpack(">H", buf[pos:pos + 2])[0]
+        pos += 2
+        ep = (hdr >> 11) & 0x1F
+        mlen = hdr & 0x7FF
+        if pos + mlen > len(buf):
+            break
+        out.append((ep, buf[pos:pos + mlen]))
+        pos += mlen
+    return out
+
+
+def ep0_pack_msg(op: int, addr: int, tid: int, words: list[int] | None = None) -> bytes:
+    nwords = len(words) if words else 1
+    if nwords < 1 or nwords > 16:
+        raise ValueError("EP0 nwords must be 1..16")
+    b0 = ((op & 0xF) << 4) | ((nwords - 1) & 0xF)
+    hdr = struct.pack(
+        ">BBBBH",
+        b0,
+        (addr >> 16) & 0xFF,
+        (addr >> 8) & 0xFF,
+        addr & 0xFF,
+        tid & 0xFFFF,
+    )
+    if words and op in (EP0_OP_CFG_WRITE, EP0_OP_MEM_WRITE):
+        hdr += struct.pack(f">{len(words)}I", *(w & 0xFFFFFFFF for w in words))
+    return hdr
+
+
+def ep0_unpack_msg(msg: bytes) -> tuple[int, int, int, list[int]]:
+    if len(msg) < 6:
+        raise ValueError("Short EP0 message")
+    b0, a2, a1, a0, tid = struct.unpack(">BBBBH", msg[:6])
+    op = (b0 >> 4) & 0xF
+    nwords = (b0 & 0xF) + 1
+    addr = (a2 << 16) | (a1 << 8) | a0
+    words: list[int] = []
+    pos = 6
+    while len(words) < nwords and pos + 4 <= len(msg):
+        words.append(struct.unpack(">I", msg[pos:pos + 4])[0])
+        pos += 4
+    return op, addr, tid, words
+
+
+class FactoryTnpClient:
+    """Clean-room Panologic TNP stream + EP0 register client (UDP :8321)."""
+
+    def __init__(self, host: str, port: int = TNP_STREAM_PORT, timeout: float = 2.0):
+        self.host = host
+        self.port = port
+        self.timeout = timeout
+        self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.sock.settimeout(0.25)
+        self.tx_seq = 1
+        self.rx_seq = 0
+        self.tid = 1
+        self.connected = False
+
+    def close(self) -> None:
+        if self.connected:
+            try:
+                pkt = tnp_pack_hdr(TNP_FLAG_RST, self.tx_seq, self.rx_seq)
+                self.sock.sendto(pkt, (self.host, self.port))
+            except OSError:
+                pass
+            self.connected = False
+        self.sock.close()
+
+    def connect(self) -> None:
+        deadline = time.monotonic() + self.timeout
+        syn_seq = self.tx_seq
+        while time.monotonic() < deadline:
+            pkt = tnp_pack_hdr(TNP_FLAG_SYN, syn_seq, 0)
+            self.sock.sendto(pkt, (self.host, self.port))
+            try:
+                raw, _ = self.sock.recvfrom(2048)
+            except socket.timeout:
+                continue
+            try:
+                flags, rseq, rack, _, _ = tnp_unpack_hdr(raw)
+            except ValueError:
+                continue
+            if (flags & (TNP_FLAG_SYN | TNP_FLAG_ACK)) == (TNP_FLAG_SYN | TNP_FLAG_ACK):
+                self.tx_seq = (syn_seq + 1) & 0xFFF
+                self.rx_seq = (rseq + 1) & 0xFFF
+                ack_pkt = tnp_pack_hdr(TNP_FLAG_ACK, self.tx_seq, self.rx_seq)
+                self.sock.sendto(ack_pkt, (self.host, self.port))
+                self.connected = True
+                return
+            if flags & TNP_FLAG_RST:
+                raise RuntimeError("Peer rejected TNP connection (RST)")
+        raise TimeoutError(f"TNP SYN timeout connecting to {self.host}:{self.port}")
+
+    def _ep0_tx_rx(self, op: int, addr: int, words: list[int] | None = None, want_resp: bool = False) -> list[int]:
+        if not self.connected:
+            raise RuntimeError("Not connected")
+        self._stash: list[tuple[int, bytes]] = getattr(self, "_stash", [])
+        tid = self.tid
+        self.tid = (self.tid + 1) & 0xFFFF
+        req = ep0_pack_msg(op, addr, tid, words)
+        seq = self.tx_seq
+        pkt = tnp_pack_hdr(TNP_FLAG_ACK, seq, self.rx_seq) + tnp_pack_ep_msg(0, req)
+
+        deadline = time.monotonic() + self.timeout
+        acked = False
+        while time.monotonic() < deadline:
+            if not acked:
+                self.sock.sendto(pkt, (self.host, self.port))
+            wait_until = min(deadline, time.monotonic() + 0.25)
+            while time.monotonic() < wait_until:
+                # Drain stashed EP0 messages first
+                for idx, (ep, emsg) in enumerate(self._stash):
+                    if ep != 0:
+                        continue
+                    rop, _raddr, rtid, rwords = ep0_unpack_msg(emsg)
+                    if rtid == tid and rop in (EP0_OP_CFG_READ_RESP, EP0_OP_MEM_READ_RESP):
+                        self._stash.pop(idx)
+                        if acked:
+                            return rwords
+                self.sock.settimeout(max(0.02, wait_until - time.monotonic()))
+                try:
+                    raw, _ = self.sock.recvfrom(2048)
+                except socket.timeout:
+                    break
+                try:
+                    flags, rseq, rack, _, payload = tnp_unpack_hdr(raw)
+                except ValueError:
+                    continue
+                if flags & TNP_FLAG_RST:
+                    self.connected = False
+                    raise RuntimeError("Peer sent TNP RST")
+                if not acked and (flags & TNP_FLAG_ACK) and rack == ((seq + 1) & 0xFFF):
+                    self.tx_seq = rack
+                    acked = True
+                    if not want_resp:
+                        if payload and rseq == self.rx_seq:
+                            self.rx_seq = (rseq + 1) & 0xFFF
+                            self.sock.sendto(tnp_pack_hdr(TNP_FLAG_ACK, self.tx_seq, self.rx_seq), (self.host, self.port))
+                        return []
+                if payload:
+                    if rseq == self.rx_seq:
+                        self.rx_seq = (rseq + 1) & 0xFFF
+                        ack_pkt = tnp_pack_hdr(TNP_FLAG_ACK, self.tx_seq, self.rx_seq)
+                        self.sock.sendto(ack_pkt, (self.host, self.port))
+                    elif ((rseq - self.rx_seq) & 0xFFF) > 2048:
+                        # Duplicate packet: re-ack
+                        ack_pkt = tnp_pack_hdr(TNP_FLAG_ACK, self.tx_seq, self.rx_seq)
+                        self.sock.sendto(ack_pkt, (self.host, self.port))
+                        continue
+                    for ep, emsg in tnp_unpack_ep_msgs(payload):
+                        if ep != 0:
+                            continue
+                        rop, _raddr, rtid, rwords = ep0_unpack_msg(emsg)
+                        if rtid == tid and rop in (EP0_OP_CFG_READ_RESP, EP0_OP_MEM_READ_RESP):
+                            return rwords
+        raise TimeoutError(f"EP0 timeout op={op} addr=0x{addr:X} tid={tid}")
+
+    def cfg_read(self, reg: int) -> int:
+        res = self._ep0_tx_rx(EP0_OP_CFG_READ, reg, want_resp=True)
+        return res[0] if res else 0
+
+    def mem_read(self, addr: int) -> int:
+        res = self._ep0_tx_rx(EP0_OP_MEM_READ, addr, want_resp=True)
+        return res[0] if res else 0
+
+    def mem_write(self, addr: int, val: int) -> None:
+        self._ep0_tx_rx(EP0_OP_MEM_WRITE, addr, [val & 0xFFFFFFFF], want_resp=False)
+
+    def get_mac(self) -> bytes:
+        hi = self.cfg_read(0x10)
+        lo = self.cfg_read(0x11)
+        return struct.pack(">HI", hi & 0xFFFF, lo & 0xFFFFFFFF)
+
+    def spi_read_word(self, word_addr: int) -> int:
+        self.mem_write(0x5001, 0x80000000 | (word_addr & 0xFFFFFF))
+        return self.mem_read(0x5000)
+
+    def spi_write_word(self, word_addr: int, word_val: int) -> None:
+        self.mem_write(0x5001, 0x80000000 | (word_addr & 0xFFFFFF))
+        self.mem_write(0x5000, word_val & 0xFFFFFFFF)
+
+    def spi_erase_sector(self, word_addr: int, wait_s: float = 4.0) -> None:
+        self.mem_write(0x5001, 0x80000000 | (word_addr & 0xFFFFFF))
+        self.mem_write(0x5002, 0x00000000)
+        deadline = time.monotonic() + wait_s
+        time.sleep(0.2)
+        while time.monotonic() < deadline:
+            if self.spi_read_word(word_addr) == 0xFFFFFFFF:
+                return
+            time.sleep(0.1)
+        raise TimeoutError(f"Factory SPI erase timeout at word 0x{word_addr:06X}")
+
+
+# ---------------------------------------------------------------------------
+# PanoTune HTTP + UDP :5054 Helpers
+# ---------------------------------------------------------------------------
+def http_json(url: str, method: str = "GET", obj: dict | None = None,
+              raw_data: bytes | None = None, timeout: float = 15.0) -> dict:
+    if obj is not None:
+        data = json.dumps(obj).encode("utf-8")
+        ctype = "application/json"
+    elif raw_data is not None:
+        data = raw_data
+        ctype = "application/octet-stream"
+    else:
+        data = None
+        ctype = None
+    req = urllib.request.Request(url, data=data, method=method)
+    if ctype:
+        req.add_header("Content-Type", ctype)
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            return json.loads(resp.read().decode("utf-8", errors="replace"))
+    except urllib.error.HTTPError as e:
+        body = e.read().decode("utf-8", errors="replace")
+        try:
+            err = json.loads(body)
+        except json.JSONDecodeError:
+            err = {"ok": False, "http_status": e.code, "body": body}
+        raise RuntimeError(f"HTTP {e.code} {url}: {err}") from e
+
+
+def pt_udp_call(sock: socket.socket, host: str, port: int, cmd: int,
+                arg0: int = 0, arg1: int = 0, payload: bytes = b"",
+                seq: int = 1, retries: int = 4) -> tuple[int, int, int, bytes]:
+    pkt = struct.pack(PT_HDR_FMT, b"PT", cmd, 0, seq, arg0, arg1) + payload
+    for _ in range(retries):
+        sock.sendto(pkt, (host, port))
+        deadline = time.monotonic() + 0.75
+        while time.monotonic() < deadline:
+            sock.settimeout(max(0.05, deadline - time.monotonic()))
+            try:
+                data, _ = sock.recvfrom(2048)
+            except socket.timeout:
+                break
+            if len(data) < PT_HDR_SIZE:
+                continue
+            magic, rcmd, status, rseq, rarg0, rarg1 = struct.unpack(PT_HDR_FMT, data[:PT_HDR_SIZE])
+            if magic == b"pt" and rcmd == cmd and rseq == seq:
+                return status, rarg0, rarg1, data[PT_HDR_SIZE:]
+    raise TimeoutError(f"PanoTune UDP timeout cmd=0x{cmd:02X} host={host}:{port}")
+
+
+# ---------------------------------------------------------------------------
+# Subcommands
+# ---------------------------------------------------------------------------
+def cmd_discover(args: argparse.Namespace) -> int:
+    pt_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    tnp_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    for s in (pt_sock, tnp_sock):
+        s.setsockopt(socket.SOL_SOCKET, socket.SO_BROADCAST, 1)
+        s.settimeout(0.05)
+
+    pt_sock.sendto(struct.pack(PT_HDR_FMT, b"PT", PT_CMD_DISCOVER, 0, 1, 0, 0),
+                   (args.broadcast, args.pt_port))
+    tnp_pkt = tnp_pack_hdr(TNP_FLAG_DGRAM, 0, 0) + tnp_pack_ep_msg(0, b"\x00\x00\x00\x00\x00\x01")
+    tnp_sock.sendto(tnp_pkt, (args.broadcast, args.tnp_discover_port))
+
+    seen_pt: dict[str, dict] = {}
+    seen_factory: set[str] = set()
+    end = time.monotonic() + args.timeout
+    while time.monotonic() < end:
+        for sock, kind in ((pt_sock, "pt"), (tnp_sock, "tnp")):
+            try:
+                data, addr = sock.recvfrom(2048)
+            except socket.timeout:
+                continue
+            ip = addr[0]
+            if kind == "pt" and len(data) >= PT_HDR_SIZE + 32 and data[:2] == b"pt" and ip not in seen_pt:
+                pay = data[PT_HDR_SIZE:PT_HDR_SIZE + 32]
+                mac = fmt_mac(pay[0:6])
+                seen_pt[ip] = {"mac": mac}
+                print(f"{ip:15s}  proto=panotune  mac={mac}")
+            elif kind == "tnp" and len(data) >= 8 and data[0] == 1 and ip not in seen_factory:
+                seen_factory.add(ip)
+                print(f"{ip:15s}  proto=factory   (TNP :8321)")
+
+    pt_sock.close()
+    tnp_sock.close()
+    return 0 if (seen_pt or seen_factory) else 1
+
+
+def probe_panotune(host: str, port: int, timeout: float = 2.5) -> dict | None:
+    try:
+        info = http_json(f"http://{host}:{port}/api/flash/info", timeout=timeout)
+        return info if info.get("ok") else None
+    except Exception:
+        return None
+
+
+def probe_factory(host: str, port: int = TNP_STREAM_PORT, timeout: float = 2.0) -> dict | None:
+    cli = FactoryTnpClient(host, port=port, timeout=timeout)
+    try:
+        cli.connect()
+        board_id = cli.cfg_read(0)
+        fpga_rev = cli.cfg_read(1)
+        mac = cli.get_mac()
+        spi0 = cli.spi_read_word(0)
+        spi1 = cli.spi_read_word(1)
+        return {
+            "proto": "factory",
+            "board_id": board_id,
+            "fpga_rev": fpga_rev,
+            "mac": fmt_mac(mac),
+            "spi0": spi0,
+            "spi1": spi1,
+        }
+    except Exception:
+        return None
+    finally:
+        cli.close()
+
+
+def cmd_probe(args: argparse.Namespace) -> int:
+    mode = args.proto
+    res_pt = None
+    res_fac = None
+    if mode in ("auto", "panotune"):
+        res_pt = probe_panotune(args.host, args.http_port)
+        if res_pt is not None:
+            print(f"Protocol: PanoTune ({res_pt.get('proto')})")
+            print(f"  MAC:   {res_pt.get('mac')}")
+            print(f"  RDID:  0x{res_pt.get('rdid')}  RDSR: 0x{res_pt.get('rdsr', 0):02X}")
+            return 0
+        if mode == "panotune":
+            print(f"ERROR: {args.host}:{args.http_port} did not respond to /api/flash/info", file=sys.stderr)
+            return 1
+    if mode in ("auto", "factory"):
+        res_fac = probe_factory(args.host, args.tnp_port)
+        if res_fac is not None:
+            maj = (res_fac["fpga_rev"] >> 16) & 0xFFFF
+            minr = res_fac["fpga_rev"] & 0xFFFF
+            print("Protocol: Panologic Factory (TNP/EP0 :8321)")
+            print(f"  Board ID: 0x{res_fac['board_id']:08X}  FPGA Rev: {maj}.{minr} (0x{res_fac['fpga_rev']:08X})")
+            print(f"  MAC:      {res_fac['mac']}")
+            print(f"  SPI[0..1]: 0x{res_fac['spi0']:08X} 0x{res_fac['spi1']:08X}")
+            return 0
+    print(f"ERROR: Failed to probe {args.host} via {mode}", file=sys.stderr)
+    return 1
+
+
+def flash_via_panotune(args: argparse.Namespace, gw_data: bytes | None, app_data: bytes | None) -> int:
+    base = f"http://{args.host}:{args.http_port}"
+    info = http_json(f"{base}/api/flash/info", timeout=5.0)
+    rdid = info.get("rdid", "")
+    if rdid in ("", "000000", "FFFFFF"):
+        raise RuntimeError(f"Invalid target SPI RDID: {rdid!r} (no SPI flash present?)")
+    print(f"[{args.host}] PanoTune Flash API ready (MAC={info.get('mac')} RDID=0x{rdid})")
+
+    if args.dry_run:
+        print(f"[{args.host}] Dry run OK: would flash"
+              + (f" gateware={len(gw_data)} B" if gw_data else "")
+              + (f" app={len(app_data)} B" if app_data else ""))
+        return 0
+
+    need_power_cycle = False
+    for slot, blob in (("gateware", gw_data), ("app", app_data)):
+        if blob is None:
+            continue
+        crc = zlib.crc32(blob) & 0xFFFFFFFF
+        crc_s = f"{crc:08X}"
+        beg = http_json(f"{base}/api/flash/begin", "POST",
+                        {"slot": slot, "size": len(blob), "crc32": crc_s}, timeout=10.0)
+        if not beg.get("ok"):
+            raise RuntimeError(f"/api/flash/begin failed: {beg}")
+        chunk_sz = min(args.chunk_size, int(beg.get("chunk_max", 32768)))
+        off = 0
+        while off < len(blob):
+            part = blob[off:off + chunk_sz]
+            rc = http_json(f"{base}/api/flash/chunk?off={off}", "POST", raw_data=part, timeout=15.0)
+            if not rc.get("ok"):
+                raise RuntimeError(f"/api/flash/chunk failed at {off}: {rc}")
+            off += len(part)
+            pct = (off * 100) // len(blob)
+            print(f"[{args.host}] uploading {slot}: {off}/{len(blob)} B ({pct}%)", end="\r", flush=True)
+        print(f"[{args.host}] committing {slot} ({len(blob)} B, crc=0x{crc_s}) to SPI flash...")
+        res = http_json(f"{base}/api/flash/commit", "POST",
+                        {"slot": slot, "size": len(blob), "crc32": crc_s}, timeout=120.0)
+        if not res.get("ok") or not res.get("verified"):
+            raise RuntimeError(f"/api/flash/commit failed: {res}")
+        if res.get("power_cycle_required"):
+            need_power_cycle = True
+        print(f"[{args.host}] {slot} flashed & verified cleanly.")
+
+    if args.reboot:
+        if need_power_cycle:
+            print(f"[{args.host}] NOTE: Gateware changed — a full power cycle is required to reload FPGA SRAM.")
+        else:
+            rb = http_json(f"{base}/api/system/reboot", "POST", {}, timeout=10.0)
+            print(f"[{args.host}] reboot triggered -> {rb}")
+    elif need_power_cycle:
+        print(f"[{args.host}] Power cycle target to load updated gateware.")
+    return 0
+
+
+def _factory_write_region(cli: FactoryTnpClient, byte_off: int, data: bytes, label: str) -> None:
+    padded = data + (b"\xFF" * ((4 - (len(data) % 4)) % 4))
+    start_sec = byte_off & ~0xFFFF
+    end_sec = ((byte_off + len(padded) - 1) & ~0xFFFF)
+    for sec in range(start_sec, end_sec + 1, 0x10000):
+        print(f"  Erasing SPI sector 0x{sec:06X} (word 0x{sec >> 2:06X}) for {label}...")
+        cli.spi_erase_sector(sec >> 2)
+
+    total_words = len(padded) // 4
+    base_word = byte_off >> 2
+    for idx in range(total_words):
+        w = struct.unpack(">I", padded[idx * 4:(idx + 1) * 4])[0]
+        cli.spi_write_word(base_word + idx, w)
+        if (idx & 0x3F) == 0x3F:
+            time.sleep(0.01)
+        if (idx & 0x3FF) == 0x3FF or idx + 1 == total_words:
+            print(f"  Programming {label}: {idx + 1}/{total_words} words", end="\r", flush=True)
+    print(f"  Verifying {label} ({total_words} words)...")
+    for idx in range(total_words):
+        exp = struct.unpack(">I", padded[idx * 4:(idx + 1) * 4])[0]
+        got = cli.spi_read_word(base_word + idx)
+        if got != exp:
+            raise RuntimeError(f"Verify mismatch {label} word 0x{base_word + idx:06X}: got=0x{got:08X} exp=0x{exp:08X}")
+
+
+def flash_via_factory(args: argparse.Namespace, gw_data: bytes | None, app_data: bytes | None) -> int:
+    cli = FactoryTnpClient(args.host, port=args.tnp_port, timeout=3.0)
+    try:
+        cli.connect()
+        board_id = cli.cfg_read(0)
+        fpga_rev = cli.cfg_read(1)
+        if fpga_rev <= 0x3000C:
+            raise RuntimeError(f"Unsupported legacy FPGA rev 0x{fpga_rev:08X} (need > 0x3000C)")
+        mac_bytes = parse_mac_str(args.mac) if args.mac else cli.get_mac()
+        print(f"[{args.host}] Factory TNP connected (board=0x{board_id:08X} rev=0x{fpga_rev:08X} MAC={fmt_mac(mac_bytes)})")
+
+        ptcf_data = build_ptcf_v1(mac_bytes) if args.write_ptcf else None
+        if args.dry_run:
+            print(f"[{args.host}] Dry run OK (factory TNP): MAC={fmt_mac(mac_bytes)}"
+                  + (f" gateware={len(gw_data)} B" if gw_data else "")
+                  + (f" app={len(app_data)} B" if app_data else "")
+                  + (f" ptcf={len(ptcf_data)} B" if ptcf_data else ""))
+            return 0
+
+        cli.mem_write(0xFC, 1)
+        try:
+            if gw_data is not None:
+                _factory_write_region(cli, GATEWARE_BYTE_OFF, gw_data, "gateware")
+            if app_data is not None:
+                _factory_write_region(cli, APP_BYTE_OFF, app_data, "app")
+            if ptcf_data is not None:
+                _factory_write_region(cli, CONFIG_BYTE_OFF, ptcf_data, "ptcf")
+        finally:
+            cli.mem_write(0xFC, 0)
+
+        print(f"[{args.host}] Factory programming complete — power cycle device to boot PanoTune.")
+        return 0
+    finally:
+        cli.close()
+
+
+def cmd_flash(args: argparse.Namespace) -> int:
+    gw_data = None
+    app_data = None
+    if args.gateware:
+        gw_data = pathlib.Path(args.gateware).read_bytes()
+        validate_gateware(gw_data)
+    if args.app:
+        app_data = pathlib.Path(args.app).read_bytes()
+        validate_ptfw(app_data)
+    if gw_data is None and app_data is None:
+        print("ERROR: Specify at least one of --gateware or --app", file=sys.stderr)
+        return 1
+
+    mode = args.proto
+    if mode == "auto":
+        if probe_panotune(args.host, args.http_port, timeout=1.5) is not None:
+            mode = "panotune"
+        elif probe_factory(args.host, args.tnp_port, timeout=1.5) is not None:
+            mode = "factory"
+        else:
+            print(f"ERROR: {args.host} unreachable via PanoTune HTTP or Factory TNP", file=sys.stderr)
+            return 1
+
+    if mode == "panotune":
+        if args.write_ptcf:
+            print("ERROR: --write-ptcf is only for factory installs (use /api/config/factory for PanoTune)", file=sys.stderr)
+            return 1
+        return flash_via_panotune(args, gw_data, app_data)
+    return flash_via_factory(args, gw_data, app_data)
+
+
+def cmd_netboot(args: argparse.Namespace) -> int:
+    data = pathlib.Path(args.file).read_bytes()
+    crc = zlib.crc32(data) & 0xFFFFFFFF
+    sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    try:
+        seq = 1
+        st, _, _, _ = pt_udp_call(sock, args.host, args.pt_port, PT_CMD_BOOT_BEGIN,
+                                  args.load, len(data), seq=seq)
+        seq += 1
+        if st != 0:
+            raise RuntimeError(f"BOOT_BEGIN failed status={st}")
+        off = 0
+        while off < len(data):
+            chunk = data[off:off + 1024]
+            st, _, _, _ = pt_udp_call(sock, args.host, args.pt_port, PT_CMD_BOOT_DATA,
+                                      off, len(chunk), chunk, seq=seq)
+            seq += 1
+            if st != 0:
+                raise RuntimeError(f"BOOT_DATA failed at 0x{off:X} status={st}")
+            off += len(chunk)
+        st, _, _, _ = pt_udp_call(sock, args.host, args.pt_port, PT_CMD_BOOT_EXEC,
+                                  args.entry, crc, seq=seq)
+        if st != 0:
+            raise RuntimeError(f"BOOT_EXEC failed status={st}")
+        print(f"[{args.host}] Netbooted {len(data)} B (crc=0x{crc:08X} entry=0x{args.entry:08X})")
+        return 0
+    finally:
+        sock.close()
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description="PanoTune Unified Network Flash & Discovery Utility")
+    ap.add_argument("--http-port", type=int, default=80)
+    ap.add_argument("--pt-port", type=int, default=PT_UDP_PORT)
+    ap.add_argument("--tnp-port", type=int, default=TNP_STREAM_PORT)
+    ap.add_argument("--tnp-discover-port", type=int, default=TNP_DISCOVER_PORT)
+    sub = ap.add_subparsers(dest="subcmd", required=True)
+
+    p_disc = sub.add_parser("discover", help="Discover PanoTune and stock Factory Pano boards")
+    p_disc.add_argument("--timeout", type=float, default=2.0)
+    p_disc.add_argument("--broadcast", default="255.255.255.255")
+
+    p_prb = sub.add_parser("probe", help="Inspect board protocol, MAC, revision, and SPI status")
+    p_prb.add_argument("host")
+    p_prb.add_argument("--proto", choices=("auto", "factory", "panotune"), default="auto")
+
+    p_fl = sub.add_parser("flash", help="Flash gateware.bin and/or net_app.ptfw over Ethernet")
+    p_fl.add_argument("host")
+    p_fl.add_argument("--proto", choices=("auto", "factory", "panotune"), default="auto")
+    p_fl.add_argument("--gateware", default=None, help="Path to raw gateware.bin (0x000000)")
+    p_fl.add_argument("--app", default=None, help="Path to net_app.ptfw (0x0C0000)")
+    p_fl.add_argument("--mac", default=None, help="Explicit MAC override for --write-ptcf in factory mode")
+    p_fl.add_argument("--write-ptcf", action="store_true", help="Write V1 PTCF sector (0x0F0000) in factory mode")
+    p_fl.add_argument("--chunk-size", type=int, default=32768)
+    p_fl.add_argument("--reboot", action="store_true", help="Reboot PanoTune target after app flash")
+    p_fl.add_argument("--dry-run", action="store_true")
+
+    p_nb = sub.add_parser("netboot", help="Upload raw firmware .bin over UDP :5054 to net_boot")
+    p_nb.add_argument("host")
+    p_nb.add_argument("file")
+    p_nb.add_argument("--load", type=lambda x: int(x, 0), default=0x40000000)
+    p_nb.add_argument("--entry", type=lambda x: int(x, 0), default=0x40000000)
+
+    args = ap.parse_args()
+    if args.subcmd == "discover":
+        return cmd_discover(args)
+    if args.subcmd == "probe":
+        return cmd_probe(args)
+    if args.subcmd == "flash":
+        return cmd_flash(args)
+    if args.subcmd == "netboot":
+        return cmd_netboot(args)
+    return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

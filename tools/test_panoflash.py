@@ -1,0 +1,311 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Loopback unit & protocol verification for bit2bin.py and panoflash.py."""
+
+from __future__ import annotations
+
+import http.server
+import json
+import pathlib
+import select
+import socket
+import struct
+import subprocess
+import sys
+import tempfile
+import threading
+import urllib.parse
+import zlib
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+
+import bit2bin
+import pack_fw
+import panoflash as pf
+
+
+def make_synthetic_bit(payload: bytes) -> bytes:
+    fields = [
+        ("a", b"panotune_top.ncd\x00"),
+        ("b", b"3s1600efg320\x00"),
+        ("c", b"2026/12/09\x00"),
+        ("d", b"15:00:00\x00"),
+    ]
+    out = bytearray(b"\x00\x09\x0f\xf0\x0f\xf0\x0f\xf0\x0f\xf0\x00\x00\x01")
+    for k, v in fields:
+        out.append(ord(k))
+        out.extend(struct.pack(">H", len(v)))
+        out.extend(v)
+    out.append(ord("e"))
+    out.extend(struct.pack(">I", len(payload)))
+    out.extend(payload)
+    return bytes(out)
+
+
+def make_synthetic_ptfw(body: bytes) -> bytes:
+    return pack_fw.build_ptfw(body, 0x40000000, 0x40000000, use_lz4=True, corrupt_crc=False)
+
+
+class MockFactoryServer:
+    """In-memory Panologic TNP/EP0 mock for testing factory discovery, probe & flash."""
+
+    def __init__(self, mac: bytes = b"\x00\x1c\x02\x12\x34\x56"):
+        self.mac = mac
+        self.spi = bytearray(b"\xFF" * (1024 * 1024))
+        self.write_enable = 0
+        self.pending_spi_addr = 0
+        self.disc_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.disc_sock.bind(("127.0.0.1", 0))
+        self.disc_sock.settimeout(0.05)
+        self.strm_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+        self.strm_sock.bind(("127.0.0.1", 0))
+        self.strm_sock.settimeout(0.05)
+        self.stop_ev = threading.Event()
+        self.peer_rx_seq = 0
+        self.tx_seq = 1
+        self.thr = threading.Thread(target=self._run, daemon=True)
+        self.thr.start()
+
+    def close(self) -> None:
+        self.stop_ev.set()
+        self.thr.join(timeout=2.0)
+        self.disc_sock.close()
+        self.strm_sock.close()
+
+    def _run(self) -> None:
+        while not self.stop_ev.is_set():
+            readable, _, _ = select.select([self.disc_sock, self.strm_sock], [], [], 0.05)
+            if self.disc_sock in readable:
+                try:
+                    raw, addr = self.disc_sock.recvfrom(2048)
+                    flags, seq, _ack, _p, _pay = pf.tnp_unpack_hdr(raw)
+                    if flags & pf.TNP_FLAG_DGRAM:
+                        rsp = pf.tnp_pack_hdr(pf.TNP_FLAG_DGRAM, seq, 0) + pf.tnp_pack_ep_msg(0, b"\x00\x00\x00\x00\x00\x02")
+                        self.disc_sock.sendto(rsp, addr)
+                except ValueError:
+                    pass
+
+            if self.strm_sock not in readable:
+                continue
+            try:
+                raw, addr = self.strm_sock.recvfrom(2048)
+                flags, seq, _ack, _p, pay = pf.tnp_unpack_hdr(raw)
+            except ValueError:
+                continue
+
+            if flags & pf.TNP_FLAG_SYN:
+                self.peer_rx_seq = (seq + 1) & 0xFFF
+                self.tx_seq = 100
+                synack = pf.tnp_pack_hdr(pf.TNP_FLAG_SYN | pf.TNP_FLAG_ACK, self.tx_seq, self.peer_rx_seq)
+                self.tx_seq = (self.tx_seq + 1) & 0xFFF
+                self.strm_sock.sendto(synack, addr)
+                continue
+
+            if flags & pf.TNP_FLAG_RST:
+                continue
+
+            if pay:
+                self.peer_rx_seq = (seq + 1) & 0xFFF
+                resp_ep = b""
+                for ep, msg in pf.tnp_unpack_ep_msgs(pay):
+                    if ep != 0:
+                        continue
+                    op, maddr, tid, words = pf.ep0_unpack_msg(msg)
+                    if op == pf.EP0_OP_CFG_READ:
+                        val = 0
+                        if maddr == 0:
+                            val = 0x00050000
+                        elif maddr == 1:
+                            val = 0x0004000E
+                        elif maddr == 0x10:
+                            val = struct.unpack(">H", self.mac[0:2])[0]
+                        elif maddr == 0x11:
+                            val = struct.unpack(">I", self.mac[2:6])[0]
+                        resp_ep = pf.tnp_pack_ep_msg(
+                            0,
+                            struct.pack(">BBBBHI", ((pf.EP0_OP_CFG_READ_RESP) << 4),
+                                        (maddr >> 16) & 0xFF, (maddr >> 8) & 0xFF, maddr & 0xFF, tid, val)
+                        )
+                    elif op == pf.EP0_OP_MEM_WRITE:
+                        val = words[0]
+                        if maddr == 0xFC:
+                            self.write_enable = val
+                        elif maddr == 0x5001:
+                            self.pending_spi_addr = val & 0x7FFFFFFF
+                        elif maddr == 0x5002 and self.write_enable:
+                            baddr = (self.pending_spi_addr << 2) & ~0xFFFF
+                            self.spi[baddr:baddr + 0x10000] = b"\xFF" * 0x10000
+                        elif maddr == 0x5000 and self.write_enable:
+                            boff = self.pending_spi_addr << 2
+                            self.spi[boff:boff + 4] = struct.pack(">I", val)
+                    elif op == pf.EP0_OP_MEM_READ:
+                        boff = self.pending_spi_addr << 2
+                        rval = struct.unpack(">I", self.spi[boff:boff + 4])[0] if maddr == 0x5000 else 0
+                        resp_ep = pf.tnp_pack_ep_msg(
+                            0,
+                            struct.pack(">BBBBHI", ((pf.EP0_OP_MEM_READ_RESP) << 4),
+                                        (maddr >> 16) & 0xFF, (maddr >> 8) & 0xFF, maddr & 0xFF, tid, rval)
+                        )
+                if resp_ep:
+                    pkt = pf.tnp_pack_hdr(pf.TNP_FLAG_ACK, self.tx_seq, self.peer_rx_seq) + resp_ep
+                    self.tx_seq = (self.tx_seq + 1) & 0xFFF
+                    self.strm_sock.sendto(pkt, addr)
+                else:
+                    self.strm_sock.sendto(pf.tnp_pack_hdr(pf.TNP_FLAG_ACK, self.tx_seq, self.peer_rx_seq), addr)
+
+
+def make_mock_http_server():
+    state = {"spi": bytearray(b"\xFF" * (1024 * 1024)), "stage": bytearray(), "slot": "", "off": 0, "size": 0, "crc": 0, "rebooted": False}
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def _send_json(self, code: int, obj: dict):
+            b = json.dumps(obj).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(b)))
+            self.end_headers()
+            self.wfile.write(b)
+
+        def do_GET(self):
+            if self.path == "/api/flash/info":
+                self._send_json(200, {
+                    "ok": True, "proto": "panotune-flash-v1", "rdid": "202014", "rdsr": 0,
+                    "mac": "00:1C:02:12:34:56",
+                    "slots": {"gateware": {"off": 0, "max": pf.GATEWARE_MAX_BYTES},
+                              "app": {"off": pf.APP_BYTE_OFF, "max": pf.APP_MAX_BYTES}},
+                })
+            else:
+                self._send_json(404, {"ok": False})
+
+        def do_POST(self):
+            u = urllib.parse.urlparse(self.path)
+            cl = int(self.headers.get("Content-Length", "0"))
+            body = self.rfile.read(cl) if cl > 0 else b""
+            if u.path == "/api/flash/begin":
+                d = json.loads(body.decode())
+                state["slot"] = d["slot"]
+                state["off"] = 0 if d["slot"] == "gateware" else pf.APP_BYTE_OFF
+                state["size"] = int(d["size"])
+                state["crc"] = int(d["crc32"], 16)
+                state["stage"] = bytearray(state["size"])
+                self._send_json(200, {"ok": True, "slot": state["slot"], "size": state["size"], "chunk_max": 65536})
+            elif u.path == "/api/flash/chunk":
+                q = urllib.parse.parse_qs(u.query)
+                off = int(q["off"][0])
+                state["stage"][off:off + len(body)] = body
+                self._send_json(200, {"ok": True, "off": off, "len": len(body), "rcvd": off + len(body)})
+            elif u.path == "/api/flash/commit":
+                d = json.loads(body.decode())
+                got_crc = zlib.crc32(state["stage"]) & 0xFFFFFFFF
+                assert got_crc == state["crc"] == int(d["crc32"], 16)
+                state["spi"][state["off"]:state["off"] + state["size"]] = state["stage"]
+                self._send_json(200, {"ok": True, "slot": state["slot"], "size": state["size"],
+                                      "crc32": f"{got_crc:08X}", "verified": True,
+                                      "reboot_required": True, "power_cycle_required": state["slot"] == "gateware"})
+            elif u.path == "/api/system/reboot":
+                state["rebooted"] = True
+                self._send_json(200, {"ok": True, "rebooting": True})
+            else:
+                self._send_json(404, {"ok": False})
+
+    srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    t = threading.Thread(target=srv.serve_forever, daemon=True)
+    t.start()
+    return srv, state
+
+
+def main() -> int:
+    # 1. bit2bin roundtrip
+    gw_raw = (b"\xFF" * 32) + b"\xAA\x99\x55\x66" + bytes(range(128))
+    bit_bytes = make_synthetic_bit(gw_raw)
+    meta, decoded = bit2bin.bit_to_bin(bit_bytes)
+    assert meta["b"] == "3s1600efg320", meta
+    assert decoded == gw_raw
+
+    ptfw_blob = make_synthetic_ptfw(b"PANOTUNE_APP_PAYLOAD_" * 200)
+
+    with tempfile.TemporaryDirectory() as td:
+        tdp = pathlib.Path(td)
+        bit_p = tdp / "test.bit"
+        gw_p = tdp / "gateware.bin"
+        app_p = tdp / "net_app.ptfw"
+        bit_p.write_bytes(bit_bytes)
+        app_p.write_bytes(ptfw_blob)
+        subprocess.check_call([sys.executable, str(ROOT / "tools/bit2bin.py"), str(bit_p), "-o", str(gw_p)])
+        assert gw_p.read_bytes() == gw_raw
+
+        # 2. Factory TNP/EP0 loopback test
+        fac = MockFactoryServer()
+        try:
+            disc_out = subprocess.check_output(
+                [sys.executable, str(ROOT / "tools/panoflash.py"),
+                 "--tnp-discover-port", str(fac.disc_sock.getsockname()[1]),
+                 "discover", "--broadcast", "127.0.0.1", "--timeout", "0.4"],
+                text=True,
+            )
+            assert "127.0.0.1" in disc_out and "proto=factory" in disc_out, disc_out
+
+            prb_out = subprocess.check_output(
+                [sys.executable, str(ROOT / "tools/panoflash.py"),
+                 "--tnp-port", str(fac.strm_sock.getsockname()[1]),
+                 "probe", "127.0.0.1", "--proto", "factory"],
+                text=True,
+            )
+            assert "00:1C:02:12:34:56" in prb_out, prb_out
+
+            subprocess.check_call(
+                [sys.executable, str(ROOT / "tools/panoflash.py"),
+                 "--tnp-port", str(fac.strm_sock.getsockname()[1]),
+                 "flash", "127.0.0.1", "--proto", "factory",
+                 "--gateware", str(gw_p), "--app", str(app_p), "--write-ptcf"]
+            )
+            assert fac.spi[0:len(gw_raw)] == gw_raw
+            assert fac.spi[pf.APP_BYTE_OFF:pf.APP_BYTE_OFF + len(ptfw_blob)] == ptfw_blob
+            ptcf_got = fac.spi[pf.CONFIG_BYTE_OFF:pf.CONFIG_BYTE_OFF + 32]
+            assert ptcf_got == pf.build_ptcf_v1(b"\x00\x1c\x02\x12\x34\x56")
+        finally:
+            fac.close()
+
+        # 3. Native PanoTune HTTP /api/flash/* loopback test
+        srv, hstate = make_mock_http_server()
+        try:
+            hport = srv.server_address[1]
+            prb_pt = subprocess.check_output(
+                [sys.executable, str(ROOT / "tools/panoflash.py"),
+                 "--http-port", str(hport), "probe", "127.0.0.1", "--proto", "panotune"],
+                text=True,
+            )
+            assert "panotune-flash-v1" in prb_pt and "202014" in prb_pt, prb_pt
+
+            subprocess.check_call(
+                [sys.executable, str(ROOT / "tools/panoflash.py"),
+                 "--http-port", str(hport),
+                 "flash", "127.0.0.1", "--proto", "panotune",
+                 "--gateware", str(gw_p),
+                 "--chunk-size", "1024", "--reboot"]
+            )
+            assert hstate["spi"][0:len(gw_raw)] == gw_raw
+            assert hstate["rebooted"] is False
+
+            subprocess.check_call(
+                [sys.executable, str(ROOT / "tools/panoflash.py"),
+                 "--http-port", str(hport),
+                 "flash", "127.0.0.1", "--proto", "panotune",
+                 "--app", str(app_p),
+                 "--chunk-size", "1024", "--reboot"]
+            )
+            assert hstate["spi"][pf.APP_BYTE_OFF:pf.APP_BYTE_OFF + len(ptfw_blob)] == ptfw_blob
+            assert hstate["rebooted"] is True
+        finally:
+            srv.shutdown()
+
+    print("ALL FLASH TOOL LOOPBACK TESTS PASSED")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -86,6 +86,7 @@ LPDDR_SRCS     := \
 	rtl/mem/lpddr_ctrl.v
 
 .PHONY: help check-tools check-licenses smoke-sim smoke-synth smoke-bit smoke-prog \
+        gateware-bin test-flash-tools \
         rv32-check fw-boot fw-audio fw-usb fw-net fw-modules test-m1-unit test-m1-boot test-m2-lpddr test-m2-boot \
         test-m3-rtl test-m3-codecs test-m3-audio test-m4-bridge test-m4-usb test-m5a-mac test-m5a-netboot \
         test-m5b-unit test-m5b-net test-m6-unit test-m6-verilator test-m7-rtl test-m7-verilator \
@@ -96,7 +97,8 @@ LPDDR_SRCS     := \
 
 help:
 	@echo "PanoTune Build Targets (Users):"
-	@echo "  make soc-bit        - Build panotune_top.bit FPGA bitstream (Yosys + ISE 14.7)"
+	@echo "  make soc-bit        - Build panotune_top.bit + gateware.bin FPGA bitstream (Yosys + ISE 14.7)"
+	@echo "  make gateware-bin   - Extract raw build/gateware.bin from build/panotune_top.bit"
 	@echo "  make fw-net         - Build net_app.bin (TCP/IP, Web UI, Icecast, SlimProto)"
 	@echo "  make fw-modules     - Build loadable *.pmod modules (snapcast, rtp_udp, mpd, sendspin, maxmod)"
 	@echo "  make fw-audio       - Build audio_app.bin (Audio codecs & I2S test/playback)"
@@ -830,10 +832,19 @@ soc-bit: soc-synth
 	map -p $(PART) -pr b -w -o panotune_top_map.ncd panotune_top.ngd panotune_top.pcf && \
 	par -ol high -w panotune_top_map.ncd panotune_top.ncd panotune_top.pcf && \
 	trce -v 3 -s 5 -n 3 -fastpaths panotune_top.ncd panotune_top.pcf -o panotune_top.twr && \
-	bitgen -w -g StartupClk:Cclk panotune_top.ncd panotune_top.bit panotune_top.pcf && \
+	bitgen -w -g Binary:Yes -g StartupClk:Cclk panotune_top.ncd panotune_top.bit panotune_top.pcf && \
+	cp -f panotune_top.bin gateware.bin && \
 	bitgen -w -g StartupClk:JtagClk panotune_top.ncd panotune_top_jtag.bit panotune_top.pcf
-	@ls -lh $(BUILD_DIR)/panotune_top.bit $(BUILD_DIR)/panotune_top_jtag.bit
+	@ls -lh $(BUILD_DIR)/panotune_top.bit $(BUILD_DIR)/gateware.bin $(BUILD_DIR)/panotune_top_jtag.bit
 	@grep -E "Timing errors:|0 errors" $(BUILD_DIR)/panotune_top.twr | head -n 5 || true
+
+gateware-bin: $(BUILD_DIR)/gateware.bin
+
+$(BUILD_DIR)/gateware.bin: $(BUILD_DIR)/panotune_top.bit tools/bit2bin.py
+	$(PYTHON) tools/bit2bin.py $(BUILD_DIR)/panotune_top.bit -o $(BUILD_DIR)/gateware.bin
+
+test-flash-tools:
+	$(PYTHON) tools/test_panoflash.py
 
 soc-prog:
 	$(OPENFPGALOADER) -c $(CABLE) $(BUILD_DIR)/panotune_top_jtag.bit

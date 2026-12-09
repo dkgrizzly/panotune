@@ -72,6 +72,12 @@ static uint8_t         g_pl_io_buf[PLAYLIST_IO_BUF_SIZE];
 static uint32_t        g_reboot_at_ms = 0u;
 static uint32_t        g_hid_next_ms  = 0u;
 
+static int             g_fl_active    = 0;
+static uint32_t        g_fl_off       = 0u;
+static uint32_t        g_fl_size      = 0u;
+static uint32_t        g_fl_crc       = 0u;
+static uint32_t        g_fl_rcvd      = 0u;
+
 static int             g_up_active    = 0;
 static int             g_up_conn      = -1;
 static int             g_up_kind      = 0; // 1=usb, 2=pmod
@@ -217,6 +223,50 @@ static int str_eq(const char *a, const char *b)
 {
     while (*a && (*a == *b)) { a++; b++; }
     return (*a == 0 && *b == 0);
+}
+
+static int parse_u32_str(const char *s, uint32_t *out, int force_hex)
+{
+    if (!s || !*s || !out)
+        return -1;
+    int hex = force_hex;
+    if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) {
+        hex = 1;
+        s += 2;
+    }
+    if (!*s)
+        return -1;
+    uint32_t v = 0u;
+    int cnt = 0;
+    while (*s) {
+        char c = *s++;
+        uint32_t d;
+        if (c >= '0' && c <= '9') d = (uint32_t)(c - '0');
+        else if (hex && c >= 'a' && c <= 'f') d = (uint32_t)(10 + c - 'a');
+        else if (hex && c >= 'A' && c <= 'F') d = (uint32_t)(10 + c - 'A');
+        else return -1;
+        v = (hex ? (v << 4) : (v * 10u)) + d;
+        cnt++;
+        if (cnt > (hex ? 8 : 10))
+            return -1;
+    }
+    *out = v;
+    return 0;
+}
+
+static int flash_slot_bounds(const char *slot, uint32_t *off_out, uint32_t *max_out)
+{
+    if (str_eq(slot, "gateware")) {
+        *off_out = GATEWARE_FLASH_OFFSET;
+        *max_out = GATEWARE_MAX_SLOT;
+        return 0;
+    }
+    if (str_eq(slot, "app")) {
+        *off_out = PTFW_FLASH_OFFSET;
+        *max_out = PTFW_MAX_SLOT;
+        return 0;
+    }
+    return -1;
 }
 
 static int is_internal_spk_active(void)
@@ -2531,6 +2581,132 @@ static int handle_api(const char *method, const char *path, const char *query,
         }
         uint32_t p = jstr(json_out, 0u, max_json, "{\"ok\":true,\"active\":");
         p = append_pl_active_json(json_out, p, max_json);
+        return (int)jstr(json_out, p, max_json, "}");
+    }
+
+    if (str_eq(method, "GET") && str_eq(path, "/api/flash/info")) {
+        uint8_t cur_mac[6];
+        net_get_mac(cur_mac);
+        (void)spi_flash_wakeup();
+        uint32_t rdid = spi_flash_rdid();
+        uint8_t  rdsr = spi_flash_rdsr();
+        uint32_t p = 0u;
+        p = jstr(json_out, p, max_json, "{\"ok\":true,\"proto\":\"panotune-flash-v1\",\"rdid\":\"");
+        p = jhex(json_out, p, max_json, rdid, 6);
+        p = jstr(json_out, p, max_json, "\",\"rdsr\":");
+        p = ji32(json_out, p, max_json, (int32_t)rdsr);
+        p = jstr(json_out, p, max_json, ",\"mac\":\"");
+        p = jmac(json_out, p, max_json, g_cfg_valid ? g_cfg.mac : cur_mac);
+        p = jstr(json_out, p, max_json, "\",\"slots\":{\"gateware\":{\"off\":0,\"max\":");
+        p = ji32(json_out, p, max_json, (int32_t)GATEWARE_MAX_SLOT);
+        p = jstr(json_out, p, max_json, "},\"app\":{\"off\":");
+        p = ji32(json_out, p, max_json, (int32_t)PTFW_FLASH_OFFSET);
+        p = jstr(json_out, p, max_json, ",\"max\":");
+        p = ji32(json_out, p, max_json, (int32_t)PTFW_MAX_SLOT);
+        p = jstr(json_out, p, max_json, "},\"config\":{\"off\":");
+        p = ji32(json_out, p, max_json, (int32_t)PTCF_FLASH_OFFSET);
+        p = jstr(json_out, p, max_json, ",\"max\":65536}}}");
+        return (int)p;
+    }
+
+    if (str_eq(method, "POST") && str_eq(path, "/api/flash/begin")) {
+        char slot[16] = "", crc_s[16] = "";
+        int32_t sz = 0;
+        uint32_t off = 0u, max_sz = 0u, crc = 0u;
+        if (http_json_get_str(jb, "slot", slot, sizeof(slot)) < 1 ||
+            flash_slot_bounds(slot, &off, &max_sz) != 0) {
+            *status_code_out = 400;
+            return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"bad_slot\"}");
+        }
+        if (http_json_get_int(jb, "size", &sz) != 0 || sz < 64 || (uint32_t)sz > max_sz) {
+            *status_code_out = 400;
+            return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"bad_size\"}");
+        }
+        if (http_json_get_str(jb, "crc32", crc_s, sizeof(crc_s)) < 1 ||
+            parse_u32_str(crc_s, &crc, 1) != 0) {
+            *status_code_out = 400;
+            return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"bad_crc32\"}");
+        }
+        stop_active_streams();
+        g_fl_active = 1;
+        g_fl_off    = off;
+        g_fl_size   = (uint32_t)sz;
+        g_fl_crc    = crc;
+        g_fl_rcvd   = 0u;
+        uint32_t p = jstr(json_out, 0u, max_json, "{\"ok\":true,\"slot\":\"");
+        p = jstr(json_out, p, max_json, slot);
+        p = jstr(json_out, p, max_json, "\",\"size\":");
+        p = ji32(json_out, p, max_json, sz);
+        return (int)jstr(json_out, p, max_json, ",\"chunk_max\":65536}");
+    }
+
+    if (str_eq(method, "POST") && str_eq(path, "/api/flash/chunk")) {
+        char off_s[16] = "";
+        uint32_t off = 0u;
+        if (!g_fl_active || stream_get_state() != STREAM_IDLE) {
+            *status_code_out = 400;
+            return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"flash_not_active\"}");
+        }
+        if (http_query_get_param(query, "off", off_s, sizeof(off_s)) <= 0 ||
+            parse_u32_str(off_s, &off, 0) != 0) {
+            *status_code_out = 400;
+            return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"bad_offset\"}");
+        }
+        if (!body || body_len == 0u || body_len > 65536u || off > g_fl_size || body_len > (g_fl_size - off)) {
+            *status_code_out = 400;
+            return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"bad_chunk\"}");
+        }
+        memcpy((uint8_t *)(uintptr_t)CODEC_SCRATCH_ADDR + off, body, body_len);
+        if ((off + body_len) > g_fl_rcvd)
+            g_fl_rcvd = off + body_len;
+        uint32_t p = jstr(json_out, 0u, max_json, "{\"ok\":true,\"off\":");
+        p = ji32(json_out, p, max_json, (int32_t)off);
+        p = jstr(json_out, p, max_json, ",\"len\":");
+        p = ji32(json_out, p, max_json, (int32_t)body_len);
+        p = jstr(json_out, p, max_json, ",\"rcvd\":");
+        p = ji32(json_out, p, max_json, (int32_t)g_fl_rcvd);
+        return (int)jstr(json_out, p, max_json, "}");
+    }
+
+    if (str_eq(method, "POST") && str_eq(path, "/api/flash/commit")) {
+        char slot[16] = "", crc_s[16] = "";
+        int32_t sz = 0;
+        uint32_t off = 0u, max_sz = 0u, crc = 0u;
+        if (!g_fl_active || stream_get_state() != STREAM_IDLE) {
+            *status_code_out = 400;
+            return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"flash_not_active\"}");
+        }
+        if (http_json_get_str(jb, "slot", slot, sizeof(slot)) < 1 ||
+            flash_slot_bounds(slot, &off, &max_sz) != 0 || off != g_fl_off ||
+            http_json_get_int(jb, "size", &sz) != 0 || (uint32_t)sz != g_fl_size ||
+            http_json_get_str(jb, "crc32", crc_s, sizeof(crc_s)) < 1 ||
+            parse_u32_str(crc_s, &crc, 1) != 0 || crc != g_fl_crc) {
+            g_fl_active = 0;
+            *status_code_out = 400;
+            return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"commit_mismatch\"}");
+        }
+        const uint8_t *stage = (const uint8_t *)(uintptr_t)CODEC_SCRATCH_ADDR;
+        if (spi_flash_crc32(stage, g_fl_size) != g_fl_crc) {
+            g_fl_active = 0;
+            *status_code_out = 400;
+            return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"crc_mismatch\"}");
+        }
+        int rc = spi_flash_write_image(g_fl_off, stage, g_fl_size);
+        g_fl_active = 0;
+        if (rc != 0) {
+            *status_code_out = 400;
+            uint32_t p = jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"flash_write_failed\",\"rc\":");
+            p = ji32(json_out, p, max_json, rc);
+            return (int)jstr(json_out, p, max_json, "}");
+        }
+        uint32_t p = jstr(json_out, 0u, max_json, "{\"ok\":true,\"slot\":\"");
+        p = jstr(json_out, p, max_json, slot);
+        p = jstr(json_out, p, max_json, "\",\"size\":");
+        p = ji32(json_out, p, max_json, (int32_t)g_fl_size);
+        p = jstr(json_out, p, max_json, ",\"crc32\":\"");
+        p = jhex(json_out, p, max_json, g_fl_crc, 8);
+        p = jstr(json_out, p, max_json, "\",\"verified\":true,\"reboot_required\":true,\"power_cycle_required\":");
+        p = jstr(json_out, p, max_json, (g_fl_off == GATEWARE_FLASH_OFFSET) ? "true" : "false");
         return (int)jstr(json_out, p, max_json, "}");
     }
 

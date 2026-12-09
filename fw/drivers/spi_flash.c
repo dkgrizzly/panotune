@@ -125,6 +125,137 @@ static int flash_wait_ready(uint32_t timeout_us)
     }
 }
 
+static int flash_clear_bp(void)
+{
+    if ((spi_flash_rdsr() & 0x1Cu) == 0u)
+        return 0;
+    flash_wren();
+    flash_cs(1);
+    (void)flash_xfer8(0x01u); // WRSR: clear BP2..BP0 block protect bits
+    (void)flash_xfer8(0x00u);
+    flash_cs(0);
+    if (flash_wait_ready(50000u) != 0 || (spi_flash_rdsr() & 0x1Cu) != 0u)
+        return -1;
+    return 0;
+}
+
+static int flash_erase_sector_64k(uint32_t addr)
+{
+    flash_wren();
+    flash_cs(1);
+    (void)flash_xfer8(0xD8u);
+    (void)flash_xfer8((uint8_t)(addr >> 16));
+    (void)flash_xfer8((uint8_t)(addr >> 8));
+    (void)flash_xfer8((uint8_t)addr);
+    flash_cs(0);
+    return flash_wait_ready(4000000u);
+}
+
+static int flash_program_page(uint32_t addr, const uint8_t *src, uint32_t len)
+{
+    flash_wren();
+    flash_cs(1);
+    (void)flash_xfer8(0x02u);
+    (void)flash_xfer8((uint8_t)(addr >> 16));
+    (void)flash_xfer8((uint8_t)(addr >> 8));
+    (void)flash_xfer8((uint8_t)addr);
+    for (uint32_t i = 0u; i < len; i++)
+        (void)flash_xfer8(src[i]);
+    flash_cs(0);
+    return flash_wait_ready(50000u);
+}
+
+static int has_xilinx_sync(const uint8_t *data, uint32_t len)
+{
+    uint32_t lim = (len < 256u) ? len : 256u;
+    for (uint32_t i = 0u; i + 4u <= lim; i++) {
+        if (data[i] == 0xAAu && data[i + 1u] == 0x99u &&
+            data[i + 2u] == 0x55u && data[i + 3u] == 0x66u)
+            return 1;
+    }
+    return 0;
+}
+
+int spi_flash_write_image(uint32_t flash_off, const uint8_t *data, uint32_t len)
+{
+    if (!data || len == 0u)
+        return -1;
+
+    if (flash_off == GATEWARE_FLASH_OFFSET) {
+        if (len < 64u || len > GATEWARE_MAX_SLOT || !has_xilinx_sync(data, len))
+            return -2;
+    } else if (flash_off == PTFW_FLASH_OFFSET) {
+        if (len < (uint32_t)sizeof(ptfw_header_t) || len > PTFW_MAX_SLOT)
+            return -3;
+        ptfw_header_t hdr;
+        uint8_t *hd = (uint8_t *)(void *)&hdr;
+        for (uint32_t i = 0u; i < (uint32_t)sizeof(hdr); i++)
+            hd[i] = data[i];
+        if (hdr.magic != PTFW_MAGIC || hdr.version != PTFW_VERSION)
+            return -3;
+        if (spi_flash_crc32(data, (uint32_t)(sizeof(hdr) - 4u)) != hdr.header_crc32)
+            return -3;
+        if (hdr.comp_size == 0u || ((uint32_t)sizeof(hdr) + hdr.comp_size) != len ||
+            hdr.uncomp_size == 0u || hdr.uncomp_size > 0x00100000u ||
+            (hdr.load_addr & 3u) != 0u || hdr.load_addr < LPDDR_CACHED_BASE ||
+            hdr.load_addr > (LPDDR_CACHED_BASE + 0x000FFFFCu) ||
+            hdr.entry_addr < hdr.load_addr || hdr.entry_addr >= (hdr.load_addr + hdr.uncomp_size))
+            return -3;
+        if ((hdr.flags & PTFW_FLAG_LZ4) == 0u) {
+            if (hdr.comp_size != hdr.uncomp_size ||
+                spi_flash_crc32(data + sizeof(hdr), hdr.uncomp_size) != hdr.payload_crc32)
+                return -3;
+        }
+    } else {
+        return -4; // Hard-locked: only gateware (0x000000) and app (0x0C0000) slots permitted
+    }
+
+    if ((flash_off + len) > PTCF_FLASH_OFFSET)
+        return -4;
+
+    if (!g_flash_woken)
+        (void)spi_flash_wakeup();
+    uint32_t rdid = spi_flash_rdid();
+    if (rdid == 0u || rdid == 0xFFFFFFu)
+        return -5;
+    if (flash_clear_bp() != 0)
+        return -6;
+
+    for (uint32_t sec = flash_off; sec < (flash_off + len); sec += 0x10000u) {
+        if (sec >= PTCF_FLASH_OFFSET)
+            return -4;
+        if (flash_erase_sector_64k(sec) != 0)
+            return -7;
+    }
+
+    uint32_t off = 0u;
+    while (off < len) {
+        uint32_t addr = flash_off + off;
+        uint32_t page_rem = 256u - (addr & 0xFFu);
+        uint32_t chunk = len - off;
+        if (chunk > page_rem)
+            chunk = page_rem;
+        if (flash_program_page(addr, data + off, chunk) != 0)
+            return -8;
+        off += chunk;
+    }
+
+    uint8_t rbuf[256];
+    off = 0u;
+    while (off < len) {
+        uint32_t chunk = len - off;
+        if (chunk > sizeof(rbuf))
+            chunk = (uint32_t)sizeof(rbuf);
+        spi_flash_read(flash_off + off, rbuf, chunk);
+        for (uint32_t i = 0u; i < chunk; i++) {
+            if (rbuf[i] != data[off + i])
+                return -9;
+        }
+        off += chunk;
+    }
+    return 0;
+}
+
 _Static_assert(offsetof(panotune_cfg_t, ext_crc32) == 88u, "panotune_cfg_t v2 crc offset mismatch");
 _Static_assert(offsetof(panotune_cfg_t, ext3_magic) == 92u, "panotune_cfg_t ext3 offset mismatch");
 _Static_assert(offsetof(panotune_cfg_t, ext3_crc32) == 176u, "panotune_cfg_t v3 crc offset mismatch");
@@ -258,37 +389,13 @@ int ptcf_save(const panotune_cfg_t *cfg_in, int dry_run)
     // Hard-locked solely to PTCF_FLASH_OFFSET (0x0F0000); bitstream/fw sectors are untouched.
     const uint32_t addr = PTCF_FLASH_OFFSET;
 
-    if ((spi_flash_rdsr() & 0x1Cu) != 0u) {
-        flash_wren();
-        flash_cs(1);
-        (void)flash_xfer8(0x01u); // WRSR: clear BP2..BP0 block protect bits
-        (void)flash_xfer8(0x00u);
-        flash_cs(0);
-        if (flash_wait_ready(50000u) != 0 || (spi_flash_rdsr() & 0x1Cu) != 0u)
-            return -6;
-    }
+    if (flash_clear_bp() != 0)
+        return -6;
 
-    flash_wren();
-    flash_cs(1);
-    (void)flash_xfer8(0xD8u); // 64 KB Sector Erase
-    (void)flash_xfer8((uint8_t)(addr >> 16));
-    (void)flash_xfer8((uint8_t)(addr >> 8));
-    (void)flash_xfer8((uint8_t)addr);
-    flash_cs(0);
-    if (flash_wait_ready(4000000u) != 0)
+    if (flash_erase_sector_64k(addr) != 0)
         return -2;
 
-    flash_wren();
-    flash_cs(1);
-    (void)flash_xfer8(0x02u); // Page Program (32 bytes)
-    (void)flash_xfer8((uint8_t)(addr >> 16));
-    (void)flash_xfer8((uint8_t)(addr >> 8));
-    (void)flash_xfer8((uint8_t)addr);
-    const uint8_t *p = (const uint8_t *)&c;
-    for (uint32_t i = 0u; i < (uint32_t)sizeof(c); i++)
-        (void)flash_xfer8(p[i]);
-    flash_cs(0);
-    if (flash_wait_ready(50000u) != 0)
+    if (flash_program_page(addr, (const uint8_t *)&c, (uint32_t)sizeof(c)) != 0)
         return -3;
 
     panotune_cfg_t rb;
