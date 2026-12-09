@@ -26,7 +26,9 @@ _Static_assert(offsetof(panotune_cfg_t, ext4_magic) == 180u, "ext4_magic offset"
 _Static_assert(offsetof(panotune_cfg_t, ext4_crc32) == 188u, "ext4_crc32 v4 offset");
 _Static_assert(offsetof(panotune_cfg_t, ext5_magic) == 192u, "ext5_magic offset");
 _Static_assert(offsetof(panotune_cfg_t, ext5_crc32) == 204u, "ext5_crc32 v5 offset");
-_Static_assert(sizeof(panotune_cfg_t) == 208u, "panotune_cfg_t size");
+_Static_assert(offsetof(panotune_cfg_t, ext6_magic) == 208u, "ext6_magic offset");
+_Static_assert(offsetof(panotune_cfg_t, ext6_crc32) == 216u, "ext6_crc32 v6 offset");
+_Static_assert(sizeof(panotune_cfg_t) == 220u, "panotune_cfg_t size");
 
 typedef struct {
     char     host[96];

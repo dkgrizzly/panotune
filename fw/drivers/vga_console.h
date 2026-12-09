@@ -11,8 +11,9 @@
 #define VGA_MODE_OFF  2
 #define VGA_MODE_BARS 3
 
-#define VGA_VU_MODE_FULL  0
-#define VGA_VU_MODE_SPLIT 1
+#define VGA_VU_MODE_FULL     0
+#define VGA_VU_MODE_SPLIT    1
+#define VGA_VU_MODE_DISABLED 2
 
 #define VGA_VU_STYLE_SOLID  0
 #define VGA_VU_STYLE_SEG    1
@@ -32,6 +33,10 @@
 #define VGA_VU_THEME_GREEN_PHOSPHOR_SOLID 10
 #define VGA_VU_THEME_GAS_PLASMA_SOLID     11
 #define VGA_VU_THEME_COUNT                12
+
+#define VGA_UI_THEME_DEFAULT              0
+#define VGA_UI_THEME_CABLE_MUSIC          1
+#define VGA_UI_THEME_COUNT                2
 
 #define VGA_COLS 80u
 #define VGA_ROWS 30u
@@ -69,6 +74,8 @@ typedef struct {
     const char *codecs_str;
     const char *exts_str;
     int         usb_mounted;
+    uint8_t     show_net_info;
+    uint8_t     show_usb_info;
     uint32_t    uptime_s;
 } vga_ui_state_t;
 
@@ -78,6 +85,7 @@ void vga_set_mode(int mode);
 int  vga_get_mode(void);
 void vga_set_vu_mode(int vu_mode);
 int  vga_get_vu_mode(void);
+const char *vga_vu_mode_name(int vu_mode);
 void     vga_set_led_theme(int en);
 int      vga_get_led_theme(void);
 void     vga_set_vu_style(int style);
@@ -90,6 +98,10 @@ void     vga_set_vu_hue(uint8_t hue);
 uint8_t  vga_get_vu_hue(void);
 void     vga_set_vu_led_theme(int en);
 int      vga_get_vu_led_theme(void);
+void     vga_set_ui_theme(int theme);
+int      vga_get_ui_theme(void);
+const char *vga_ui_theme_name(int theme);
+int      vga_ui_theme_from_name(const char *name);
 int      vga_has_hw_pal(void);
 uint32_t vga_rotate_rgb888(uint32_t rgb888, uint16_t hue_shift);
 uint16_t vga_rotate_rgb444(uint16_t rgb444, uint16_t hue_shift);

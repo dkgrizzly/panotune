@@ -359,10 +359,17 @@ nav a.act{color:var(--fg);background:#1e293b;border-color:var(--bd)}
         <option value="off">Sleep</option>
       </select>
     </div>
+    <label style="margin-top:8px">UI Theme
+      <select id="vgauitheme" onchange="setVgaUiTheme(this.value)">
+        <option value="default">PanoTune Default</option>
+        <option value="cable_music">Cable Music</option>
+      </select>
+    </label>
     <label style="margin-top:8px">VU Meter Mode
       <select id="vgavu" onchange="setVgaVu(this.value)">
         <option value="full">Full-Range Stereo</option>
         <option value="bass_treble">Bass / Treble Stereo</option>
+        <option value="disabled">Disabled</option>
       </select>
     </label>
     <label style="margin-top:8px">VU Bar Style
@@ -707,6 +714,7 @@ function applyVgaUi(v){
   if(!v||!v.ok)return;
   const m=v.mode||'auto';
   if(g('vgamode')&&(m==='auto'||m==='on'||m==='off'))g('vgamode').value=m;
+  if(g('vgauitheme')&&v.ui_theme)g('vgauitheme').value=v.ui_theme;
   if(g('vgavu')&&v.vu_mode)g('vgavu').value=v.vu_mode;
   if(g('vgavustyle')&&v.vu_style!==undefined)g('vgavustyle').value=String(v.vu_style);
   const t=v.vu_theme||'standard';
@@ -720,6 +728,7 @@ async function loadVga(){
   try{applyVgaUi(await (await fetch('/api/vga')).json());}catch(_){}
 }
 async function setVga(m){applyVgaUi(await post('/api/vga',{mode:m}));}
+async function setVgaUiTheme(t){applyVgaUi(await post('/api/vga',{ui_theme:t}));}
 async function setVgaVu(vm){applyVgaUi(await post('/api/vga',{vu_mode:vm}));}
 async function setVgaVuStyle(st){applyVgaUi(await post('/api/vga',{vu_style:st}));}
 async function setVgaVuTheme(t){applyVgaUi(await post('/api/vga',{vu_theme:t}));}

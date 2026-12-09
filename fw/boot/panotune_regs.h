@@ -211,10 +211,12 @@
 #define PTCF_V2_SIZE      92u
 #define PTCF_V3_SIZE      180u
 #define PTCF_V4_SIZE      192u
+#define PTCF_V5_SIZE      208u
 #define PTCF_EXT_MAGIC    0x32585450u
 #define PTCF_EXT3_MAGIC   0x33585450u
 #define PTCF_EXT4_MAGIC   0x34585450u
 #define PTCF_EXT5_MAGIC   0x35585450u
+#define PTCF_EXT6_MAGIC   0x36585450u
 #define PTCF_EXT_F_LED    (1u << 0)
 #define LED_STATE_COUNT   6u
 #define PTCF_DEV_NAME_MAX 48u
@@ -266,7 +268,7 @@ typedef struct __attribute__((packed)) {
     char            hostname[PTCF_HOST_NAME_MAX];
     uint32_t        ext3_crc32;
     uint32_t        ext4_magic;
-    uint8_t         vga_vu_mode;   /* 0 = full-range stereo, 1 = bass/treble stereo */
+    uint8_t         vga_vu_mode;   /* 0 = full-range stereo, 1 = bass/treble stereo, 2 = disabled (hidden) */
     uint8_t         vga_led_theme; /* 0 = fixed palette, 1 = rotate VGA theme hue to LED */
     uint8_t         ext4_rsv[2];
     uint32_t        ext4_crc32;
@@ -277,6 +279,10 @@ typedef struct __attribute__((packed)) {
     uint8_t         vga_vu_led_theme; /* 0 = fixed VU theme, 1 = VU palette follows LED hue */
     uint8_t         ext5_rsv[4];
     uint32_t        ext5_crc32;
+    uint32_t        ext6_magic;
+    uint8_t         vga_ui_theme; /* 0 = PanoTune Default, 1 = Cable Music */
+    uint8_t         ext6_rsv[3];
+    uint32_t        ext6_crc32;
 } panotune_cfg_t;
 
 typedef struct __attribute__((packed)) {

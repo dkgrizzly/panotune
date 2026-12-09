@@ -481,6 +481,9 @@ int main(int argc, char **argv)
             std::string rb(http_cli.rx.begin(), http_cli.rx.end());
             if (rb.find("\"enabled\":true") == std::string::npos ||
                 rb.find("\"sprite\":true") == std::string::npos ||
+                rb.find("\"ui_theme\":\"default\"") == std::string::npos ||
+                rb.find("\"net_info_visible\":true") == std::string::npos ||
+                rb.find("\"usb_info_visible\":true") == std::string::npos ||
                 rb.find("\"overrun\":false") == std::string::npos) {
                 std::fprintf(stderr, "FAIL GET /api/vga active status: %s\n", rb.c_str());
                 return 1;
@@ -530,11 +533,13 @@ int main(int argc, char **argv)
             }
             frame_ok = true;
             st = S_POST_BARS;
-            std::string jb = "{\"mode\":\"bars\"}";
+            std::string jb = "{\"mode\":\"bars\",\"ui_theme\":\"cable_music\",\"vu_mode\":\"disabled\",\"save\":0}";
             send_http("POST /api/vga HTTP/1.0\r\nContent-Length: " + std::to_string(jb.size()) + "\r\n\r\n" + jb);
         } else if (st == S_POST_BARS && !http_cli.active && http_cli.peer_fin) {
             std::string rb(http_cli.rx.begin(), http_cli.rx.end());
-            if (rb.find("\"mode\":\"bars\"") == std::string::npos) {
+            if (rb.find("\"mode\":\"bars\"") == std::string::npos ||
+                rb.find("\"ui_theme\":\"cable_music\"") == std::string::npos ||
+                rb.find("\"vu_mode\":\"disabled\"") == std::string::npos) {
                 std::fprintf(stderr, "FAIL POST /api/vga bars: %s\n", rb.c_str());
                 return 1;
             }

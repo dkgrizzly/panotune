@@ -131,7 +131,9 @@ _Static_assert(offsetof(panotune_cfg_t, ext3_crc32) == 176u, "panotune_cfg_t v3 
 _Static_assert(offsetof(panotune_cfg_t, ext4_magic) == 180u, "panotune_cfg_t ext4 offset mismatch");
 _Static_assert(offsetof(panotune_cfg_t, ext5_magic) == 192u, "panotune_cfg_t ext5 offset mismatch");
 _Static_assert(offsetof(panotune_cfg_t, ext5_crc32) == 204u, "panotune_cfg_t v5 crc offset mismatch");
-_Static_assert(sizeof(panotune_cfg_t) == 208u, "panotune_cfg_t size mismatch");
+_Static_assert(offsetof(panotune_cfg_t, ext6_magic) == 208u, "panotune_cfg_t ext6 offset mismatch");
+_Static_assert(offsetof(panotune_cfg_t, ext6_crc32) == 216u, "panotune_cfg_t v6 crc offset mismatch");
+_Static_assert(sizeof(panotune_cfg_t) == 220u, "panotune_cfg_t size mismatch");
 
 int ptcf_load(panotune_cfg_t *cfg)
 {
@@ -154,6 +156,7 @@ int ptcf_load(panotune_cfg_t *cfg)
         (cfg->ext_size != (uint16_t)PTCF_V2_SIZE &&
          cfg->ext_size != (uint16_t)PTCF_V3_SIZE &&
          cfg->ext_size != (uint16_t)PTCF_V4_SIZE &&
+         cfg->ext_size != (uint16_t)PTCF_V5_SIZE &&
          cfg->ext_size != (uint16_t)sizeof(*cfg)) ||
         spi_flash_crc32(bytes + PTCF_V1_SIZE, ext2_len) != cfg->ext_crc32) {
         for (uint32_t i = PTCF_V1_SIZE; i < PTCF_V2_SIZE; i++)
@@ -175,14 +178,14 @@ int ptcf_load(panotune_cfg_t *cfg)
         for (uint32_t i = PTCF_V3_SIZE; i < PTCF_V4_SIZE; i++)
             bytes[i] = 0u;
     }
-    if (cfg->vga_vu_mode > 1u)
+    if (cfg->vga_vu_mode > 2u)
         cfg->vga_vu_mode = 0u;
     cfg->vga_led_theme = cfg->vga_led_theme ? 1u : 0u;
 
-    uint32_t ext5_len = (uint32_t)sizeof(*cfg) - PTCF_V4_SIZE - 4u;
+    uint32_t ext5_len = PTCF_V5_SIZE - PTCF_V4_SIZE - 4u;
     if (cfg->ext5_magic != PTCF_EXT5_MAGIC ||
         spi_flash_crc32(bytes + PTCF_V4_SIZE, ext5_len) != cfg->ext5_crc32) {
-        for (uint32_t i = PTCF_V4_SIZE; i < (uint32_t)sizeof(*cfg); i++)
+        for (uint32_t i = PTCF_V4_SIZE; i < PTCF_V5_SIZE; i++)
             bytes[i] = 0u;
     }
     if (cfg->vga_vu_style > 3u)
@@ -190,6 +193,15 @@ int ptcf_load(panotune_cfg_t *cfg)
     if (cfg->vga_vu_theme > 11u)
         cfg->vga_vu_theme = 0u;
     cfg->vga_vu_led_theme = cfg->vga_vu_led_theme ? 1u : 0u;
+
+    uint32_t ext6_len = (uint32_t)sizeof(*cfg) - PTCF_V5_SIZE - 4u;
+    if (cfg->ext6_magic != PTCF_EXT6_MAGIC ||
+        spi_flash_crc32(bytes + PTCF_V5_SIZE, ext6_len) != cfg->ext6_crc32) {
+        for (uint32_t i = PTCF_V5_SIZE; i < (uint32_t)sizeof(*cfg); i++)
+            bytes[i] = 0u;
+    }
+    if (cfg->vga_ui_theme > 1u)
+        cfg->vga_ui_theme = 0u;
     return 0;
 }
 
@@ -218,7 +230,7 @@ int ptcf_save(const panotune_cfg_t *cfg_in, int dry_run)
     c.ext3_crc32 = spi_flash_crc32(((const uint8_t *)&c) + PTCF_V2_SIZE,
                                    PTCF_V3_SIZE - PTCF_V2_SIZE - 4u);
     c.ext4_magic = PTCF_EXT4_MAGIC;
-    c.vga_vu_mode = (c.vga_vu_mode > 1u) ? 0u : c.vga_vu_mode;
+    c.vga_vu_mode = (c.vga_vu_mode > 2u) ? 0u : c.vga_vu_mode;
     c.vga_led_theme = c.vga_led_theme ? 1u : 0u;
     c.ext4_rsv[0] = 0u;
     c.ext4_rsv[1] = 0u;
@@ -231,7 +243,14 @@ int ptcf_save(const panotune_cfg_t *cfg_in, int dry_run)
     for (uint32_t i = 0u; i < 4u; i++)
         c.ext5_rsv[i] = 0u;
     c.ext5_crc32 = spi_flash_crc32(((const uint8_t *)&c) + PTCF_V4_SIZE,
-                                   (uint32_t)sizeof(c) - PTCF_V4_SIZE - 4u);
+                                   PTCF_V5_SIZE - PTCF_V4_SIZE - 4u);
+    c.ext6_magic   = PTCF_EXT6_MAGIC;
+    c.vga_ui_theme = (c.vga_ui_theme > 1u) ? 0u : c.vga_ui_theme;
+    c.ext6_rsv[0]  = 0u;
+    c.ext6_rsv[1]  = 0u;
+    c.ext6_rsv[2]  = 0u;
+    c.ext6_crc32   = spi_flash_crc32(((const uint8_t *)&c) + PTCF_V5_SIZE,
+                                     (uint32_t)sizeof(c) - PTCF_V5_SIZE - 4u);
 
     if (dry_run)
         return 0;

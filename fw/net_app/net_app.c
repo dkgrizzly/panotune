@@ -423,6 +423,8 @@ static void fill_cfg_common(panotune_cfg_t *nc)
     nc->vga_vu_theme     = (uint8_t)vga_get_vu_theme();
     nc->vga_vu_hue       = vga_get_vu_hue();
     nc->vga_vu_led_theme = (uint8_t)vga_get_vu_led_theme();
+    nc->ext6_magic       = PTCF_EXT6_MAGIC;
+    nc->vga_ui_theme     = (uint8_t)vga_get_ui_theme();
 }
 
 static const char *k_device_get_name(void)
@@ -487,7 +489,7 @@ static int get_status_json(char *out, uint32_t max_len, void *ctx)
     p = jstr(out, p, max_len, ",\"peak_bass_r\":"); p = ji32(out, p, max_len, g_vu_bass_r);
     p = jstr(out, p, max_len, ",\"peak_treb_l\":"); p = ji32(out, p, max_len, g_vu_treb_l);
     p = jstr(out, p, max_len, ",\"peak_treb_r\":"); p = ji32(out, p, max_len, g_vu_treb_r);
-    p = jstr(out, p, max_len, ",\"vu_mode\":\""); p = jstr(out, p, max_len, vga_get_vu_mode() ? "bass_treble" : "full");
+    p = jstr(out, p, max_len, ",\"vu_mode\":\""); p = jstr(out, p, max_len, vga_vu_mode_name(vga_get_vu_mode()));
     p = jstr(out, p, max_len, "\",\"frames\":"); p = ji32(out, p, max_len, (int32_t)stream_get_frames_decoded());
     p = jstr(out, p, max_len, ",\"bytes_in\":"); p = ji32(out, p, max_len, (int32_t)stream_get_bytes_in());
     p = jstr(out, p, max_len, ",\"underruns\":"); p = ji32(out, p, max_len, (int32_t)REG_AUD_UNDERRUNS);
@@ -894,6 +896,97 @@ static int api_start_host_port_proto(const char *jb, const char *pname, int32_t 
     return (int)jstr(json_out, 0u, max_json, "{\"ok\":true}");
 }
 
+static int      g_eth_link_up          = 0;
+static uint8_t  g_eth_phy_addr         = 0xFFu;
+static uint32_t g_eth_last_ip          = 0u;
+static int      g_vga_net_info_vis     = 0;
+static uint32_t g_vga_net_info_until   = 0u;
+static uint32_t g_eth_link_next_ms     = 0u;
+static int      g_usb_last_mounted     = 0;
+static int      g_vga_usb_info_vis     = 1;
+static uint32_t g_vga_usb_info_until   = 0u;
+
+static uint16_t eth_mdio_read_reg(uint32_t phy, uint32_t reg)
+{
+    uint32_t w = 0u;
+    while ((REG_ETH_STATUS & ETH_STAT_MDIO_BSY) && w < 100000u)
+        w++;
+    REG_ETH_MDIO_CMD = ((phy & 0x1Fu) << 5) | (reg & 0x1Fu) | ETH_MDIO_READ;
+    (void)REG_ETH_STATUS; /* advance past same-cycle AHB address phase before polling BSY */
+    w = 0u;
+    while ((REG_ETH_STATUS & ETH_STAT_MDIO_BSY) && w < 100000u)
+        w++;
+    return (uint16_t)(REG_ETH_MDIO_DATA & 0xFFFFu);
+}
+
+static void eth_phy_detect(void)
+{
+    for (uint32_t a = 1u; a <= 32u; a++) {
+        uint32_t p = a & 31u;
+        uint16_t id1 = eth_mdio_read_reg(p, 2u);
+        if (id1 != 0xFFFFu && id1 != 0x0000u) {
+            uint16_t bmsr = eth_mdio_read_reg(p, 1u);
+            if (bmsr != 0xFFFFu && bmsr != 0x0000u) {
+                g_eth_phy_addr = (uint8_t)p;
+                return;
+            }
+        }
+    }
+    g_eth_phy_addr = 0xFFu;
+}
+
+static int eth_phy_link_up(void)
+{
+    if (g_eth_phy_addr == 0xFFu)
+        eth_phy_detect();
+    if (g_eth_phy_addr == 0xFFu)
+        return net_is_ready();
+    (void)eth_mdio_read_reg((uint32_t)g_eth_phy_addr, 1u);
+    uint16_t bmsr = eth_mdio_read_reg((uint32_t)g_eth_phy_addr, 1u);
+    if (bmsr == 0xFFFFu)
+        return net_is_ready();
+    return (bmsr & (1u << 2)) ? 1 : 0;
+}
+
+static void poll_eth_net_info(uint32_t ms_now, int force)
+{
+    if (force || (int32_t)(ms_now - g_eth_link_next_ms) >= 0) {
+        g_eth_link_next_ms = ms_now + 250u;
+        int link = eth_phy_link_up();
+        if (!g_eth_link_up && link) {
+            g_vga_net_info_vis   = 1;
+            g_vga_net_info_until = ms_now + 15000u;
+        }
+        g_eth_link_up = link;
+    }
+
+    uint32_t cur_ip = net_get_ip();
+    if (cur_ip != g_eth_last_ip) {
+        g_eth_last_ip = cur_ip;
+        if (cur_ip != 0u) {
+            g_vga_net_info_vis   = 1;
+            g_vga_net_info_until = ms_now + 15000u;
+        }
+    }
+
+    if (g_vga_net_info_vis && (int32_t)(ms_now - g_vga_net_info_until) >= 0)
+        g_vga_net_info_vis = 0;
+
+    int usb_mnt = g_fs.mounted ? 1 : 0;
+    if (!usb_mnt) {
+        g_usb_last_mounted = 0;
+        g_vga_usb_info_vis = 1;
+    } else {
+        if (!g_usb_last_mounted) {
+            g_usb_last_mounted   = 1;
+            g_vga_usb_info_vis   = 1;
+            g_vga_usb_info_until = ms_now + 15000u;
+        }
+        if (g_vga_usb_info_vis && (int32_t)(ms_now - g_vga_usb_info_until) >= 0)
+            g_vga_usb_info_vis = 0;
+    }
+}
+
 static int get_vga_json(char *out, uint32_t max_len)
 {
     uint32_t st = REG_VGA_STATUS;
@@ -915,8 +1008,18 @@ static int get_vga_json(char *out, uint32_t max_len)
     p = ji32(out, p, max_len, (int32_t)vga_get_art_rev());
     p = jstr(out, p, max_len, ",\"pal256\":");
     p = jstr(out, p, max_len, vga_has_hw_pal() ? "true" : "false");
+    p = jstr(out, p, max_len, ",\"ui_theme\":\"");
+    p = jstr(out, p, max_len, vga_ui_theme_name(vga_get_ui_theme()));
+    p = jstr(out, p, max_len, "\",\"eth_link\":");
+    p = jstr(out, p, max_len, g_eth_link_up ? "true" : "false");
+    p = jstr(out, p, max_len, ",\"net_info_visible\":");
+    p = jstr(out, p, max_len, g_vga_net_info_vis ? "true" : "false");
+    p = jstr(out, p, max_len, ",\"usb_info_visible\":");
+    p = jstr(out, p, max_len, g_vga_usb_info_vis ? "true" : "false");
+    p = jstr(out, p, max_len, ",\"phy_addr\":");
+    p = ji32(out, p, max_len, (g_eth_phy_addr == 0xFFu) ? -1 : (int32_t)g_eth_phy_addr);
     p = jstr(out, p, max_len, ",\"vu_mode\":\"");
-    p = jstr(out, p, max_len, vga_get_vu_mode() ? "bass_treble" : "full");
+    p = jstr(out, p, max_len, vga_vu_mode_name(vga_get_vu_mode()));
     p = jstr(out, p, max_len, "\",\"vu_style\":");
     p = ji32(out, p, max_len, vga_get_vu_style());
     p = jstr(out, p, max_len, ",\"vu_theme\":\"");
@@ -994,8 +1097,10 @@ static void update_vga_display(uint32_t ms_now)
     vs.modules_str = 0;
     vs.codecs_str  = 0;
     vs.exts_str    = 0;
-    vs.usb_mounted = g_fs.mounted ? 1 : 0;
-    vs.uptime_s    = ms_now / 1000u;
+    vs.usb_mounted   = g_fs.mounted ? 1 : 0;
+    vs.show_net_info = (uint8_t)(g_vga_net_info_vis ? 1u : 0u);
+    vs.show_usb_info = (uint8_t)(g_vga_usb_info_vis ? 1u : 0u);
+    vs.uptime_s      = ms_now / 1000u;
     vga_render_ui(&vs);
 }
 
@@ -1651,7 +1756,7 @@ static int handle_api(const char *method, const char *path, const char *query,
         return get_vga_json(json_out, max_json);
 
     if (str_eq(method, "POST") && str_eq(path, "/api/vga")) {
-        char m[16] = "", vm[24] = "", vt[24] = "";
+        char m[16] = "", vm[24] = "", vt[24] = "", ut[24] = "";
         int32_t s2x = -1, vs = -1, vh = -1, save_v = 1;
         int has_m   = (http_json_get_str(jb, "mode", m, sizeof(m)) >= 1);
         int has_s2x = (http_json_get_int(jb, "spr_2x", &s2x) == 0);
@@ -1659,9 +1764,10 @@ static int handle_api(const char *method, const char *path, const char *query,
         int has_vs  = (http_json_get_int(jb, "vu_style", &vs) == 0);
         int has_vt  = (http_json_get_str(jb, "vu_theme", vt, sizeof(vt)) >= 1);
         int has_vh  = (http_json_get_int(jb, "vu_hue", &vh) == 0);
+        int has_ut  = (http_json_get_str(jb, "ui_theme", ut, sizeof(ut)) >= 1);
         if (http_json_get_int(jb, "save", &save_v) != 0)
             save_v = 1;
-        if (!has_m && !has_s2x && !has_vm && !has_vs && !has_vt && !has_vh) {
+        if (!has_m && !has_s2x && !has_vm && !has_vs && !has_vt && !has_vh && !has_ut) {
             *status_code_out = 400;
             return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"bad_mode\"}");
         }
@@ -1683,6 +1789,7 @@ static int handle_api(const char *method, const char *path, const char *query,
             int nv = -1;
             if (str_eq(vm, "full"))              nv = VGA_VU_MODE_FULL;
             else if (str_eq(vm, "bass_treble"))  nv = VGA_VU_MODE_SPLIT;
+            else if (str_eq(vm, "disabled"))     nv = VGA_VU_MODE_DISABLED;
             if (nv < 0) {
                 *status_code_out = 400;
                 return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"bad_vu_mode\"}");
@@ -1711,7 +1818,15 @@ static int handle_api(const char *method, const char *path, const char *query,
             }
             vga_set_vu_hue((uint8_t)vh);
         }
-        if ((has_vm || has_vs || has_vt || has_vh) && save_v != 0) {
+        if (has_ut) {
+            int nut = vga_ui_theme_from_name(ut);
+            if (nut < 0) {
+                *status_code_out = 400;
+                return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"bad_ui_theme\"}");
+            }
+            vga_set_ui_theme(nut);
+        }
+        if ((has_vm || has_vs || has_vt || has_vh || has_ut) && save_v != 0) {
             panotune_cfg_t nc;
             fill_cfg_common(&nc);
             if (ptcf_save(&nc, 0) == 0) {
@@ -2111,7 +2226,7 @@ static void on_udp_ctrl(uint32_t src_ip, uint16_t src_port,
         uint32_t rx = net_rx_count(), tx = net_tx_count();
         memcpy(rsp + 16, mac, 6u);
         rsp[22] = (uint8_t)(REG_LPDDR_CAL & 7u);
-        rsp[23] = (uint8_t)((REG_ETH_STATUS & ETH_STAT_PHY_LINK) ? 1u : 0u);
+        rsp[23] = (uint8_t)(g_eth_link_up ? 1u : 0u);
         memcpy(rsp + 24, &ip, 4u);
         memcpy(rsp + 28, &mk, 4u);
         memcpy(rsp + 32, &gw, 4u);
@@ -2552,6 +2667,8 @@ void app_main(void)
     usb_bringup(1);
 #endif
     vga_init();
+    eth_phy_detect();
+    poll_eth_net_info(net_now_ms(), 1);
     if (g_cfg_valid) {
         vga_set_vu_mode(g_cfg.vga_vu_mode);
         vga_set_led_theme(g_cfg.vga_led_theme);
@@ -2559,6 +2676,7 @@ void app_main(void)
         vga_set_vu_theme(g_cfg.vga_vu_theme);
         vga_set_vu_hue(g_cfg.vga_vu_hue);
         vga_set_vu_led_theme(g_cfg.vga_vu_led_theme);
+        vga_set_ui_theme(g_cfg.vga_ui_theme);
     }
 
     int announced_ip = 0;
@@ -2576,6 +2694,7 @@ void app_main(void)
             cpu_busy_us += dt;
 
         if (!announced_ip && net_is_ready()) {
+            poll_eth_net_info(net_now_ms(), 0);
             static char line[48];
             uint32_t p = jstr(line, 0u, sizeof(line), "NET READY ");
             p = jip(line, p, sizeof(line), net_get_ip());
@@ -2625,6 +2744,7 @@ void app_main(void)
         uint32_t ms_now = net_now_ms();
         if ((int32_t)(ms_now - next_vu_ms) >= 0) {
             t0 = REG_TIME_US_LO;
+            poll_eth_net_info(ms_now, 0);
             audio_dma_get_peaks_ex(&g_vu_l, &g_vu_r,
                                    &g_vu_bass_l, &g_vu_bass_r,
                                    &g_vu_treb_l, &g_vu_treb_r, 1);
