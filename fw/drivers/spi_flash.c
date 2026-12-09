@@ -187,7 +187,7 @@ int ptcf_load(panotune_cfg_t *cfg)
     }
     if (cfg->vga_vu_style > 3u)
         cfg->vga_vu_style = 0u;
-    if (cfg->vga_vu_theme > 9u)
+    if (cfg->vga_vu_theme > 11u)
         cfg->vga_vu_theme = 0u;
     cfg->vga_vu_led_theme = cfg->vga_vu_led_theme ? 1u : 0u;
     return 0;
@@ -226,7 +226,7 @@ int ptcf_save(const panotune_cfg_t *cfg_in, int dry_run)
                                    PTCF_V4_SIZE - PTCF_V3_SIZE - 4u);
     c.ext5_magic = PTCF_EXT5_MAGIC;
     c.vga_vu_style = (c.vga_vu_style > 3u) ? 0u : c.vga_vu_style;
-    c.vga_vu_theme = (c.vga_vu_theme > 9u) ? 0u : c.vga_vu_theme;
+    c.vga_vu_theme = (c.vga_vu_theme > 11u) ? 0u : c.vga_vu_theme;
     c.vga_vu_led_theme = c.vga_vu_led_theme ? 1u : 0u;
     for (uint32_t i = 0u; i < 4u; i++)
         c.ext5_rsv[i] = 0u;

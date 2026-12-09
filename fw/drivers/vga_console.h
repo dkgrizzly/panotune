@@ -27,9 +27,11 @@
 #define VGA_VU_THEME_GAS_PLASMA     5
 #define VGA_VU_THEME_BLUE_RED       6
 #define VGA_VU_THEME_CYAN_MAGENTA   7
-#define VGA_VU_THEME_GRADIENT       8
-#define VGA_VU_THEME_RAINBOW        9
-#define VGA_VU_THEME_COUNT          10
+#define VGA_VU_THEME_GRADIENT             8
+#define VGA_VU_THEME_RAINBOW              9
+#define VGA_VU_THEME_GREEN_PHOSPHOR_SOLID 10
+#define VGA_VU_THEME_GAS_PLASMA_SOLID     11
+#define VGA_VU_THEME_COUNT                12
 
 #define VGA_COLS 80u
 #define VGA_ROWS 30u

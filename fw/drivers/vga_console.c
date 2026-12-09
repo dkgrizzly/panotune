@@ -52,7 +52,7 @@ enum {
     PAL_UI_COUNT = 32u,
     PAL_VU_BAR0  = 32u,
     PAL_VU_PEAK  = 62u,
-    PAL_VU_CLIP  = 63u,
+    PAL_VU_TRACK = 63u,
     PAL_USB_OK   = 64u,
     PAL_USB_NO   = 65u
 };
@@ -271,7 +271,8 @@ static uint32_t lerp_rgb888(uint32_t c0, uint32_t c1, uint32_t num, uint32_t den
 
 static void vga_build_vu_base_palette(uint32_t out32[32], uint16_t *anchor_hue_out)
 {
-    uint32_t peak = 0xFFFFFFu;
+    uint32_t peak  = 0xFFFFFFu;
+    uint32_t track = 0x223355u;
     uint16_t anchor = 512u;
     switch (g_vga_vu_theme) {
     case VGA_VU_THEME_TRAFFIC_SMOOTH:
@@ -304,6 +305,14 @@ static void vga_build_vu_base_palette(uint32_t out32[32], uint16_t *anchor_hue_o
             else          out32[i] = lerp_rgb888(0x22EE55u, 0x98FFB0u, i - 19u, 10u);
         }
         peak   = 0xD8FFE4u;
+        track  = 0x0C2E18u;
+        anchor = 512u;
+        break;
+    case VGA_VU_THEME_GREEN_PHOSPHOR_SOLID:
+        for (uint32_t i = 0u; i < 30u; i++)
+            out32[i] = 0x22EE55u;
+        peak   = 0xB8FFD0u;
+        track  = 0x0C2E18u;
         anchor = 512u;
         break;
     case VGA_VU_THEME_GAS_PLASMA:
@@ -312,6 +321,14 @@ static void vga_build_vu_base_palette(uint32_t out32[32], uint16_t *anchor_hue_o
             else          out32[i] = lerp_rgb888(0xFF5A00u, 0xFFB030u, i - 19u, 10u);
         }
         peak   = 0xFFE4A0u;
+        track  = 0x321406u;
+        anchor = 107u;
+        break;
+    case VGA_VU_THEME_GAS_PLASMA_SOLID:
+        for (uint32_t i = 0u; i < 30u; i++)
+            out32[i] = 0xFF5A00u;
+        peak   = 0xFFC048u;
+        track  = 0x321406u;
         anchor = 107u;
         break;
     case VGA_VU_THEME_BLUE_RED:
@@ -352,7 +369,7 @@ static void vga_build_vu_base_palette(uint32_t out32[32], uint16_t *anchor_hue_o
         break;
     }
     out32[30] = peak;
-    out32[31] = out32[29];
+    out32[31] = track;
     if (anchor_hue_out)
         *anchor_hue_out = anchor;
 }
@@ -636,8 +653,10 @@ const char *vga_vu_theme_name(int theme)
     case VGA_VU_THEME_TRAFFIC_SMOOTH: return "traffic_smooth";
     case VGA_VU_THEME_WARM:           return "warm";
     case VGA_VU_THEME_COOL:           return "cool";
-    case VGA_VU_THEME_GREEN_PHOSPHOR: return "green_phosphor";
-    case VGA_VU_THEME_GAS_PLASMA:     return "gas_plasma";
+    case VGA_VU_THEME_GREEN_PHOSPHOR:       return "green_phosphor";
+    case VGA_VU_THEME_GREEN_PHOSPHOR_SOLID: return "green_phosphor_solid";
+    case VGA_VU_THEME_GAS_PLASMA:           return "gas_plasma";
+    case VGA_VU_THEME_GAS_PLASMA_SOLID:     return "gas_plasma_solid";
     case VGA_VU_THEME_BLUE_RED:       return "blue_red";
     case VGA_VU_THEME_CYAN_MAGENTA:   return "cyan_magenta";
     case VGA_VU_THEME_GRADIENT:       return "gradient";
@@ -970,7 +989,18 @@ static void fb_draw_vu_bar_common(volatile uint32_t *fb, uint32_t row, uint32_t 
     if (hold_col >= width_cols)
         hold_col = width_cols - 1u;
 
-    const uint16_t vu_peak = g_vga_hw_pal ? (uint16_t)PAL_VU_PEAK : 0xFFFu;
+    const uint16_t vu_peak  = g_vga_hw_pal ? (uint16_t)PAL_VU_PEAK : 0xFFFu;
+    const int      styled   = (g_vga_vu_style != VGA_VU_STYLE_SOLID);
+    const uint8_t  peak_gl  = styled ? VGA_GLYPH_BAR8 : VGA_GLYPH_PEAK;
+    const uint8_t  track_gl = styled ? VGA_GLYPH_BAR8 : VGA_GLYPH_TRACK;
+    uint16_t       unlit_fg = track_fg;
+    if (g_vga_hw_pal &&
+        (g_vga_vu_theme == VGA_VU_THEME_GREEN_PHOSPHOR ||
+         g_vga_vu_theme == VGA_VU_THEME_GREEN_PHOSPHOR_SOLID ||
+         g_vga_vu_theme == VGA_VU_THEME_GAS_PLASMA ||
+         g_vga_vu_theme == VGA_VU_THEME_GAS_PLASMA_SOLID)) {
+        unlit_fg = (uint16_t)PAL_VU_TRACK;
+    }
 
     for (uint32_t i = 0u; i < width_cols; i++) {
         uint16_t col_fg;
@@ -988,15 +1018,17 @@ static void fb_draw_vu_bar_common(volatile uint32_t *fb, uint32_t row, uint32_t 
 
         uint32_t x = rev ? (col + (width_cols - 1u - i)) : (col + i);
         uint32_t rem = (scaled > (i * 8u)) ? (scaled - (i * 8u)) : 0u;
+        if (rem == 1u && (g_vga_vu_style == VGA_VU_STYLE_SEG || g_vga_vu_style == VGA_VU_STYLE_DOT))
+            rem = 0u;
         if (rem >= 8u) {
             fb[row * VGA_COLS + x] = vga_cell(col_fg, bg, 0u, VGA_GLYPH_BAR8);
         } else if (rem > 0u) {
             uint8_t gl = rev ? g_rbar_glyphs[rem - 1u] : (uint8_t)(VGA_GLYPH_BAR1 + rem - 1u);
             fb[row * VGA_COLS + x] = vga_cell(col_fg, bg, 0u, gl);
         } else if (hold_peak > 400u && i == hold_col) {
-            fb[row * VGA_COLS + x] = vga_cell(vu_peak, bg, 0u, VGA_GLYPH_PEAK);
+            fb[row * VGA_COLS + x] = vga_cell(vu_peak, bg, 0u, peak_gl);
         } else {
-            fb[row * VGA_COLS + x] = vga_cell(track_fg, bg, 0u, VGA_GLYPH_TRACK);
+            fb[row * VGA_COLS + x] = vga_cell(unlit_fg, bg, 0u, track_gl);
         }
     }
 }

@@ -85,7 +85,7 @@
 | `0xBC` | 4 | `ext4_crc32` | IEEE CRC-32 of bytes `0xB4..0xBB` (`PTX4` boundary at `192 B`) |
 | `0xC0` | 4 | `ext5_magic` | `0x35585450` (`"PTX5"` little-endian) |
 | `0xC4` | 1 | `vga_vu_style` | `0` = solid, `1` = segmented LED (cols `0,3,4,7`), `2` = dot matrix (cols+rows `0,3,4,7`), `3` = twin stripe (rows `0,1,6,7`) |
-| `0xC5` | 1 | `vga_vu_theme` | `0..9` VU meter RGB888 palette preset (`standard` .. `rainbow`) |
+| `0xC5` | 1 | `vga_vu_theme` | `0..11` VU meter RGB888 palette preset (`standard` .. `rainbow`, `green_phosphor_solid`, `gas_plasma_solid`) |
 | `0xC6` | 1 | `vga_vu_hue` | `0..255` base hue slider for `gradient`/`rainbow` VU themes |
 | `0xC7` | 1 | `vga_vu_led_theme` | `0` = fixed VU palette, `1` = VU palette (`32..63`) hue follows active LED hue |
 | `0xC8` | 4 | `ext5_rsv[4]` | `0` |
