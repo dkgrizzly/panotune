@@ -22,8 +22,8 @@ body{margin:0;background:var(--bg);color:var(--fg);padding:16px}
 .wrap.pg-cfg #c-mod{grid-column:2 / span 2;grid-row:1 / span 2}
 .wrap.pg-cfg.no-net{grid-template-rows:auto}
 .wrap.pg-cfg.no-net #c-vga{grid-row:1 / span 2}
-.wrap.pg-files #c-usb{grid-column:1 / span 2}
-.wrap.pg-files #c-now{grid-column:3}
+.wrap.pg-files #c-now{grid-column:1;grid-row:1}
+.wrap.pg-files #c-usb{grid-column:2 / span 2;grid-row:1}
 @media (max-width:899px){
   .wrap,.wrap.pg-main,.wrap.pg-cfg,.wrap.pg-cfg.no-net,.wrap.pg-files{grid-template-columns:1fr;grid-template-rows:auto}
   .wrap.pg-main>.card,.wrap.pg-cfg>.card,.wrap.pg-files>.card,.span2{grid-column:auto;grid-row:auto}
