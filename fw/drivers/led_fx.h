@@ -46,6 +46,7 @@ void        led_fx_candle_target(uint8_t r_base, uint8_t g_base, uint8_t b_base,
                                  uint8_t rand_val, uint8_t scale,
                                  uint8_t *r_out, uint8_t *g_out, uint8_t *b_out);
 void        led_fx_tick(uint32_t now_ms, led_state_t state, uint16_t vu_peak);
+int         led_fx_get_cur_hue(uint16_t *hue_out);
 
 const char *led_fx_state_name(led_state_t st);
 int         led_fx_parse_state(const char *s);

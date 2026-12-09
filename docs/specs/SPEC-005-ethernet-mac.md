@@ -80,7 +80,8 @@
 | `0xB0` | 4 | `ext3_crc32` | IEEE CRC-32 of bytes `0x5C..0xAF` (`PTX3` boundary at `180 B`) |
 | `0xB4` | 4 | `ext4_magic` | `0x34585450` (`"PTX4"` little-endian) |
 | `0xB8` | 1 | `vga_vu_mode` | `0` = Full-Range Stereo (`L/R`), `1` = Bass / Treble Stereo (`BL/BR/TL/TR`) |
-| `0xB9` | 3 | `ext4_rsv[3]` | `0` |
+| `0xB9` | 1 | `vga_led_theme` | `0` = fixed VGA palette, `1` = VGA palette hue follows active Pano button LED hue |
+| `0xBA` | 2 | `ext4_rsv[2]` | `0` |
 | `0xBC` | 4 | `ext4_crc32` | IEEE CRC-32 of bytes `0xB4..0xBB` (`sizeof = 192 B`, fits in single `256 B` page program) |
 
 *(Upgrading an older V1 `32 B`, V2 `92 B`, or V3 `180 B` flash sector preserves MAC, `led_states`, and `device_name`/`hostname` independently while initializing `PTX4` defaults until `POST /api/vga` or any `ptcf_save()` persists `192 B`.)*

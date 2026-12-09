@@ -1140,6 +1140,21 @@ static void test_led_fx_presets(void)
     led_fx_set_preview(LED_STATE_ERROR, 1000u, 2000u);
     assert(led_fx_get_preview_state(2000u) == LED_STATE_ERROR);
     assert(led_fx_get_preview_state(3000u) == -1);
+
+    /* Verify led_fx_get_cur_hue tracks effect hue across solid, blink-off, and white candle licks */
+    led_fx_init(0);
+    led_state_cfg_t red_blink = { LED_PRESET_BLINK_FAST, 0x00u, 0xFFu, 0x00u, 128u, 255u, 128u, 0u }; /* pure green hue=512 */
+    led_fx_set_state(LED_STATE_IDLE, &red_blink);
+    led_fx_tick(0u, LED_STATE_IDLE, 0u);   /* blink on */
+    uint16_t cur_h = 0u;
+    assert(led_fx_get_cur_hue(&cur_h) == 1 && cur_h == 512u);
+    led_fx_tick(200u, LED_STATE_IDLE, 0u); /* blink off -> retains pre-brightness green hue */
+    assert(led_fx_get_cur_hue(&cur_h) == 1 && cur_h == 512u);
+
+    led_state_cfg_t off_st = { LED_PRESET_OFF, 0xFFu, 0x00u, 0x00u, 128u, 255u, 128u, 0u };
+    led_fx_set_state(LED_STATE_IDLE, &off_st);
+    led_fx_tick(300u, LED_STATE_IDLE, 0u);
+    assert(led_fx_get_cur_hue(&cur_h) == 0);
 }
 
 int main(void)

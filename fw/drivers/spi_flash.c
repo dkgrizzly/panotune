@@ -174,6 +174,7 @@ int ptcf_load(panotune_cfg_t *cfg)
     }
     if (cfg->vga_vu_mode > 1u)
         cfg->vga_vu_mode = 0u;
+    cfg->vga_led_theme = cfg->vga_led_theme ? 1u : 0u;
     return 0;
 }
 
@@ -203,9 +204,9 @@ int ptcf_save(const panotune_cfg_t *cfg_in, int dry_run)
                                    PTCF_V3_SIZE - PTCF_V2_SIZE - 4u);
     c.ext4_magic = PTCF_EXT4_MAGIC;
     c.vga_vu_mode = (c.vga_vu_mode > 1u) ? 0u : c.vga_vu_mode;
+    c.vga_led_theme = c.vga_led_theme ? 1u : 0u;
     c.ext4_rsv[0] = 0u;
     c.ext4_rsv[1] = 0u;
-    c.ext4_rsv[2] = 0u;
     c.ext4_crc32 = spi_flash_crc32(((const uint8_t *)&c) + PTCF_V3_SIZE,
                                    (uint32_t)sizeof(c) - PTCF_V3_SIZE - 4u);
 

@@ -407,8 +407,9 @@ static void fill_cfg_common(panotune_cfg_t *nc)
     nc->ext3_magic = PTCF_EXT3_MAGIC;
     (void)jstr(nc->device_name, 0u, sizeof(nc->device_name), g_dev_name_cfg);
     (void)jstr(nc->hostname, 0u, sizeof(nc->hostname), g_host_cfg);
-    nc->ext4_magic = PTCF_EXT4_MAGIC;
-    nc->vga_vu_mode = (uint8_t)vga_get_vu_mode();
+    nc->ext4_magic    = PTCF_EXT4_MAGIC;
+    nc->vga_vu_mode   = (uint8_t)vga_get_vu_mode();
+    nc->vga_led_theme = (uint8_t)vga_get_led_theme();
 }
 
 static const char *k_device_get_name(void)
@@ -873,9 +874,11 @@ static void update_vga_display(uint32_t ms_now)
     vs.peak_r      = g_vu_r;
     vs.peak_bass_l = g_vu_bass_l;
     vs.peak_bass_r = g_vu_bass_r;
-    vs.peak_treb_l = g_vu_treb_l;
-    vs.peak_treb_r = g_vu_treb_r;
-    vs.vu_mode     = (uint8_t)vga_get_vu_mode();
+    vs.peak_treb_l   = g_vu_treb_l;
+    vs.peak_treb_r   = g_vu_treb_r;
+    vs.vu_mode       = (uint8_t)vga_get_vu_mode();
+    vs.led_hue       = 875u;
+    vs.led_hue_valid = (uint8_t)(led_fx_get_cur_hue(&vs.led_hue) ? 1u : 0u);
     vs.frames      = stream_get_frames_decoded();
     vs.underruns   = REG_AUD_UNDERRUNS;
     vs.rx_drops    = REG_ETH_RX_DROPS;
@@ -930,6 +933,8 @@ static int get_lightshow_json(char *out, uint32_t max_len, int saved_flag)
     int prev = led_fx_get_preview_state(now_ms);
     uint32_t p = jstr(out, 0u, max_len, "{\"ok\":true,\"hw_pwm\":");
     p = jstr(out, p, max_len, led_fx_has_hw_pwm() ? "true" : "false");
+    p = jstr(out, p, max_len, ",\"vga_led_theme\":");
+    p = jstr(out, p, max_len, vga_get_led_theme() ? "true" : "false");
     p = jstr(out, p, max_len, ",\"active_state\":\"");
     p = jstr(out, p, max_len, led_fx_state_name(get_cur_led_state()));
     p = jstr(out, p, max_len, "\",\"preview\":\"");
@@ -967,6 +972,28 @@ static int get_lightshow_json(char *out, uint32_t max_len, int saved_flag)
         p = jstr(out, p, max_len, "}");
     }
     return (int)jstr(out, p, max_len, "]}");
+}
+
+static int parse_json_bool_field(const char *jb, const char *key, int32_t *out)
+{
+    if (!jb || !key || !out)
+        return -1;
+    if (http_json_get_int(jb, key, out) == 0)
+        return 0;
+    uint32_t kl = 0u;
+    while (key[kl]) kl++;
+    for (const char *q = jb; *q; q++) {
+        if (*q == '"' && str_starts(q + 1, key) && q[1u + kl] == '"') {
+            const char *c = q + 2u + kl;
+            while (*c == ' ' || *c == '\t') c++;
+            if (*c != ':') continue;
+            c++;
+            while (*c == ' ' || *c == '\t') c++;
+            if (str_starts(c, "true"))  { *out = 1; return 0; }
+            if (str_starts(c, "false")) { *out = 0; return 0; }
+        }
+    }
+    return -1;
 }
 
 static int handle_api(const char *method, const char *path, const char *query,
@@ -1577,8 +1604,14 @@ static int handle_api(const char *method, const char *path, const char *query,
 
     if (str_eq(method, "POST") && str_eq(path, "/api/lightshow")) {
         int32_t v = 0;
-        if (http_json_get_int(jb, "reset", &v) == 0 && v != 0)
+        if (http_json_get_int(jb, "reset", &v) == 0 && v != 0) {
             led_fx_reset_defaults();
+            vga_set_led_theme(0);
+        }
+
+        int32_t vlt = -1;
+        if (parse_json_bool_field(jb, "vga_led_theme", &vlt) == 0)
+            vga_set_led_theme(vlt != 0);
 
         char sname[24] = "";
         if (http_json_get_str(jb, "state", sname, sizeof(sname)) > 0) {
@@ -1640,6 +1673,7 @@ static int handle_api(const char *method, const char *path, const char *query,
             saved = 1;
         }
         led_fx_tick(net_now_ms(), get_cur_led_state(), (g_vu_l > g_vu_r) ? g_vu_l : g_vu_r);
+        update_vga_display(net_now_ms());
         return get_lightshow_json(json_out, max_json, saved);
     }
 
@@ -2136,8 +2170,10 @@ void app_main(void)
     usb_bringup(1);
 #endif
     vga_init();
-    if (g_cfg_valid)
+    if (g_cfg_valid) {
         vga_set_vu_mode(g_cfg.vga_vu_mode);
+        vga_set_led_theme(g_cfg.vga_led_theme);
+    }
 
     int announced_ip = 0;
     uint32_t next_vu_ms = net_now_ms();

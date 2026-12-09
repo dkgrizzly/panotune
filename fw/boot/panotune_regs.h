@@ -261,8 +261,9 @@ typedef struct __attribute__((packed)) {
     char            hostname[PTCF_HOST_NAME_MAX];
     uint32_t        ext3_crc32;
     uint32_t        ext4_magic;
-    uint8_t         vga_vu_mode; /* 0 = full-range stereo, 1 = bass/treble stereo */
-    uint8_t         ext4_rsv[3];
+    uint8_t         vga_vu_mode;   /* 0 = full-range stereo, 1 = bass/treble stereo */
+    uint8_t         vga_led_theme; /* 0 = fixed palette, 1 = rotate VGA theme hue to LED */
+    uint8_t         ext4_rsv[2];
     uint32_t        ext4_crc32;
 } panotune_cfg_t;
 

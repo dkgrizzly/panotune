@@ -8,6 +8,8 @@ static int             g_hw_pwm = 0;
 static int             g_preview_state = -1;
 static uint32_t        g_preview_until_ms = 0u;
 static uint32_t        g_lfsr = 0xACE1u;
+static uint16_t        g_cur_hue = 875u;
+static int             g_cur_hue_valid = 0;
 
 /* 64-entry symmetric sine (0..255) indexed by 0..63 */
 static uint8_t sample_sin64(uint32_t phase_8_8)
@@ -143,6 +145,8 @@ void led_fx_init(const led_state_cfg_t *initial_or_null)
 
     g_preview_state = -1;
     g_preview_until_ms = 0u;
+    g_cur_hue = 875u;
+    g_cur_hue_valid = 0;
 
 #if defined(__riscv) && !defined(NET_HOST_TEST)
     REG_GPIO_LED_PWM = GPIO_LED_PWM_EN;
@@ -473,8 +477,9 @@ static void candle_pick_target(uint16_t h_base, uint8_t s_base, uint8_t v_base, 
     g_candle_st.cur_mag  = mag;
 }
 
-void led_fx_eval(const led_state_cfg_t *cfg, uint32_t now_ms, uint16_t vu_peak,
-                 uint8_t *r_out, uint8_t *g_out, uint8_t *b_out)
+static void led_fx_eval_ex(const led_state_cfg_t *cfg, uint32_t now_ms, uint16_t vu_peak,
+                           uint8_t *r_out, uint8_t *g_out, uint8_t *b_out,
+                           uint8_t *pre_r_out, uint8_t *pre_g_out, uint8_t *pre_b_out)
 {
     uint32_t r = cfg->r;
     uint32_t g = cfg->g;
@@ -625,6 +630,10 @@ void led_fx_eval(const led_state_cfg_t *cfg, uint32_t now_ms, uint16_t vu_peak,
             break;
     }
 
+    if (pre_r_out) *pre_r_out = (uint8_t)r;
+    if (pre_g_out) *pre_g_out = (uint8_t)g;
+    if (pre_b_out) *pre_b_out = (uint8_t)b;
+
     uint32_t gain = (bright * mod + 127u) / 255u;
     uint8_t rl = (uint8_t)((r * gain + 127u) / 255u);
     uint8_t gl = (uint8_t)((g * gain + 127u) / 255u);
@@ -635,6 +644,12 @@ void led_fx_eval(const led_state_cfg_t *cfg, uint32_t now_ms, uint16_t vu_peak,
     *b_out = gamma22(bl);
 }
 
+void led_fx_eval(const led_state_cfg_t *cfg, uint32_t now_ms, uint16_t vu_peak,
+                 uint8_t *r_out, uint8_t *g_out, uint8_t *b_out)
+{
+    led_fx_eval_ex(cfg, now_ms, vu_peak, r_out, g_out, b_out, 0, 0, 0);
+}
+
 void led_fx_tick(uint32_t now_ms, led_state_t state, uint16_t vu_peak)
 {
     int prev = led_fx_get_preview_state(now_ms);
@@ -643,8 +658,28 @@ void led_fx_tick(uint32_t now_ms, led_state_t state, uint16_t vu_peak)
         idx = LED_STATE_IDLE;
 
     uint8_t r = 0u, g = 0u, b = 0u;
-    led_fx_eval(&g_states[idx], now_ms, vu_peak, &r, &g, &b);
+    uint8_t pr = 0u, pg = 0u, pb = 0u;
+    led_fx_eval_ex(&g_states[idx], now_ms, vu_peak, &r, &g, &b, &pr, &pg, &pb);
 
+    if (g_states[idx].preset == LED_PRESET_OFF || g_states[idx].bright == 0u) {
+        g_cur_hue_valid = 0;
+    } else {
+        uint16_t eh = 0u;
+        uint8_t es = 0u, el = 0u;
+        rgb_to_hsl(pr, pg, pb, &eh, &es, &el);
+        if (es >= 24u) {
+            g_cur_hue = eh;
+            g_cur_hue_valid = 1;
+        } else if (!g_cur_hue_valid) {
+            rgb_to_hsl(g_states[idx].r, g_states[idx].g, g_states[idx].b, &eh, &es, &el);
+            if (es >= 24u) {
+                g_cur_hue = eh;
+                g_cur_hue_valid = 1;
+            }
+        }
+    }
+
+#ifndef NET_HOST_TEST
     if (g_hw_pwm) {
         REG_GPIO_LED_PWM = GPIO_LED_PWM_EN |
                            ((uint32_t)b << 16) |
@@ -658,4 +693,17 @@ void led_fx_tick(uint32_t now_ms, led_state_t state, uint16_t vu_peak)
         uint32_t base_rst = REG_GPIO_OUT & (GPIO_ETH_RST_N | GPIO_USB_RST_N | GPIO_UHUB_RST_N);
         REG_GPIO_OUT = base_rst | bits;
     }
+#else
+    (void)g_hw_pwm;
+    (void)r;
+    (void)g;
+    (void)b;
+#endif
+}
+
+int led_fx_get_cur_hue(uint16_t *hue_out)
+{
+    if (hue_out)
+        *hue_out = g_cur_hue;
+    return g_cur_hue_valid;
 }

@@ -315,6 +315,12 @@ nav a.act{color:var(--fg);background:#1e293b;border-color:var(--bd)}
       <button onclick="resetLightshow()">Reset Defaults</button>
       <button onclick="post('/api/lightshow',{preview:'none'}).then(loadLightshow)">Stop Preview</button>
     </div>
+    <div class="row">
+      <label style="display:inline-flex;align-items:center;gap:8px;width:auto;cursor:pointer;color:var(--fg);font-size:.9rem">
+        <input id="ls-vgatheme" type="checkbox" style="width:auto" onchange="setVgaLedTheme(this.checked)">
+        VGA Theme follows LED Color
+      </label>
+    </div>
     <div id="ls-rows"></div>
   </section>
 </div>
@@ -670,6 +676,7 @@ async function loadLightshow(){
   const d=await (await fetch('/api/lightshow')).json();
   if(!d||!d.ok)return;
   g('ls-info').textContent='PWM: '+(d.hw_pwm?'6.1 kHz RGB Hardware PWM':'Binary GPIO Fallback')+' | Active State: '+(LS_STATE_LBL[d.active_state]||d.active_state)+(d.preview?' | Preview: '+d.preview:'')+(d.saved?' | Saved to SPI Flash':'');
+  if(g('ls-vgatheme'))g('ls-vgatheme').checked=!!d.vga_led_theme;
   const box=g('ls-rows');box.innerHTML='';
   const prList=d.presets||Object.keys(LS_PRESET_LBL);
   for(const st of (d.states||[])){
@@ -720,6 +727,7 @@ async function resetLightshow(){
   const r=await post('/api/lightshow',{reset:1});
   if(r&&r.ok)loadLightshow();
 }
+function setVgaLedTheme(en){post('/api/lightshow',{vga_led_theme:en?1:0});}
 async function loadDevice(){
   try{
     const d=await (await fetch('/api/device')).json();

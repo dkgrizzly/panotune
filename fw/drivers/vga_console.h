@@ -41,6 +41,8 @@ typedef struct {
     uint16_t    peak_treb_l;
     uint16_t    peak_treb_r;
     uint8_t     vu_mode;
+    uint16_t    led_hue;
+    uint8_t     led_hue_valid;
     uint32_t    frames;
     uint32_t    underruns;
     uint32_t    rx_drops;
@@ -57,6 +59,9 @@ void vga_set_mode(int mode);
 int  vga_get_mode(void);
 void vga_set_vu_mode(int vu_mode);
 int  vga_get_vu_mode(void);
+void     vga_set_led_theme(int en);
+int      vga_get_led_theme(void);
+uint16_t vga_rotate_rgb444(uint16_t rgb444, uint16_t hue_shift);
 int  vga_is_enabled(void);
 int  vga_is_ddc_detected(void);
 const char *vga_mode_name(int mode);
