@@ -84,6 +84,8 @@ module panotune_soc #(
     output wire        audio_bclk,
     output wire        audio_daclrc,
     output wire        audio_dacdat,
+    output wire        audio_adclrc,
+    input  wire        audio_adcdat,
 
     // Optional Text-Only VGA Out (TI THS8135 DAC + DDC)
     output wire        vga_hsync,
@@ -714,7 +716,9 @@ module panotune_soc #(
         .audio_mclk     (audio_mclk_in),
         .audio_bclk     (audio_bclk),
         .audio_daclrc   (audio_daclrc),
-        .audio_dacdat   (audio_dacdat)
+        .audio_dacdat   (audio_dacdat),
+        .audio_adclrc   (audio_adclrc),
+        .audio_adcdat   (audio_adcdat)
     );
 
     vga_text_ctrl u_vga (

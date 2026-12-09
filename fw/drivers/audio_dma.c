@@ -5,13 +5,14 @@
 #include "panotune_regs.h"
 
 static int g_hw_mono = 0;
+static int g_adc_en  = 0;
 
 int audio_dma_start(uint32_t lpddr_addr, uint32_t len_bytes, uint32_t rate_hz, int is_24bit)
 {
     if ((lpddr_addr & 0x0Fu) != 0u || (len_bytes & 0x0Fu) != 0u || len_bytes < 32u)
         return -1;
 
-    REG_AUD_CTRL     = AUD_CTRL_FIFO_CLR;
+    REG_AUD_CTRL     = AUD_CTRL_FIFO_CLR | (g_adc_en ? AUD_CTRL_ADC_EN : 0u);
     REG_AUD_DMA_BASE = lpddr_addr;
     REG_AUD_DMA_LEN  = len_bytes;
 
@@ -22,13 +23,38 @@ int audio_dma_start(uint32_t lpddr_addr, uint32_t len_bytes, uint32_t rate_hz, i
         ctrl |= AUD_CTRL_RATE_2X;
     if (g_hw_mono)
         ctrl |= AUD_CTRL_MONO_EN;
+    if (g_adc_en)
+        ctrl |= AUD_CTRL_ADC_EN;
     REG_AUD_CTRL = ctrl;
     return 0;
 }
 
 void audio_dma_stop(void)
 {
-    REG_AUD_CTRL = AUD_CTRL_FIFO_CLR;
+    REG_AUD_CTRL = AUD_CTRL_FIFO_CLR | (g_adc_en ? AUD_CTRL_ADC_EN : 0u);
+}
+
+void audio_dma_set_adc_en(int en)
+{
+    g_adc_en = en ? 1 : 0;
+    uint32_t ctrl = REG_AUD_CTRL & ~AUD_CTRL_FIFO_CLR;
+    if (g_adc_en)
+        ctrl |= AUD_CTRL_ADC_EN;
+    else
+        ctrl &= ~AUD_CTRL_ADC_EN;
+    REG_AUD_CTRL = ctrl;
+}
+
+void audio_dma_get_adc_lr(int16_t *l_out, int16_t *r_out)
+{
+    uint32_t v = REG_AUD_ADC_LR;
+    if (l_out) *l_out = (int16_t)(v & 0xFFFFu);
+    if (r_out) *r_out = (int16_t)(v >> 16);
+}
+
+uint32_t audio_dma_adc_frames(void)
+{
+    return REG_AUD_ADC_CNT;
 }
 
 void audio_dma_set_hw_mono(int en)

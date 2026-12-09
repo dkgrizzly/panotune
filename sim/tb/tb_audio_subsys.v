@@ -85,7 +85,9 @@ module tb_audio_subsys;
         .audio_mclk     (mclk_12288),
         .audio_bclk     (audio_bclk),
         .audio_daclrc   (audio_daclrc),
-        .audio_dacdat   (audio_dacdat)
+        .audio_dacdat   (audio_dacdat),
+        .audio_adclrc   (),
+        .audio_adcdat   (1'b0)
     );
 
     sim_ram #(

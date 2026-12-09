@@ -31,11 +31,13 @@ module audio_i2s_dma (
 
     output wire        aud_irq,
 
-    // Audio I2S TX Interface (audio_mclk clock domain)
+    // Audio I2S TX / RX Interface (audio_mclk clock domain)
     input  wire        audio_mclk,
     output reg         audio_bclk,
     output reg         audio_daclrc,
-    output reg         audio_dacdat
+    output reg         audio_dacdat,
+    output wire        audio_adclrc,
+    input  wire        audio_adcdat
 );
 
     // -------------------------------------------------------------------------
@@ -54,6 +56,9 @@ module audio_i2s_dma (
     reg        cfg_irq_wrap_en   = 1'b0;
     reg        cfg_irq_und_en    = 1'b0;
     reg        cfg_mono_en       = 1'b0;
+    reg        cfg_adc_en        = 1'b0;
+
+    assign audio_adclrc = audio_daclrc;
 
     reg [24:4] dma_base          = 21'd0;
     reg [24:4] dma_len           = 21'd0;
@@ -165,6 +170,7 @@ module audio_i2s_dma (
     (* ASYNC_REG = "TRUE" *) reg [1:0] rate_2x_sync = 2'b00;
     (* ASYNC_REG = "TRUE" *) reg [1:0] mute_sync    = 2'b00;
     (* ASYNC_REG = "TRUE" *) reg [1:0] mono_en_sync = 2'b00;
+    (* ASYNC_REG = "TRUE" *) reg [1:0] adc_en_sync  = 2'b00;
 
     reg        slip_req_tgl = 1'b0;
     reg        slip_dir_q   = 1'b0;
@@ -185,6 +191,17 @@ module audio_i2s_dma (
 
     (* ASYNC_REG = "TRUE" *) reg [1:0] frame_tgl_sync = 2'b00;
     reg        frame_tgl_prev = 1'b0;
+
+    reg [15:0] adc_l_sh       = 16'd0;
+    reg [15:0] adc_r_sh       = 16'd0;
+    reg [15:0] adc_l_m        = 16'd0;
+    reg [15:0] adc_r_m        = 16'd0;
+    reg        adc_tgl_m      = 1'b0;
+    (* ASYNC_REG = "TRUE" *) reg [1:0] adc_tgl_sync = 2'b00;
+    reg        adc_tgl_prev   = 1'b0;
+    reg [15:0] adc_l          = 16'd0;
+    reg [15:0] adc_r          = 16'd0;
+    reg [31:0] adc_frames     = 32'd0;
 
     wire [15:0] cur_l16 = cur_l_m[23:8];
     wire [15:0] cur_r16 = cur_r_m[23:8];
@@ -260,7 +277,7 @@ module audio_i2s_dma (
 
     always @(*) begin
         case (dph_addr)
-            4'h0: hrdata = {22'd0, cfg_mono_en, cfg_irq_und_en, cfg_irq_wrap_en, cfg_irq_half_en,
+            4'h0: hrdata = {21'd0, cfg_adc_en, cfg_mono_en, cfg_irq_und_en, cfg_irq_wrap_en, cfg_irq_half_en,
                             1'b0, cfg_mute, cfg_rate_2x, cfg_fmt_24b, cfg_dma_en, cfg_tx_en};
             4'h1: hrdata = {17'd0, irq_underrun, dma_busy, fifo_full, fifo_empty, fifo_level};
             4'h2: hrdata = {7'd0, dma_base, 4'd0};
@@ -274,6 +291,8 @@ module audio_i2s_dma (
             4'hA: hrdata = {slip_dup_cnt, slip_drop_cnt};
             4'hB: hrdata = {peak_bass_r, peak_bass_l};
             4'hC: hrdata = {peak_treb_r, peak_treb_l};
+            4'hE: hrdata = {adc_r, adc_l};
+            4'hF: hrdata = adc_frames;
             default: hrdata = 32'd0;
         endcase
     end
@@ -296,6 +315,7 @@ module audio_i2s_dma (
             cfg_irq_wrap_en  <= 1'b0;
             cfg_irq_und_en   <= 1'b0;
             cfg_mono_en      <= 1'b0;
+            cfg_adc_en       <= 1'b0;
 
             dma_base         <= 21'd0;
             dma_len          <= 21'd0;
@@ -353,6 +373,11 @@ module audio_i2s_dma (
 
             frame_tgl_sync   <= 2'b00;
             frame_tgl_prev   <= 1'b0;
+            adc_tgl_sync     <= 2'b00;
+            adc_tgl_prev     <= 1'b0;
+            adc_l            <= 16'd0;
+            adc_r            <= 16'd0;
+            adc_frames       <= 32'd0;
         end else begin
             // CDC synchronizers
             rd_gray_s0     <= rd_gray_q;
@@ -361,6 +386,13 @@ module audio_i2s_dma (
             slip_ack_sync  <= {slip_ack_sync[0], slip_ack_q};
             frame_tgl_sync <= {frame_tgl_sync[0], frame_tgl_m};
             frame_tgl_prev <= frame_tgl_sync[1];
+            adc_tgl_sync   <= {adc_tgl_sync[0], adc_tgl_m};
+            adc_tgl_prev   <= adc_tgl_sync[1];
+            if (adc_tgl_sync[1] != adc_tgl_prev) begin
+                adc_l      <= adc_l_m;
+                adc_r      <= adc_r_m;
+                adc_frames <= adc_frames + 32'd1;
+            end
 
             wr_gray_q  <= wr_ptr ^ (wr_ptr >> 1);
 
@@ -488,6 +520,7 @@ module audio_i2s_dma (
                         cfg_irq_wrap_en <= hwdata[7];
                         cfg_irq_und_en  <= hwdata[8];
                         cfg_mono_en     <= hwdata[9];
+                        cfg_adc_en      <= hwdata[10];
                         if (hwdata[5]) begin // fifo_clr W1P
                             wr_ptr       <= 11'd0;
                             wr_gray_q    <= 11'd0;
@@ -651,6 +684,7 @@ module audio_i2s_dma (
             rate_2x_sync  <= 2'b00;
             mute_sync     <= 2'b00;
             mono_en_sync  <= 2'b00;
+            adc_en_sync   <= 2'b00;
             wr_gray_s0    <= 11'd0;
             wr_gray_s1    <= 11'd0;
             clr_tgl_sync  <= 2'b00;
@@ -681,6 +715,11 @@ module audio_i2s_dma (
             cur_slip_up_m <= 1'b0;
             cur_slip_dn_m <= 1'b0;
             frame_tgl_m   <= 1'b0;
+            adc_l_sh      <= 16'd0;
+            adc_r_sh      <= 16'd0;
+            adc_l_m       <= 16'd0;
+            adc_r_m       <= 16'd0;
+            adc_tgl_m     <= 1'b0;
 
             bclk_div_q    <= 1'b0;
             bclk_q        <= 1'b0;
@@ -698,6 +737,7 @@ module audio_i2s_dma (
             rate_2x_sync  <= {rate_2x_sync[0], cfg_rate_2x};
             mute_sync     <= {mute_sync[0], cfg_mute};
             mono_en_sync  <= {mono_en_sync[0], cfg_mono_en};
+            adc_en_sync   <= {adc_en_sync[0], cfg_adc_en};
             wr_gray_s0    <= wr_gray_q;
             wr_gray_s1    <= wr_gray_s0;
             clr_tgl_sync  <= {clr_tgl_sync[0], clr_tgl};
@@ -722,12 +762,40 @@ module audio_i2s_dma (
                 f_st         <= F_IDLE;
                 frame_ready  <= 1'b0;
                 tx_running   <= 1'b0;
-                bclk_div_q   <= 1'b0;
-                bclk_q       <= 1'b0;
-                bit_cnt      <= 6'd0;
-                audio_bclk   <= 1'b0;
-                audio_daclrc <= 1'b0;
                 audio_dacdat <= 1'b0;
+                if (!adc_en_sync[1]) begin
+                    bclk_div_q   <= 1'b0;
+                    bclk_q       <= 1'b0;
+                    bit_cnt      <= 6'd0;
+                    audio_bclk   <= 1'b0;
+                    audio_daclrc <= 1'b0;
+                end else if (rate_2x_sync[1] || bclk_div_q) begin
+                    bclk_div_q <= 1'b0;
+                    bclk_q     <= ~bclk_q;
+                    audio_bclk <= ~bclk_q;
+                    if (!bclk_q) begin
+                        if (bit_cnt >= 6'd1 && bit_cnt <= 6'd16)
+                            adc_l_sh <= {adc_l_sh[14:0], audio_adcdat};
+                        else if (bit_cnt >= 6'd33 && bit_cnt <= 6'd48)
+                            adc_r_sh <= {adc_r_sh[14:0], audio_adcdat};
+                        else if (bit_cnt == 6'd49) begin
+                            adc_l_m   <= adc_l_sh;
+                            adc_r_m   <= adc_r_sh;
+                            adc_tgl_m <= ~adc_tgl_m;
+                        end
+                    end else begin
+                        if (bit_cnt == 6'd63) begin
+                            bit_cnt      <= 6'd0;
+                            audio_daclrc <= 1'b0;
+                        end else begin
+                            bit_cnt <= bit_cnt + 6'd1;
+                            if (bit_cnt == 6'd31)
+                                audio_daclrc <= 1'b1;
+                        end
+                    end
+                end else begin
+                    bclk_div_q <= 1'b1;
+                end
             end else begin
                 // Frame Prefetch FSM
                 case (f_st)
@@ -873,7 +941,18 @@ module audio_i2s_dma (
                         audio_bclk <= ~bclk_q;
 
                         if (!bclk_q) begin
-                            // BCLK rising edge -> codec samples dacdat/daclrc
+                            // BCLK rising edge -> codec samples dacdat/daclrc; sample ADC
+                            if (adc_en_sync[1]) begin
+                                if (bit_cnt >= 6'd1 && bit_cnt <= 6'd16)
+                                    adc_l_sh <= {adc_l_sh[14:0], audio_adcdat};
+                                else if (bit_cnt >= 6'd33 && bit_cnt <= 6'd48)
+                                    adc_r_sh <= {adc_r_sh[14:0], audio_adcdat};
+                                else if (bit_cnt == 6'd49) begin
+                                    adc_l_m   <= adc_l_sh;
+                                    adc_r_m   <= adc_r_sh;
+                                    adc_tgl_m <= ~adc_tgl_m;
+                                end
+                            end
                         end else begin
                             // BCLK falling edge -> advance bit counter & drive next bit (Philips I2S)
                             if (bit_cnt == 6'd63) begin

@@ -90,6 +90,8 @@
 #define REG_AUD_PEAK_BASS_LR REG32(AUD_BASE + 0x2Cu)
 #define REG_AUD_PEAK_TREB_LR REG32(AUD_BASE + 0x30u)
 #define REG_AUD_FIFO_PUSH    REG32(AUD_BASE + 0x34u)
+#define REG_AUD_ADC_LR       REG32(AUD_BASE + 0x38u)
+#define REG_AUD_ADC_CNT      REG32(AUD_BASE + 0x3Cu)
 
 #define AUD_CTRL_TX_EN     (1u << 0)
 #define AUD_CTRL_DMA_EN    (1u << 1)
@@ -101,6 +103,7 @@
 #define AUD_CTRL_IRQ_WRAP  (1u << 7)
 #define AUD_CTRL_IRQ_UND   (1u << 8)
 #define AUD_CTRL_MONO_EN   (1u << 9)
+#define AUD_CTRL_ADC_EN    (1u << 10)
 #define AUD_SLIP_REQ_DROP  (1u << 0)
 #define AUD_SLIP_REQ_DUP   ((1u << 0) | (1u << 1))
 

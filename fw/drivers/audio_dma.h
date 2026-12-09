@@ -10,6 +10,9 @@ int      audio_dma_start(uint32_t lpddr_addr, uint32_t len_bytes, uint32_t rate_
 void     audio_dma_stop(void);
 void     audio_dma_set_hw_mono(int en);
 int      audio_dma_get_hw_mono(void);
+void     audio_dma_set_adc_en(int en);
+void     audio_dma_get_adc_lr(int16_t *l_out, int16_t *r_out);
+uint32_t audio_dma_adc_frames(void);
 uint32_t audio_dma_get_rd_off(void);
 int      audio_dma_slip(int8_t dir);
 void     audio_dma_get_peaks(uint16_t *l_peak, uint16_t *r_peak, int clear);

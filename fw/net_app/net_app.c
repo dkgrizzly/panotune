@@ -89,8 +89,19 @@ static uint8_t        g_vol       = 85u;
 static int8_t         g_bass      = 0;
 static int8_t         g_treble    = 0;
 static int            g_mute      = 0;
-static char           g_route[12] = "both";
+static char           g_route[12] = "auto";
 static int            g_force_mono = 0;
+#ifdef SIM_M5B_SELFTEST
+static int            g_hp_present = 1;
+#else
+static int            g_hp_present = 0;
+#endif
+static int            g_hp_inited = 0;
+static uint8_t        g_hp_deb_cnt = 0u;
+static int            g_hp_sense_active = 0;
+
+#define HP_ADC_THRESH_IN  5000
+#define HP_ADC_THRESH_OUT 1000
 static char           g_dev_name_cfg[PTCF_DEV_NAME_MAX]  = "";
 static char           g_host_cfg[PTCF_HOST_NAME_MAX]     = "";
 static char           g_dev_name_eff[PTCF_DEV_NAME_MAX]  = "PanoTune";
@@ -208,9 +219,69 @@ static int str_eq(const char *a, const char *b)
     return (*a == 0 && *b == 0);
 }
 
+static int is_internal_spk_active(void)
+{
+    return (str_eq(g_route, "spk") || (str_eq(g_route, "auto") && !g_hp_present)) ? 1 : 0;
+}
+
+static const char *active_route_name(void)
+{
+    if (str_eq(g_route, "auto"))
+        return g_hp_present ? "hp" : "spk";
+    return g_route;
+}
+
 static void sync_mono_mode(void)
 {
-    stream_set_mono_mode((g_force_mono || str_eq(g_route, "spk")) ? 1 : 0);
+    stream_set_mono_mode((g_force_mono || is_internal_spk_active()) ? 1 : 0);
+}
+
+static void apply_audio_route(void)
+{
+    if (g_wm_ok) {
+        wm8750_route_t hw_rt = WM8750_ROUTE_BOTH;
+        if (str_eq(g_route, "hp") || (str_eq(g_route, "auto") && g_hp_present))
+            hw_rt = WM8750_ROUTE_HEADPHONE;
+        else if (str_eq(g_route, "spk") || (str_eq(g_route, "auto") && !g_hp_present))
+            hw_rt = WM8750_ROUTE_SPEAKER;
+        (void)wm8750_set_route(hw_rt);
+    }
+    sync_mono_mode();
+}
+
+static void poll_hp_detect(void)
+{
+    if (!g_wm_ok || !g_hp_sense_active || audio_dma_adc_frames() < 512u)
+        return;
+
+    int16_t al = 0, ar = 0;
+    audio_dma_get_adc_lr(&al, &ar);
+    (void)al;
+
+    if (!g_hp_inited) {
+        g_hp_inited = 1;
+        g_hp_present = (ar > HP_ADC_THRESH_IN) ? 1 : 0;
+        g_hp_deb_cnt = 0u;
+        apply_audio_route();
+        return;
+    }
+
+    int want = g_hp_present;
+    if (!g_hp_present && ar > HP_ADC_THRESH_IN)
+        want = 1;
+    else if (g_hp_present && ar < HP_ADC_THRESH_OUT)
+        want = 0;
+
+    if (want != g_hp_present) {
+        if (++g_hp_deb_cnt >= 3u) {
+            g_hp_present = want;
+            g_hp_deb_cnt = 0u;
+            if (str_eq(g_route, "auto"))
+                apply_audio_route();
+        }
+    } else {
+        g_hp_deb_cnt = 0u;
+    }
 }
 
 static int str_starts(const char *s, const char *pfx)
@@ -488,7 +559,9 @@ static int get_status_json(char *out, uint32_t max_len, void *ctx)
     p = jstr(out, p, max_len, ",\"bass\":"); p = ji32(out, p, max_len, g_bass);
     p = jstr(out, p, max_len, ",\"treble\":"); p = ji32(out, p, max_len, g_treble);
     p = jstr(out, p, max_len, ",\"route\":\""); p = jstr(out, p, max_len, g_route);
-    p = jstr(out, p, max_len, "\",\"mono\":"); p = jstr(out, p, max_len, stream_get_mono_mode() ? "true" : "false");
+    p = jstr(out, p, max_len, "\",\"route_active\":\""); p = jstr(out, p, max_len, active_route_name());
+    p = jstr(out, p, max_len, "\",\"hp_detected\":"); p = jstr(out, p, max_len, g_hp_present ? "true" : "false");
+    p = jstr(out, p, max_len, ",\"mono\":"); p = jstr(out, p, max_len, stream_get_mono_mode() ? "true" : "false");
     p = jstr(out, p, max_len, ",\"force_mono\":"); p = jstr(out, p, max_len, g_force_mono ? "true" : "false");
     p = jstr(out, p, max_len, ",\"peak_l\":"); p = ji32(out, p, max_len, g_vu_l);
     p = jstr(out, p, max_len, ",\"peak_r\":"); p = ji32(out, p, max_len, g_vu_r);
@@ -1328,7 +1401,7 @@ static void update_vga_display(uint32_t ms_now)
     vs.mute        = (uint8_t)wm8750_get_mute();
     vs.bass        = (int8_t)g_bass;
     vs.treble      = (int8_t)g_treble;
-    vs.route_str   = g_route;
+    vs.route_str   = active_route_name();
     vs.peak_l      = g_vu_l;
     vs.peak_r      = g_vu_r;
     vs.peak_bass_l = g_vu_bass_l;
@@ -1605,23 +1678,28 @@ static int handle_api(const char *method, const char *path, const char *query,
         }
         char rt[16];
         if (http_json_get_str(jb, "route", rt, sizeof(rt)) >= 0) {
-            if (str_eq(rt, "hp")) {
-                (void)wm8750_set_route(WM8750_ROUTE_HEADPHONE);
+            if (str_eq(rt, "auto")) {
+                (void)jstr(g_route, 0u, sizeof(g_route), "auto");
+            } else if (str_eq(rt, "hp")) {
                 (void)jstr(g_route, 0u, sizeof(g_route), "hp");
             } else if (str_eq(rt, "spk")) {
-                (void)wm8750_set_route(WM8750_ROUTE_SPEAKER);
                 (void)jstr(g_route, 0u, sizeof(g_route), "spk");
             } else {
-                (void)wm8750_set_route(WM8750_ROUTE_BOTH);
                 (void)jstr(g_route, 0u, sizeof(g_route), "both");
             }
-            sync_mono_mode();
+            apply_audio_route();
         }
         if (http_json_get_int(jb, "force_mono", &v) == 0) {
             g_force_mono = (v != 0) ? 1 : 0;
             sync_mono_mode();
         }
-        uint32_t p = jstr(json_out, 0u, max_json, "{\"ok\":true,\"mono\":");
+        uint32_t p = jstr(json_out, 0u, max_json, "{\"ok\":true,\"route\":\"");
+        p = jstr(json_out, p, max_json, g_route);
+        p = jstr(json_out, p, max_json, "\",\"route_active\":\"");
+        p = jstr(json_out, p, max_json, active_route_name());
+        p = jstr(json_out, p, max_json, "\",\"hp_detected\":");
+        p = jstr(json_out, p, max_json, g_hp_present ? "true" : "false");
+        p = jstr(json_out, p, max_json, ",\"mono\":");
         p = jstr(json_out, p, max_json, stream_get_mono_mode() ? "true" : "false");
         p = jstr(json_out, p, max_json, ",\"force_mono\":");
         p = jstr(json_out, p, max_json, g_force_mono ? "true" : "false");
@@ -2591,6 +2669,63 @@ static void on_udp_ctrl(uint32_t src_ip, uint16_t src_port,
                 int jl = get_vga_json((char *)(rsp + 16), sizeof(rsp) - 18u);
                 tpay = (jl > 0) ? (uint32_t)jl : 0u;
                 rsp[16u + tpay++] = '\n';
+            } else if (str_eq(cbuf, "audio adc")) {
+                char *o = (char *)(rsp + 16);
+                uint32_t mx = sizeof(rsp) - 18u;
+                static const char *const tags[4] = { "IN1=", "IN2=", "IN3=", "DCM1=" };
+                int32_t avg_l[4] = { 0, 0, 0, 0 };
+                int32_t avg_r[4] = { 0, 0, 0, 0 };
+                uint32_t cnt_total = 0u;
+                audio_dma_set_adc_en(1);
+                for (int sel = 0; sel < 4; sel++) {
+                    uint8_t inp = (sel == 3) ? 0u : (uint8_t)sel;
+                    (void)wm8750_adc_select(inp, inp, sel == 3, 1);
+                    uint32_t w0 = REG_TIME_US_LO;
+                    while ((REG_TIME_US_LO - w0) < 15000u) {
+                    }
+                    uint32_t f0 = audio_dma_adc_frames();
+                    int32_t sum_l = 0, sum_r = 0;
+                    uint32_t got = 0u;
+                    uint32_t last_f = f0;
+                    uint32_t t_end = REG_TIME_US_LO + 10000u;
+                    while (got < 16u && (int32_t)(t_end - REG_TIME_US_LO) > 0) {
+                        uint32_t cur_f = audio_dma_adc_frames();
+                        if (cur_f != last_f) {
+                            int16_t al = 0, ar = 0;
+                            audio_dma_get_adc_lr(&al, &ar);
+                            sum_l += (int32_t)al;
+                            sum_r += (int32_t)ar;
+                            last_f = cur_f;
+                            got++;
+                        }
+                    }
+                    cnt_total += (audio_dma_adc_frames() - f0);
+                    avg_l[sel] = (got > 0u) ? (sum_l / (int32_t)got) : 0;
+                    avg_r[sel] = (got > 0u) ? (sum_r / (int32_t)got) : 0;
+                }
+                if (g_hp_sense_active) {
+                    (void)wm8750_hp_sense_enable(1);
+                    audio_dma_set_adc_en(1);
+                } else {
+                    (void)wm8750_adc_select(0u, 0u, 0, 0);
+                    audio_dma_set_adc_en(0);
+                }
+                tpay = jstr(o, 0u, mx, "ADC cnt=");
+                tpay = ji32(o, tpay, mx, (int32_t)cnt_total);
+                for (int sel = 0; sel < 4; sel++) {
+                    tpay = jstr(o, tpay, mx, " ");
+                    tpay = jstr(o, tpay, mx, tags[sel]);
+                    tpay = ji32(o, tpay, mx, avg_l[sel]);
+                    tpay = jstr(o, tpay, mx, ",");
+                    tpay = ji32(o, tpay, mx, avg_r[sel]);
+                }
+                tpay = jstr(o, tpay, mx, " hp=");
+                tpay = ji32(o, tpay, mx, g_hp_present);
+                tpay = jstr(o, tpay, mx, " route=");
+                tpay = jstr(o, tpay, mx, g_route);
+                tpay = jstr(o, tpay, mx, "/");
+                tpay = jstr(o, tpay, mx, active_route_name());
+                tpay = jstr(o, tpay, mx, "\n");
             } else {
                 tpay = jstr((char *)(rsp + 16), 0u, sizeof(rsp) - 16u, "ok\n");
             }
@@ -2897,9 +3032,14 @@ void app_main(void)
     (void)idt_wait_lock(12288u, 300u);
     g_wm_ok = (wm8750_init(48000u, 0) == 0);
     if (g_wm_ok) {
-        (void)wm8750_set_route(WM8750_ROUTE_BOTH);
         (void)wm8750_set_volume(g_vol);
         (void)wm8750_set_mute(0);
+#ifndef SIM_M5B_SELFTEST
+        g_hp_sense_active = (wm8750_hp_sense_enable(1) == 0);
+        if (g_hp_sense_active)
+            audio_dma_set_adc_en(1);
+#endif
+        apply_audio_route();
     }
     stream_init();
     sync_mono_mode();
@@ -3054,6 +3194,7 @@ void app_main(void)
         if ((int32_t)(ms_now - next_vu_ms) >= 0) {
             t0 = REG_TIME_US_LO;
             poll_eth_net_info(ms_now, 0);
+            poll_hp_detect();
             audio_dma_get_peaks_ex(&g_vu_l, &g_vu_r,
                                    &g_vu_bass_l, &g_vu_bass_r,
                                    &g_vu_treb_l, &g_vu_treb_r, 1);

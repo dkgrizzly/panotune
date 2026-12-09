@@ -23,5 +23,7 @@ int     wm8750_set_route(wm8750_route_t route);
 wm8750_route_t wm8750_get_route(void);
 uint8_t wm8750_get_volume(void);
 int     wm8750_get_mute(void);
+int     wm8750_adc_select(uint8_t lsel, uint8_t rsel, int dc_meas_in1, int enable);
+int     wm8750_hp_sense_enable(int enable);
 
 #endif

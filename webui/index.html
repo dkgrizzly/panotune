@@ -180,7 +180,8 @@ nav a.act{color:var(--fg);background:#1e293b;border-color:var(--bd)}
       <input id="treb" type="range" min="-6" max="6" value="0" oninput="onAudInput()" onchange="sendAudio()">
     </label>
     <div class="row">
-      <select id="route" onchange="sendAudio()">
+      <select id="route" onchange="onRouteChange()">
+        <option value="auto">Auto (Jack Detect)</option>
         <option value="both">Both (Headphone + Speaker)</option>
         <option value="hp">Headphone Only</option>
         <option value="spk">Internal Speaker Only</option>
@@ -189,9 +190,10 @@ nav a.act{color:var(--fg);background:#1e293b;border-color:var(--bd)}
     </div>
     <div class="row" style="margin-top:8px">
       <label style="display:inline-flex;align-items:center;gap:8px;width:auto;cursor:pointer;color:var(--fg);font-size:.9rem">
-        <input id="fmono" type="checkbox" style="width:auto" onchange="sendAudio()">
+        <input id="fmono" type="checkbox" style="width:auto" onchange="onMonoChange()">
         Force Mono
       </label>
+      <span id="route_hint" class="meta" style="margin-left:auto"></span>
     </div>
   </section>
 
@@ -459,7 +461,7 @@ nav a.act{color:var(--fg);background:#1e293b;border-color:var(--bd)}
 </div>
 <script>
 const g=id=>document.getElementById(id);
-let muted=0,usbPath='/media',delTarget=null,activeWs=null,upCancel=false,upBusy=false,audTmr=null,audHold=0,artRev=-1,artBusy=false,audioExts=['wav','pcm'];
+let muted=0,userForceMono=false,hpDetected=false,usbPath='/media',delTarget=null,activeWs=null,upCancel=false,upBusy=false,audTmr=null,audHold=0,artRev=-1,artBusy=false,audioExts=['wav','pcm'];
 const usbSel=new Map();
 let usbCurAudio=[],plNames=[],curPl=null,lastSt={};
 const TRASH_SVG='<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4h6v2"/></svg>';
@@ -531,15 +533,32 @@ function applyStatus(s){
     if(cpuTot.length>CPU_MAX){cpuTot.shift();cpuAud.shift();}
     updCpuUi(tc,ac);
   }
+  if(s.hp_detected!==undefined)hpDetected=!!s.hp_detected;
   if(Date.now()>audHold){
     if(s.vol!==undefined){g('vol').value=s.vol;g('vol_v').textContent=s.vol;}
     if(s.bass!==undefined){g('bass').value=s.bass;g('bass_v').textContent=s.bass;}
     if(s.treble!==undefined){g('treb').value=s.treble;g('treb_v').textContent=s.treble;}
     if(s.route)g('route').value=s.route;
-    if(g('fmono')&&s.force_mono!==undefined)g('fmono').checked=!!s.force_mono;
+    if(s.force_mono!==undefined)userForceMono=!!s.force_mono;
   }
+  syncMonoUi();
   muted=s.mute?1:0;g('mutebtn').textContent=muted?'Unmute':'Mute';
 }
+function syncMonoUi(){
+  const rt=g('route')?g('route').value:'auto';
+  const spkAct=(rt==='spk')||(rt==='auto'&&!hpDetected);
+  if(g('fmono')){
+    g('fmono').disabled=spkAct;
+    g('fmono').checked=spkAct?true:userForceMono;
+  }
+  if(g('route_hint')){
+    if(rt==='auto')g('route_hint').textContent=hpDetected?'Active: Headphones':'Active: Internal Speaker (Mono)';
+    else if(rt==='spk')g('route_hint').textContent='Mono forced on speaker';
+    else g('route_hint').textContent='';
+  }
+}
+function onRouteChange(){syncMonoUi();sendAudio();}
+function onMonoChange(){if(g('fmono')&&!g('fmono').disabled)userForceMono=g('fmono').checked;sendAudio();}
 function onAudInput(){
   audHold=Date.now()+600;
   g('vol_v').textContent=g('vol').value;
@@ -552,7 +571,7 @@ function sendAudio(){
   clearTimeout(audTmr);audHold=Date.now()+600;
   const v=+g('vol').value,b=+g('bass').value,t=+g('treb').value;
   g('vol_v').textContent=v;g('bass_v').textContent=b;g('treb_v').textContent=t;
-  post('/api/audio',{volume:v,bass:b,treble:t,mute:muted,route:g('route').value,force_mono:g('fmono')&&g('fmono').checked?1:0});
+  post('/api/audio',{volume:v,bass:b,treble:t,mute:muted,route:g('route').value,force_mono:userForceMono?1:0});
 }
 function toggleMute(){muted=muted?0:1;sendAudio();}
 function updUsbSelUi(){

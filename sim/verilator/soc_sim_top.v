@@ -199,6 +199,8 @@ module soc_sim_top #(
         .audio_bclk     (audio_bclk),
         .audio_daclrc   (audio_daclrc),
         .audio_dacdat   (audio_dacdat),
+        .audio_adclrc   (),
+        .audio_adcdat   (1'b0),
         .vga_hsync      (vga_hsync),
         .vga_vsync      (vga_vsync),
         .vga_blank_n    (vga_blank_n),

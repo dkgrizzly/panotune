@@ -29,7 +29,7 @@
 | :--- | :--- | :--- |
 | `REQ-AUD-001` | `IDT ICS307M` MUST generate bit-exact audio MCLKs (`11.2896 MHz` for 44.1/88.2 kHz and `12.288 MHz` for 48/96 kHz). | M3 |
 | `REQ-AUD-002` | I2S TX + LPDDR DMA engine MUST support 16-bit and 24-bit stereo PCM at 44.1 / 48 / 88.2 / 96 kHz with async BRAM FIFO, hardware micro-slip sync, and L/R VU/peak metering. | M3 |
-| `REQ-AUD-003` | `WM8750BL` I2C driver (`0x34`) MUST support master volume, mute, bass/treble EQ, and headphone-detect / software-override routing (headphone vs internal speaker). | M3 |
+| `REQ-AUD-003` | `WM8750BL` I2C driver (`0x34`) MUST support master volume, mute, bass/treble EQ, `ROUT2INV=1` BTL internal mono speaker output (`LOUT2/ROUT2`), and continuous `RINPUT3` I2S ADC headphone-jack auto-detection (`auto` default route, activating forced mono automatically when the internal speaker is active, with manual `both`/`hp`/`spk` overrides). | M3 |
 | `REQ-AUD-004` | Built-in fixed-point **WAV/PCM** (16/24-bit) remains internal in the base firmware, while all other codecs (`FLAC`, `MP3`, `Maxmod`, `Opus`, `Vorbis`, etc.) are loadable `*.pmod` codec plugins decoding in real time at `< 75%` CPU utilization at 25 MHz. | M3, M11–M13 |
 | `REQ-AUD-005` | Loadable **Maxmod tracker player module** (`maxmod.pmod`, using `blocksds/maxmod`) MUST play `.MOD`, `.XM`, `.S3M`, and `.IT` music files in real time at `< 75%` CPU @ 25 MHz via in-memory conversion and fixed-point software mixing. | M11 |
 | `REQ-AUD-006` | Dynamic Codec Plugin ABI (`exts` + `fourcc` + `probe`/`init`/`decode`/`reset`) MUST decouple codec registration from the base firmware (`flac.pmod` and `mp3.pmod` broken out from core in M12a/M12b, plus loadable **Opus** `opus.pmod` in M12c at `< 75%` CPU @ 25 MHz) so new codecs load without recompiling base firmware. | M12 |
@@ -77,8 +77,8 @@ Measured post-MAP/PAR utilization for current SoC gateware (M0–M7 + M9–M11):
 | `Audio I2S TX + DMA CDC FIFO (`u_audio_i2s`)` | — | — | 2 | 3 | — | `1024 × 32` (`4 KB`) async CDC BRAM (`2 × RAMB16_S18_S18`) + 2× `MULT18X18` Bass/Treble VU DSP + 1× `MULT18X18` equal-power `0.7071*(L+R)` hw mono downmixer |
 | Optional VGA Text+Sprite (`u_vga`, `640×480` 4096/256×RGB888 text + RGB565 sprite) | — | — | 2 | — | — | `1` shared ping-pong row/sprite BRAM (`dp_bram_512x32_cdc`) + `1` writable `8×16` font BRAM (`dp_bram_8x32`) + `256×24` distributed LUT-RAM palette |
 | LPDDR Controller/PHY + Clocks (`u_clk_rst`) + Bridge/GPIO/UART/SPI | — | — | 0 | — | 2 | `u_dcm_sys` (100/50/25 MHz) + `u_dcm_usb` (24 MHz) |
-| **Total Actual Used (M0–M7 + M9–M13, M15+VU DSP+PAL256)** | **6,474 (21%)** | **15,907 (53%)** | **36 (100%)** | **7 (19%)** | **2 (25%)** | **10,152 occupied slices (68%)** (`16,773` total LUT4 w/ route-thrus), **0 timing errors (`Score: 0`, 27.073 MHz max @ 25 MHz)** |
-| **Available Margin** | **23,030** | **13,597** | **0** | **29** | **6** | — |
+| **Total Actual Used (M0–M7 + M9–M15 + VU DSP + PAL256 + I2S ADC)** | **6,610 (22%)** | **15,862 (53%)** | **36 (100%)** | **7 (19%)** | **2 (25%)** | **10,198 occupied slices (69%)** (`16,759` total LUT4 w/ route-thrus), **0 timing errors (`Score: 0`, 28.511 MHz max @ 25 MHz)** |
+| **Available Margin** | **22,894** | **13,642** | **0** | **29** | **6** | — |
 
 ---
 
@@ -120,7 +120,7 @@ Measured post-MAP/PAR utilization for current SoC gateware (M0–M7 + M9–M11):
 | `0x1000_1000` | 4 KB | GPIO (Button, 6.1 kHz RGB Hardware PWM `REG_GPIO_LED_PWM` @ `0x1000_101C`, Resets) & Debug UART (115200-8N1) |
 | `0x1000_2000` | 4 KB | SPI Flash Master (`M25P80`) |
 | `0x1000_3000` | 4 KB | IDT ICS307M Controller + I2C Master (`WM8750BL` @ `0x34`, VGA DDC) |
-| `0x1000_4000` | 4 KB | Audio I2S TX, DMA Engine, Sample Counter, Hardware Peak/VU |
+| `0x1000_4000` | 4 KB | Audio I2S TX/RX (`0x1000_4038` `REG_AUD_ADC_LR`, `0x1000_403C` `REG_AUD_ADC_CNT`), DMA Engine, Sample Counter, Hardware Peak/VU |
 | `0x1000_5000` | 4 KB | Ethernet 10/100 MII MAC, MDIO, TX/RX BRAM Rings (`6x RAMB16`) |
 | `0x1000_6000` | 8 KB | Optional Text-Only VGA Controller (`640×480` 4096-color, `2x RAMB16`, `0x1000_7000` font BRAM, M7) |
 | `0x2000_0000` | 512 KB | NXP `ISP1760` 16-bit Async Parallel Host Window + USB2513 Bridge |

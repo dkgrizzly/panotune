@@ -6,6 +6,8 @@
 
 #define WM8750_I2C_ADDR_WR 0x34u
 
+#define WM_R0_LINVOL       0x00u
+#define WM_R1_RINVOL       0x01u
 #define WM_R2_LOUT1_VOL    0x02u
 #define WM_R3_ROUT1_VOL    0x03u
 #define WM_R5_ADC_DAC_CTRL 0x05u
@@ -16,18 +18,24 @@
 #define WM_R12_BASS        0x0Cu
 #define WM_R13_TREBLE      0x0Du
 #define WM_R15_RESET       0x0Fu
+#define WM_R21_LADCVOL     0x15u
+#define WM_R22_RADCVOL     0x16u
 #define WM_R23_ADD1        0x17u
 #define WM_R24_ADD2        0x18u
 #define WM_R25_PWR1        0x19u
 #define WM_R26_PWR2        0x1Au
+#define WM_R31_ADC_IN_MODE 0x1Fu
+#define WM_R32_ADCL_PATH   0x20u
+#define WM_R33_ADCR_PATH   0x21u
 #define WM_R34_LMIX1       0x22u
 #define WM_R37_RMIX2       0x25u
 #define WM_R40_LOUT2_VOL   0x28u
 #define WM_R41_ROUT2_VOL   0x29u
 
-static wm8750_route_t g_route  = WM8750_ROUTE_BOTH;
-static uint8_t        g_volume = 75u;
-static int            g_mute   = 0;
+static wm8750_route_t g_route       = WM8750_ROUTE_BOTH;
+static uint8_t        g_volume      = 75u;
+static int            g_mute        = 0;
+static int            g_adc_hpf_off = 0;
 
 static int i2c_wait(void)
 {
@@ -145,7 +153,8 @@ int wm8750_set_volume(uint8_t vol_pct)
 int wm8750_set_mute(int mute)
 {
     g_mute = (mute != 0);
-    return wm8750_write_reg(WM_R5_ADC_DAC_CTRL, g_mute ? 0x008u : 0x000u);
+    return wm8750_write_reg(WM_R5_ADC_DAC_CTRL,
+                            (uint16_t)((g_mute ? 0x008u : 0x000u) | (g_adc_hpf_off ? 0x001u : 0x000u)));
 }
 
 uint8_t wm8750_get_volume(void)
@@ -171,11 +180,11 @@ int wm8750_set_route(wm8750_route_t route)
 {
     g_route = route;
     uint16_t pwr2 = 0x180u; // DACL + DACR
-    uint16_t add2 = 0x000u;
+    uint16_t add2 = 0x010u; // ROUT2INV=1 (required for BTL mono internal speaker across LOUT2/ROUT2)
     switch (g_route) {
         case WM8750_ROUTE_AUTO_HP:
             pwr2 |= 0x078u; // LOUT1 + ROUT1 + LOUT2 + ROUT2
-            add2  = 0x040u; // HPSWEN=1
+            add2 |= 0x040u; // HPSWEN=1 | ROUT2INV=1
             break;
         case WM8750_ROUTE_HEADPHONE:
             pwr2 |= 0x060u; // LOUT1 + ROUT1
@@ -190,6 +199,48 @@ int wm8750_set_route(wm8750_route_t route)
     }
     int rc = wm8750_write_reg(WM_R24_ADD2, add2);
     rc |= wm8750_write_reg(WM_R26_PWR2, pwr2);
+    return (rc == 0) ? 0 : -1;
+}
+
+int wm8750_adc_select(uint8_t lsel, uint8_t rsel, int dc_meas_in1, int enable)
+{
+    int rc = 0;
+    if (enable) {
+        g_adc_hpf_off = 1;
+        rc |= wm8750_write_reg(WM_R25_PWR1, 0x0FCu);
+        rc |= wm8750_write_reg(WM_R5_ADC_DAC_CTRL, (uint16_t)((g_mute ? 0x008u : 0x000u) | 0x001u));
+        rc |= wm8750_write_reg(WM_R0_LINVOL, 0x117u);
+        rc |= wm8750_write_reg(WM_R1_RINVOL, 0x117u);
+        rc |= wm8750_write_reg(WM_R21_LADCVOL, 0x1C3u);
+        rc |= wm8750_write_reg(WM_R22_RADCVOL, 0x1C3u);
+        rc |= wm8750_write_reg(WM_R31_ADC_IN_MODE, dc_meas_in1 ? 0x030u : 0x000u);
+        rc |= wm8750_write_reg(WM_R32_ADCL_PATH, (uint16_t)((lsel & 3u) << 6));
+        rc |= wm8750_write_reg(WM_R33_ADCR_PATH, (uint16_t)((rsel & 3u) << 6));
+    } else {
+        g_adc_hpf_off = 0;
+        rc |= wm8750_write_reg(WM_R5_ADC_DAC_CTRL, g_mute ? 0x008u : 0x000u);
+        rc |= wm8750_write_reg(WM_R25_PWR1, 0x0C0u);
+    }
+    return (rc == 0) ? 0 : -1;
+}
+
+int wm8750_hp_sense_enable(int enable)
+{
+    int rc = 0;
+    if (enable) {
+        g_adc_hpf_off = 1;
+        // Power Right ADC + Right PGA only (VMID50k | VREF | AINR | ADCR); keep Left ADC & MICB off
+        rc |= wm8750_write_reg(WM_R25_PWR1, 0x0D4u);
+        rc |= wm8750_write_reg(WM_R5_ADC_DAC_CTRL, (uint16_t)((g_mute ? 0x008u : 0x000u) | 0x001u));
+        rc |= wm8750_write_reg(WM_R1_RINVOL, 0x117u);
+        rc |= wm8750_write_reg(WM_R22_RADCVOL, 0x1C3u);
+        rc |= wm8750_write_reg(WM_R31_ADC_IN_MODE, 0x000u);
+        rc |= wm8750_write_reg(WM_R33_ADCR_PATH, (uint16_t)(2u << 6)); // RINPUT3, 0 dB micboost
+    } else {
+        g_adc_hpf_off = 0;
+        rc |= wm8750_write_reg(WM_R5_ADC_DAC_CTRL, g_mute ? 0x008u : 0x000u);
+        rc |= wm8750_write_reg(WM_R25_PWR1, 0x0C0u);
+    }
     return (rc == 0) ? 0 : -1;
 }
 

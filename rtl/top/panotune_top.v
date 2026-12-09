@@ -75,7 +75,7 @@ module panotune_top (
     output wire        audio_dacdat,
     output wire        audio_daclrc,
     input  wire        audio_adcdat,
-    input  wire        audio_adclrc,
+    output wire        audio_adclrc,
     inout  wire        audio_sda,
     inout  wire        audio_scl,
 
@@ -333,6 +333,8 @@ module panotune_top (
         .audio_bclk     (audio_bclk),
         .audio_daclrc   (audio_daclrc),
         .audio_dacdat   (audio_dacdat),
+        .audio_adclrc   (audio_adclrc),
+        .audio_adcdat   (audio_adcdat),
         .vga_hsync      (vga_hsync),
         .vga_vsync      (vga_vsync),
         .vga_blank_n    (vga_blank_n),
