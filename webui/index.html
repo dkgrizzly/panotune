@@ -186,6 +186,12 @@ nav a.act{color:var(--fg);background:#1e293b;border-color:var(--bd)}
       </select>
       <button id="mutebtn" onclick="toggleMute()">Mute</button>
     </div>
+    <div class="row" style="margin-top:8px">
+      <label style="display:inline-flex;align-items:center;gap:8px;width:auto;cursor:pointer;color:var(--fg);font-size:.9rem">
+        <input id="fmono" type="checkbox" style="width:auto" onchange="sendAudio()">
+        Force Mono
+      </label>
+    </div>
   </section>
 
   <section id="c-ice" class="card hd">
@@ -527,6 +533,7 @@ function applyStatus(s){
     if(s.bass!==undefined){g('bass').value=s.bass;g('bass_v').textContent=s.bass;}
     if(s.treble!==undefined){g('treb').value=s.treble;g('treb_v').textContent=s.treble;}
     if(s.route)g('route').value=s.route;
+    if(g('fmono')&&s.force_mono!==undefined)g('fmono').checked=!!s.force_mono;
   }
   muted=s.mute?1:0;g('mutebtn').textContent=muted?'Unmute':'Mute';
 }
@@ -542,7 +549,7 @@ function sendAudio(){
   clearTimeout(audTmr);audHold=Date.now()+600;
   const v=+g('vol').value,b=+g('bass').value,t=+g('treb').value;
   g('vol_v').textContent=v;g('bass_v').textContent=b;g('treb_v').textContent=t;
-  post('/api/audio',{volume:v,bass:b,treble:t,mute:muted,route:g('route').value});
+  post('/api/audio',{volume:v,bass:b,treble:t,mute:muted,route:g('route').value,force_mono:g('fmono')&&g('fmono').checked?1:0});
 }
 function toggleMute(){muted=muted?0:1;sendAudio();}
 function updUsbSelUi(){

@@ -90,6 +90,7 @@ static int8_t         g_bass      = 0;
 static int8_t         g_treble    = 0;
 static int            g_mute      = 0;
 static char           g_route[12] = "both";
+static int            g_force_mono = 0;
 static char           g_dev_name_cfg[PTCF_DEV_NAME_MAX]  = "";
 static char           g_host_cfg[PTCF_HOST_NAME_MAX]     = "";
 static char           g_dev_name_eff[PTCF_DEV_NAME_MAX]  = "PanoTune";
@@ -205,6 +206,11 @@ static int str_eq(const char *a, const char *b)
 {
     while (*a && (*a == *b)) { a++; b++; }
     return (*a == 0 && *b == 0);
+}
+
+static void sync_mono_mode(void)
+{
+    stream_set_mono_mode((g_force_mono || str_eq(g_route, "spk")) ? 1 : 0);
 }
 
 static int str_starts(const char *s, const char *pfx)
@@ -483,6 +489,7 @@ static int get_status_json(char *out, uint32_t max_len, void *ctx)
     p = jstr(out, p, max_len, ",\"treble\":"); p = ji32(out, p, max_len, g_treble);
     p = jstr(out, p, max_len, ",\"route\":\""); p = jstr(out, p, max_len, g_route);
     p = jstr(out, p, max_len, "\",\"mono\":"); p = jstr(out, p, max_len, stream_get_mono_mode() ? "true" : "false");
+    p = jstr(out, p, max_len, ",\"force_mono\":"); p = jstr(out, p, max_len, g_force_mono ? "true" : "false");
     p = jstr(out, p, max_len, ",\"peak_l\":"); p = ji32(out, p, max_len, g_vu_l);
     p = jstr(out, p, max_len, ",\"peak_r\":"); p = ji32(out, p, max_len, g_vu_r);
     p = jstr(out, p, max_len, ",\"peak_bass_l\":"); p = ji32(out, p, max_len, g_vu_bass_l);
@@ -1361,18 +1368,24 @@ static int handle_api(const char *method, const char *path, const char *query,
             if (str_eq(rt, "hp")) {
                 (void)wm8750_set_route(WM8750_ROUTE_HEADPHONE);
                 (void)jstr(g_route, 0u, sizeof(g_route), "hp");
-                stream_set_mono_mode(0);
             } else if (str_eq(rt, "spk")) {
                 (void)wm8750_set_route(WM8750_ROUTE_SPEAKER);
                 (void)jstr(g_route, 0u, sizeof(g_route), "spk");
-                stream_set_mono_mode(1);
             } else {
                 (void)wm8750_set_route(WM8750_ROUTE_BOTH);
                 (void)jstr(g_route, 0u, sizeof(g_route), "both");
-                stream_set_mono_mode(0);
             }
+            sync_mono_mode();
         }
-        return (int)jstr(json_out, 0u, max_json, "{\"ok\":true}");
+        if (http_json_get_int(jb, "force_mono", &v) == 0) {
+            g_force_mono = (v != 0) ? 1 : 0;
+            sync_mono_mode();
+        }
+        uint32_t p = jstr(json_out, 0u, max_json, "{\"ok\":true,\"mono\":");
+        p = jstr(json_out, p, max_json, stream_get_mono_mode() ? "true" : "false");
+        p = jstr(json_out, p, max_json, ",\"force_mono\":");
+        p = jstr(json_out, p, max_json, g_force_mono ? "true" : "false");
+        return (int)jstr(json_out, p, max_json, "}");
     }
 
     if (str_eq(method, "POST") && str_eq(path, "/api/stream/http")) {
@@ -2602,7 +2615,7 @@ void app_main(void)
         (void)wm8750_set_mute(0);
     }
     stream_init();
-    stream_set_mono_mode(0);
+    sync_mono_mode();
     stream_bind_pmod(&g_pmod);
 
     static const uint8_t default_mac[6] = {0x00u, 0x1Cu, 0x02u, 0xBEu, 0xEFu, 0x99u};
