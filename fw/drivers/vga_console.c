@@ -196,10 +196,9 @@ void vga_render_default_art(void)
                     /* Glowing cyan/gold center record label + eighth-note icon */
                     int32_t nx = dx;
                     int32_t ny = dy;
-                    int32_t fx = nx - 1;
                     int in_note = ((nx >= -1 && nx <= 1 && ny >= -10 && ny <= 5) ||
-                                   (nx >= 1 && nx <= 8 && (ny + 10) >= fx && 2 * (ny + 6) <= fx) ||
-                                   ((nx + 2) * (nx + 2) + (ny - 5) * (ny - 5) <= 12));
+                                   (nx >= 1 && nx <= 5 && ny >= (nx - 11) && ny <= -6) ||
+                                   (5 * (nx + 3) * (nx + 3) + 8 * (ny - 5) * (ny - 5) <= 90));
                     if (in_note) {
                         r8 = 0xFFu; g8 = 0xD2u; b8 = 0x4Cu;
                     } else if (r2 > 17u * 17u) {
