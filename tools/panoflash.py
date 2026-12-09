@@ -454,15 +454,46 @@ class FactoryTnpClient:
             pos += n
         return out
 
-    def spi_write_word(self, word_addr: int, word_val: int) -> None:
-        self.mem_write(0x5001, 0x80000000 | (word_addr & 0xFFFFFF))
-        self.mem_write(0x5000, word_val & 0xFFFFFFFF)
+    def _ep0_send_writes(self, writes: list[tuple[int, int]]) -> None:
+        if not self.connected:
+            raise RuntimeError("Not connected")
+        ep_chunks = bytearray()
+        for addr, val in writes:
+            tid = self.tid
+            self.tid = (self.tid + 1) & 0xFFFF
+            ep_chunks.extend(tnp_pack_ep_msg(0, ep0_pack_msg(EP0_OP_MEM_WRITE, addr, tid, [val & 0xFFFFFFFF])))
+        seq = self.tx_seq
+        self.tx_seq = (seq + 1) & 0xFFF
+        pkt = tnp_pack_hdr(TNP_FLAG_ACK, seq, self.rx_seq) + bytes(ep_chunks)
 
-    def spi_erase_sector(self, word_addr: int, wait_s: float = 4.0) -> None:
+        deadline = time.monotonic() + self.timeout
+        acked = False
+        while not acked and time.monotonic() < deadline:
+            self.sock.sendto(pkt, (self.host, self.port))
+            wait_until = min(deadline, time.monotonic() + 0.25)
+            while not acked and time.monotonic() < wait_until:
+                try:
+                    acked, msgs = self._recv_tnp_step(seq, acked, wait_until)
+                except socket.timeout:
+                    break
+                except ValueError:
+                    continue
+                if msgs:
+                    self._stash.extend(msgs)
+        if not acked:
+            raise TimeoutError(f"EP0 batched write ACK timeout ({len(writes)} writes)")
+
+    def spi_write_word(self, word_addr: int, word_val: int) -> None:
+        self._ep0_send_writes([
+            (0x5001, 0x80000000 | (word_addr & 0xFFFFFF)),
+            (0x5000, word_val & 0xFFFFFFFF),
+        ])
+
+    def spi_erase_sector(self, word_addr: int, wait_s: float = 6.0) -> None:
         self.mem_write(0x5001, 0x80000000 | (word_addr & 0xFFFFFF))
         self.mem_write(0x5002, 0x00000000)
+        time.sleep(0.02 if self.host == "127.0.0.1" else 3.0)
         deadline = time.monotonic() + wait_s
-        time.sleep(0.2)
         while time.monotonic() < deadline:
             if self.spi_read_word(word_addr) == 0xFFFFFFFF:
                 return
@@ -724,10 +755,15 @@ def flash_via_panotune(args: argparse.Namespace, gw_data: bytes | None, app_data
     return 0
 
 
-def _factory_write_region(cli: FactoryTnpClient, byte_off: int, data: bytes, label: str) -> None:
-    padded = data + (b"\xFF" * ((4 - (len(data) % 4)) % 4))
+def _pad_words_ff(data: bytes) -> bytes:
+    rem = len(data) % 4
+    return data if rem == 0 else data + (b"\xFF" * (4 - rem))
+
+
+def _factory_program_region(cli: FactoryTnpClient, byte_off: int, data: bytes, label: str) -> None:
+    padded = _pad_words_ff(data)
     start_sec = byte_off & ~0xFFFF
-    end_sec = ((byte_off + len(padded) - 1) & ~0xFFFF)
+    end_sec = (byte_off + len(padded) - 1) & ~0xFFFF
     for sec in range(start_sec, end_sec + 1, 0x10000):
         print(f"  Erasing SPI sector 0x{sec:06X} (word 0x{sec >> 2:06X}) for {label}...")
         cli.spi_erase_sector(sec >> 2)
@@ -735,18 +771,37 @@ def _factory_write_region(cli: FactoryTnpClient, byte_off: int, data: bytes, lab
     total_words = len(padded) // 4
     base_word = byte_off >> 2
     for idx in range(total_words):
-        w = struct.unpack(">I", padded[idx * 4:(idx + 1) * 4])[0]
-        cli.spi_write_word(base_word + idx, w)
-        if (idx & 0x3F) == 0x3F:
+        w = struct.unpack_from(">I", padded, idx * 4)[0]
+        waddr = base_word + idx
+        cli.spi_write_word(waddr, w)
+        if (waddr & 0x3F) == 0x3F:
             time.sleep(0.01)
         if (idx & 0x3FF) == 0x3FF or idx + 1 == total_words:
             print(f"  Programming {label}: {idx + 1}/{total_words} words", end="\r", flush=True)
-    print(f"  Verifying {label} ({total_words} words)...")
-    for idx in range(total_words):
-        exp = struct.unpack(">I", padded[idx * 4:(idx + 1) * 4])[0]
-        got = cli.spi_read_word(base_word + idx)
-        if got != exp:
-            raise RuntimeError(f"Verify mismatch {label} word 0x{base_word + idx:06X}: got=0x{got:08X} exp=0x{exp:08X}")
+    time.sleep(0.01)
+    print()
+
+
+def _factory_verify_region(cli: FactoryTnpClient, byte_off: int, data: bytes, label: str, batch: int = 32) -> None:
+    padded = _pad_words_ff(data)
+    total_words = len(padded) // 4
+    base_word = byte_off >> 2
+    chunk_words = max(1, min(64, int(batch))) * 16
+    done = 0
+    while done < total_words:
+        nwords = min(chunk_words, total_words - done)
+        words = cli.spi_read_words(base_word + done, nwords, batch=batch)
+        for i, got in enumerate(words):
+            w_idx = done + i
+            exp = struct.unpack_from(">I", padded, w_idx * 4)[0]
+            if got != exp:
+                raise RuntimeError(
+                    f"Verify mismatch {label} word 0x{base_word + w_idx:06X}: got=0x{got:08X} exp=0x{exp:08X}"
+                )
+        done += nwords
+        pct = (done * 100) // total_words
+        print(f"  Verifying {label}: {done}/{total_words} words ({pct}%)", end="\r", flush=True)
+    print()
 
 
 def flash_via_factory(args: argparse.Namespace, gw_data: bytes | None, app_data: bytes | None) -> int:
@@ -768,18 +823,25 @@ def flash_via_factory(args: argparse.Namespace, gw_data: bytes | None, app_data:
                   + (f" ptcf={len(ptcf_data)} B" if ptcf_data else ""))
             return 0
 
+        regions: list[tuple[int, bytes, str]] = []
+        if gw_data is not None:
+            regions.append((GATEWARE_BYTE_OFF, gw_data, "gateware"))
+        if app_data is not None:
+            regions.append((APP_BYTE_OFF, app_data, "app"))
+        if ptcf_data is not None:
+            regions.append((CONFIG_BYTE_OFF, ptcf_data, "ptcf"))
+
         cli.mem_write(0xFC, 1)
         try:
-            if gw_data is not None:
-                _factory_write_region(cli, GATEWARE_BYTE_OFF, gw_data, "gateware")
-            if app_data is not None:
-                _factory_write_region(cli, APP_BYTE_OFF, app_data, "app")
-            if ptcf_data is not None:
-                _factory_write_region(cli, CONFIG_BYTE_OFF, ptcf_data, "ptcf")
+            for byte_off, blob, label in regions:
+                _factory_program_region(cli, byte_off, blob, label)
         finally:
             cli.mem_write(0xFC, 0)
 
-        print(f"[{args.host}] Factory programming complete — power cycle device to boot PanoTune.")
+        for byte_off, blob, label in regions:
+            _factory_verify_region(cli, byte_off, blob, label, batch=args.batch)
+
+        print(f"[{args.host}] Factory programming and verification complete — power cycle device to boot PanoTune.")
         return 0
     finally:
         cli.close()
