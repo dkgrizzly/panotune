@@ -301,6 +301,58 @@ static void hsl_to_rgb(uint16_t h_in, uint8_t s, uint8_t l,
     *b_out = (uint8_t)clamp_i32((int32_t)b1 + m, 0, 255);
 }
 
+static void rgb_to_hsv(uint8_t r, uint8_t g, uint8_t b,
+                       uint16_t *h_out, uint8_t *s_out, uint8_t *v_out)
+{
+    uint32_t cmax = (r > g) ? ((r > b) ? r : b) : ((g > b) ? g : b);
+    uint32_t cmin = (r < g) ? ((r < b) ? r : b) : ((g < b) ? g : b);
+    uint32_t d    = cmax - cmin;
+    *v_out = (uint8_t)cmax;
+    if (cmax == 0u || d == 0u) {
+        *h_out = 0u;
+        *s_out = 0u;
+        return;
+    }
+    uint32_t s = (d * 255u + (cmax >> 1)) / cmax;
+    if (s > 255u)
+        s = 255u;
+    *s_out = (uint8_t)s;
+
+    int32_t h;
+    if (cmax == r)
+        h = ((int32_t)g - (int32_t)b) * 256 / (int32_t)d;
+    else if (cmax == g)
+        h = 512 + (((int32_t)b - (int32_t)r) * 256 / (int32_t)d);
+    else
+        h = 1024 + (((int32_t)r - (int32_t)g) * 256 / (int32_t)d);
+    *h_out = wrap_hue(h);
+}
+
+static void hsv_to_rgb(uint16_t h_in, uint8_t s, uint8_t v,
+                       uint8_t *r_out, uint8_t *g_out, uint8_t *b_out)
+{
+    if (s == 0u) {
+        *r_out = v;
+        *g_out = v;
+        *b_out = v;
+        return;
+    }
+    uint32_t h   = (uint32_t)(h_in % 1536u);
+    uint32_t sec = h >> 8;
+    uint32_t f   = h & 255u;
+    uint32_t p   = ((uint32_t)v * (255u - (uint32_t)s) + 127u) / 255u;
+    uint32_t q   = ((uint32_t)v * (255u - (((uint32_t)s * f + 128u) >> 8)) + 127u) / 255u;
+    uint32_t t   = ((uint32_t)v * (255u - (((uint32_t)s * (256u - f) + 128u) >> 8)) + 127u) / 255u;
+    switch (sec) {
+        case 0: *r_out = v;          *g_out = (uint8_t)t; *b_out = (uint8_t)p; break;
+        case 1: *r_out = (uint8_t)q; *g_out = v;          *b_out = (uint8_t)p; break;
+        case 2: *r_out = (uint8_t)p; *g_out = v;          *b_out = (uint8_t)t; break;
+        case 3: *r_out = (uint8_t)p; *g_out = (uint8_t)q; *b_out = v;          break;
+        case 4: *r_out = (uint8_t)t; *g_out = (uint8_t)p; *b_out = v;          break;
+        default:*r_out = v;          *g_out = (uint8_t)p; *b_out = (uint8_t)q; break;
+    }
+}
+
 static int32_t step_towards_i32(int32_t cur, int32_t tgt, int32_t step)
 {
     if (cur < tgt)
@@ -366,38 +418,59 @@ static void plasma_pick_target(uint16_t h_base, uint8_t s_base, uint8_t scale)
     g_plasma_st.s_tgt_q8 = clamp_i32(s_t, 0, 255) << 8;
 }
 
-static void candle_pick_target(uint16_t h_base, uint8_t s_base, uint8_t l_base, uint8_t scale)
+static void candle_map_hsv(uint16_t h_base, uint8_t s_base, uint8_t v_base,
+                           uint8_t rand_val, uint8_t scale,
+                           uint16_t *h_t, uint8_t *s_t, uint8_t *v_t, int32_t *mag_out)
 {
-    int32_t raw;
+    int32_t raw   = (int32_t)rand_val - 128; /* -128..+127 */
+    int32_t delta = (raw * (int32_t)scale) / 255;
+    if (delta > 0) {
+        int32_t pos  = (delta >= 127) ? 128 : delta; /* 1..128 */
+        int32_t pos2 = (pos * pos) >> 7;             /* 0..128 quadratic desat */
+        *h_t = wrap_hue((int32_t)h_base + ((pos * 86) >> 7)); /* +10 deg @ 192, +20 deg @ 255 */
+        *s_t = (uint8_t)clamp_i32((int32_t)s_base - ((pos2 * (int32_t)s_base) >> 7), 0, 255);
+        *v_t = (uint8_t)clamp_i32((int32_t)v_base + ((pos * (255 - (int32_t)v_base)) >> 7), 0, 255);
+        if (mag_out) *mag_out = pos;
+    } else {
+        *h_t = h_base;
+        *s_t = s_base;
+        *v_t = (v_base == 0u) ? 0u : (uint8_t)clamp_i32(((int32_t)v_base * (256 + delta)) >> 8, 1, 255);
+        if (mag_out) *mag_out = -delta;
+    }
+}
+
+void led_fx_candle_target(uint8_t r_base, uint8_t g_base, uint8_t b_base,
+                          uint8_t rand_val, uint8_t scale,
+                          uint8_t *r_out, uint8_t *g_out, uint8_t *b_out)
+{
+    uint16_t hb = 0u, ht = 0u;
+    uint8_t sb = 0u, vb = 0u, st = 0u, vt = 0u;
+    rgb_to_hsv(r_base, g_base, b_base, &hb, &sb, &vb);
+    candle_map_hsv(hb, sb, vb, rand_val, scale, &ht, &st, &vt, 0);
+    hsv_to_rgb(ht, st, vt, r_out, g_out, b_out);
+}
+
+static void candle_pick_target(uint16_t h_base, uint8_t s_base, uint8_t v_base, uint8_t scale)
+{
+    uint32_t rand_val;
     if ((next_rand16() & 7u) == 0u) {
         /* Occasional sharp "lick" of light or sudden breeze dip */
-        raw = (int32_t)(next_rand16() & 0xFFu) - 128;
+        rand_val = next_rand16() & 0xFFu;
     } else {
-        int32_t r1 = (int32_t)(next_rand16() & 0xFFu) - 128;
-        int32_t r2 = (int32_t)(next_rand16() & 0xFFu) - 128;
-        raw = (r1 + r2) >> 1;
+        uint32_t r1 = next_rand16() & 0xFFu;
+        uint32_t r2 = next_rand16() & 0xFFu;
+        rand_val = (r1 + r2 + 1u) >> 1;
+        if (rand_val > 255u)
+            rand_val = 255u;
     }
-    int32_t delta = (raw >= 0) ? ((raw * (int32_t)scale + 127) / 255)
-                               : -(((-raw) * (int32_t)scale + 127) / 255);
-    if (delta > 0) {
-        /* Subtle +H rotation toward yellow (+10 deg at rand=192) and hot-core white at rand=255 */
-        int32_t  dh = (delta * 85 + 63) >> 7;
-        uint16_t h_t = wrap_hue((int32_t)h_base + dh);
-        int32_t  t2 = (delta * delta + 63) / 127;
-        int32_t  t3 = (t2 * delta + 63) / 127;
-        int32_t  s_t = clamp_i32((int32_t)s_base - ((t3 * (int32_t)s_base + 63) / 127), 0, 255);
-        int32_t  l_t = clamp_i32((int32_t)l_base + ((t2 * (255 - (int32_t)l_base) + 63) / 127), 0, 255);
-        g_candle_st.h_tgt_q8 = (int32_t)h_t << 8;
-        g_candle_st.s_tgt_q8 = s_t << 8;
-        g_candle_st.l_tgt_q8 = l_t << 8;
-        g_candle_st.cur_mag  = delta;
-    } else {
-        int32_t l_t = clamp_i32(((int32_t)l_base * (256 + delta) + 128) >> 8, 1, 255);
-        g_candle_st.h_tgt_q8 = (int32_t)h_base << 8;
-        g_candle_st.s_tgt_q8 = (int32_t)s_base << 8;
-        g_candle_st.l_tgt_q8 = l_t << 8;
-        g_candle_st.cur_mag  = -delta;
-    }
+    uint16_t ht = 0u;
+    uint8_t  st = 0u, vt = 0u;
+    int32_t  mag = 0;
+    candle_map_hsv(h_base, s_base, v_base, (uint8_t)rand_val, scale, &ht, &st, &vt, &mag);
+    g_candle_st.h_tgt_q8 = (int32_t)ht << 8;
+    g_candle_st.s_tgt_q8 = (int32_t)st << 8;
+    g_candle_st.l_tgt_q8 = (int32_t)vt << 8;
+    g_candle_st.cur_mag  = mag;
 }
 
 void led_fx_eval(const led_state_cfg_t *cfg, uint32_t now_ms, uint16_t vu_peak,
@@ -479,8 +552,8 @@ void led_fx_eval(const led_state_cfg_t *cfg, uint32_t now_ms, uint16_t vu_peak,
 
         case LED_PRESET_CANDLE: {
             uint16_t h_base = 0u;
-            uint8_t  s_base = 0u, l_base = 0u;
-            rgb_to_hsl((uint8_t)r, (uint8_t)g, (uint8_t)b, &h_base, &s_base, &l_base);
+            uint8_t  s_base = 0u, v_base = 0u;
+            rgb_to_hsv((uint8_t)r, (uint8_t)g, (uint8_t)b, &h_base, &s_base, &v_base);
 
             uint32_t key = ((uint32_t)cfg->preset << 24) | ((uint32_t)r << 16) |
                            ((uint32_t)g << 8) | (uint32_t)b;
@@ -490,8 +563,8 @@ void led_fx_eval(const led_state_cfg_t *cfg, uint32_t now_ms, uint16_t vu_peak,
                 g_candle_st.last_ms  = now_ms;
                 g_candle_st.h_cur_q8 = (int32_t)h_base << 8;
                 g_candle_st.s_cur_q8 = (int32_t)s_base << 8;
-                g_candle_st.l_cur_q8 = (int32_t)l_base << 8;
-                candle_pick_target(h_base, s_base, l_base, (uint8_t)scale);
+                g_candle_st.l_cur_q8 = (int32_t)v_base << 8;
+                candle_pick_target(h_base, s_base, v_base, (uint8_t)scale);
             } else {
                 uint32_t dt = now_ms - g_candle_st.last_ms;
                 g_candle_st.last_ms = now_ms;
@@ -512,12 +585,12 @@ void led_fx_eval(const led_state_cfg_t *cfg, uint32_t now_ms, uint16_t vu_peak,
                     if (g_candle_st.h_cur_q8 == g_candle_st.h_tgt_q8 &&
                         g_candle_st.s_cur_q8 == g_candle_st.s_tgt_q8 &&
                         g_candle_st.l_cur_q8 == g_candle_st.l_tgt_q8) {
-                        candle_pick_target(h_base, s_base, l_base, (uint8_t)scale);
+                        candle_pick_target(h_base, s_base, v_base, (uint8_t)scale);
                     }
                 }
             }
             uint8_t cr = 0u, cg = 0u, cb = 0u;
-            hsl_to_rgb((uint16_t)(g_candle_st.h_cur_q8 >> 8),
+            hsv_to_rgb((uint16_t)(g_candle_st.h_cur_q8 >> 8),
                        (uint8_t)clamp_i32(g_candle_st.s_cur_q8 >> 8, 0, 255),
                        (uint8_t)clamp_i32(g_candle_st.l_cur_q8 >> 8, 0, 255),
                        &cr, &cg, &cb);

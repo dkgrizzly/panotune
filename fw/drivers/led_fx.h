@@ -42,6 +42,9 @@ int         led_fx_has_hw_pwm(void);
 
 void        led_fx_eval(const led_state_cfg_t *cfg, uint32_t now_ms, uint16_t vu_peak,
                         uint8_t *r_out, uint8_t *g_out, uint8_t *b_out);
+void        led_fx_candle_target(uint8_t r_base, uint8_t g_base, uint8_t b_base,
+                                 uint8_t rand_val, uint8_t scale,
+                                 uint8_t *r_out, uint8_t *g_out, uint8_t *b_out);
 void        led_fx_tick(uint32_t now_ms, led_state_t state, uint16_t vu_peak);
 
 const char *led_fx_state_name(led_state_t st);
