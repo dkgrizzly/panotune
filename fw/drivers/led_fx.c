@@ -123,12 +123,12 @@ int led_fx_parse_preset(const char *s)
 void led_fx_fill_defaults(led_state_cfg_t out[LED_STATE_COUNT])
 {
     static const led_state_cfg_t k_def[LED_STATE_COUNT] = {
-        { LED_PRESET_BREATHE_SLOW, 0x00u, 0x88u, 0xFFu, 140u, 180u, 128u, 0u }, /* idle */
+        { LED_PRESET_PLASMA_SLOW,  0xFFu, 0x80u, 0x00u, 255u, 255u, 166u, 0u }, /* idle */
         { LED_PRESET_BREATHE_FAST, 0xFFu, 0xA0u, 0x00u, 160u, 210u, 128u, 0u }, /* buffering */
-        { LED_PRESET_PLASMA_SLOW,  0x00u, 0xFFu, 0x80u, 128u, 200u, 128u, 0u }, /* playing */
-        { LED_PRESET_SOLID,        0xFFu, 0xB8u, 0x00u, 128u, 140u, 128u, 0u }, /* paused */
+        { LED_PRESET_PLASMA_FAST,  0x00u, 0xFFu, 0x80u,  63u, 255u, 128u, 0u }, /* playing */
+        { LED_PRESET_PLASMA_FAST,  0x80u, 0x00u, 0xFFu,  64u, 140u, 128u, 0u }, /* paused */
         { LED_PRESET_BLINK_FAST,   0xFFu, 0x18u, 0x18u, 200u, 255u, 128u, 0u }, /* error */
-        { LED_PRESET_BLINK_SLOW,   0x00u, 0x58u, 0xFFu, 140u, 200u, 128u, 0u }  /* net_down */
+        { LED_PRESET_BLINK_SLOW,   0xFFu, 0x00u, 0x00u, 140u, 200u,  32u, 0u }  /* net_down */
     };
     for (uint32_t i = 0u; i < LED_STATE_COUNT; i++)
         out[i] = k_def[i];
