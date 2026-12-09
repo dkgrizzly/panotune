@@ -13,6 +13,11 @@
 #define PMOD_USB_DIR_LEGACY   "/panotune/modules"
 #define PMOD_USB_MAX_LIST     24u
 
+#define PMOD_KIND_SPEAKER     0u
+#define PMOD_KIND_STREAM      1u
+#define PMOD_KIND_CODEC       2u
+#define PMOD_KIND_OTHER       3u
+
 typedef int (*pmod_usb_load_fn_t)(pmod_mgr_t *mgr, const char *name, const uint8_t *img, uint32_t img_len);
 
 typedef struct {
@@ -31,6 +36,7 @@ typedef struct {
     uint8_t  enabled;
     uint8_t  on_usb;
     uint8_t  speaker_proto;
+    uint8_t  kind;
     uint32_t size;
 } pmod_usb_item_t;
 

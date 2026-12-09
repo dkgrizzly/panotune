@@ -9,8 +9,11 @@
 :root{--bg:#0f1419;--card:#19212a;--fg:#e8eef4;--mut:#8b9bb0;--acc:#38bdf8;--ok:#34d399;--bd:#2a3542}
 *{box-sizing:border-box;font-family:system-ui,-apple-system,sans-serif}
 body{margin:0;background:var(--bg);color:var(--fg);padding:16px}
-.wrap{max-width:920px;margin:0 auto;display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:14px}
-header{max-width:920px;margin:0 auto 14px;display:flex;justify-content:space-between;align-items:center}
+.wrap{max-width:960px;margin:0 auto;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;align-items:start}
+.span2{grid-column:span 2}
+@media (max-width:899px){.wrap{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media (max-width:619px){.wrap{grid-template-columns:1fr}.span2{grid-column:span 1}}
+header{max-width:960px;margin:0 auto 14px;display:flex;justify-content:space-between;align-items:center}
 h1{font-size:1.25rem;margin:0;color:var(--acc)}
 h2{font-size:.95rem;margin:0 0 10px;color:var(--mut);text-transform:uppercase;letter-spacing:.05em}
 .card{background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:14px}
@@ -42,15 +45,19 @@ nav a.act{color:var(--fg);background:#1e293b;border-color:var(--bd)}
 .mq>span,.mq>strong{display:inline-block}
 .mq.scr>span,.mq.scr>strong{animation:mqs 11s linear infinite}
 @keyframes mqs{0%,15%{transform:translateX(0)}55%,70%{transform:translateX(var(--dx,0px))}100%{transform:translateX(0)}}
-.sw{position:relative;display:inline-block;width:36px;height:20px;flex-shrink:0;margin-right:8px;vertical-align:middle}
+.sw{position:relative;display:inline-block;width:36px;height:20px;flex-shrink:0;vertical-align:middle}
 .sw input{opacity:0;width:0;height:0;position:absolute}
 .sl{position:absolute;inset:0;background:#334155;border-radius:20px;cursor:pointer;transition:.18s;border:1px solid #475569}
 .sl:before{content:"";position:absolute;height:14px;width:14px;left:2px;top:2px;background:#e2e8f0;border-radius:50%;transition:.18s}
 .sw input:checked+.sl{background:#16a34a;border-color:#22c55e}
 .sw input:checked+.sl:before{transform:translateX(16px);background:#fff}
 .sw input:disabled+.sl{opacity:.42;cursor:not-allowed}
-.bdg{font-size:10px;padding:1px 6px;border-radius:999px;background:#1e293b;color:#93c5fd;border:1px solid #334155;margin-left:6px}
-.modctl{display:flex;align-items:center;gap:6px}
+.bdg{font-size:10px;padding:1px 7px;border-radius:999px;background:#1e293b;color:#93c5fd;border:1px solid #334155;white-space:nowrap}
+.bdg-spk{color:#7dd3fc;border-color:#0369a1;background:#0c293a}
+.bdg-str{color:#86efac;border-color:#15803d;background:#0d2a1b}
+.bdg-cod{color:#fde047;border-color:#a16207;background:#2b2109}
+.modctl{display:flex;align-items:center;gap:8px;flex-shrink:0}
+.modbtn{min-width:74px;text-align:center}
 </style>
 </head>
 <body>
@@ -59,7 +66,7 @@ nav a.act{color:var(--fg);background:#1e293b;border-color:var(--bd)}
     <h1>PanoTune</h1>
     <nav>
       <a id="nav-main" href="/">Player</a>
-      <a id="nav-net" href="/network">Network &amp; Modules</a>
+      <a id="nav-cfg" href="/configuration">General Configuration</a>
       <a id="nav-files" href="/files">USB Files</a>
       <a id="nav-ls" href="/lightshow">Lightshow</a>
     </nav>
@@ -116,32 +123,35 @@ nav a.act{color:var(--fg);background:#1e293b;border-color:var(--bd)}
     </div>
   </section>
 
-  <section id="c-net" class="card hd">
-    <h2>Network Streaming</h2>
-    <div id="p-icecast" class="hd">
-      <label>HTTP / Icecast / M3U / PLS URL
-        <input id="httpurl" placeholder="http://192.0.2.1:8000/radio.m3u">
-      </label>
-      <div class="row">
-        <button class="pri" onclick="startHttp()">Connect HTTP/Icecast</button>
-      </div>
+  <section id="c-ice" class="card hd">
+    <h2>Icecast</h2>
+    <label>Stream / M3U / PLS URL
+      <input id="httpurl" placeholder="http://192.0.2.1:8000/radio.m3u">
+    </label>
+    <div class="row">
+      <button class="pri" onclick="startHttp()">Play</button>
     </div>
+    <div id="icestat" class="meta"></div>
+  </section>
+
+  <section id="c-net" class="card hd">
+    <h2 id="net-title">Streaming</h2>
     <div id="p-slimproto" class="hd">
       <div class="row">
-        <input id="slimhost" placeholder="LMS host (e.g. 192.0.2.1)" style="flex:2">
+        <input id="slimhost" placeholder="Host (e.g. 192.0.2.1)" style="flex:2">
         <input id="slimport" value="3483" style="flex:1">
       </div>
       <div class="row">
-        <button class="pri" onclick="startSlim()">Connect SlimProto</button>
+        <button class="pri" onclick="startSlim()">Connect</button>
       </div>
     </div>
     <div id="p-snapcast" class="hd">
       <div class="row">
-        <input id="snaphost" placeholder="Snapcast host (e.g. 192.0.2.1)" style="flex:2">
+        <input id="snaphost" placeholder="Host (e.g. 192.0.2.1)" style="flex:2">
         <input id="snapport" value="1704" style="flex:1">
       </div>
       <div class="row">
-        <button class="pri" id="snapbtn" onclick="startSnap()">Connect Snapcast</button>
+        <button class="pri" id="snapbtn" onclick="startSnap()">Connect</button>
       </div>
     </div>
     <div id="p-rtp_udp" class="hd">
@@ -154,12 +164,12 @@ nav a.act{color:var(--fg);background:#1e293b;border-color:var(--bd)}
         </select>
       </div>
       <div class="row">
-        <button class="pri" id="rtpbtn" onclick="startRtp()">Listen UDP/RTP</button>
+        <button class="pri" id="rtpbtn" onclick="startRtp()">Listen</button>
       </div>
     </div>
     <div id="p-sendspin" class="hd">
       <div class="row">
-        <input id="sshost" placeholder="Sendspin host (blank = mDNS listen)" style="flex:2">
+        <input id="sshost" placeholder="Host (blank = mDNS listen)" style="flex:2">
         <input id="ssport" value="8927" style="flex:1">
       </div>
       <div class="row">
@@ -167,13 +177,14 @@ nav a.act{color:var(--fg);background:#1e293b;border-color:var(--bd)}
         <input id="sspk" placeholder="Server PK hex (optional, 64 hex)" style="flex:1">
       </div>
       <div class="row">
-        <button class="pri" id="ssbtn" onclick="startSendspin()">Connect Sendspin</button>
+        <button class="pri" id="ssbtn" onclick="startSendspin()">Connect</button>
       </div>
     </div>
+    <div id="p-mpd" class="hd meta">Listening on TCP port 6600</div>
     <div id="protostat" class="meta"></div>
   </section>
 
-  <section id="c-usb" class="card hd">
+  <section id="c-usb" class="card span2 hd">
     <h2>USB Library</h2>
     <div id="usbstat" class="meta">Checking USB...</div>
     <div class="row">
@@ -192,20 +203,18 @@ nav a.act{color:var(--fg);background:#1e293b;border-color:var(--bd)}
     <ul id="usblist"></ul>
   </section>
 
-  <section id="c-mod" class="card hd">
-    <h2>Runtime Modules (.pmod)</h2>
-    <label>Upload Runtime Modules (.pmod via WebSocket)
+  <section id="c-mod" class="card span2 hd">
+    <h2>Runtime Modules</h2>
+    <label>Upload Modules
       <input id="pmodfile" type="file" accept=".pmod" multiple>
     </label>
     <div class="row">
-      <button class="pri" id="modupbtn" onclick="uploadPmod()">Upload .pmod</button>
+      <button class="pri" id="modupbtn" onclick="uploadPmod()">Upload</button>
       <button id="modcanbtn" class="hd" onclick="cancelUp()">Cancel</button>
-      <button onclick="loadMods()">Refresh Modules</button>
+      <button onclick="loadMods()">Refresh</button>
     </div>
     <div class="row"><div class="bar"><div id="modupbar" class="fill"></div></div></div>
     <div id="modupstat" class="meta"></div>
-    <div id="p-mpd" class="hd meta">MPD server listening on TCP port 6600</div>
-    <div id="codecstat" class="meta"></div>
     <ul id="modlist"></ul>
   </section>
 
@@ -259,7 +268,7 @@ nav a.act{color:var(--fg);background:#1e293b;border-color:var(--bd)}
 </div>
 <script>
 const g=id=>document.getElementById(id);
-let muted=0,usbPath='/',delTarget=null,activeWs=null,upCancel=false,upBusy=false,audTmr=null,audHold=0,audioExts=['wav','pcm'];
+let muted=0,usbPath='/media',delTarget=null,activeWs=null,upCancel=false,upBusy=false,audTmr=null,audHold=0,audioExts=['wav','pcm'];
 const TRASH_SVG='<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4h6v2"/></svg>';
 function fmtSz(n){return n>=1048576?(n/1048576).toFixed(1)+' MB':n>=1024?(n/1024).toFixed(1)+' KB':n+' B';}
 function isAudio(n){const i=n.lastIndexOf('.');return i>0&&audioExts.includes(n.slice(i+1).toLowerCase());}
@@ -369,23 +378,23 @@ async function confirmDel(){
 document.addEventListener('keydown',ev=>{if(ev.key==='Escape'&&g('delmod').classList.contains('open'))closeDel();});
 async function startHttp(){
   const r=await post('/api/stream/http',{url:g('httpurl').value.trim()});
-  g('protostat').textContent=r.ok?'HTTP/Icecast connecting...':'HTTP: '+(r.error||'err');
+  g('icestat').textContent=r.ok?'Connecting...':'Error: '+(r.error||'err');
 }
 async function startSlim(){
   const r=await post('/api/stream/slim',{host:g('slimhost').value.trim(),port:+g('slimport').value});
-  g('protostat').textContent=r.ok?'SlimProto connecting...':'SlimProto: '+(r.error||'err');
+  g('protostat').textContent=r.ok?'Connecting...':'Error: '+(r.error||'err');
 }
 async function startSnap(){
   const r=await post('/api/stream/snapcast',{host:g('snaphost').value.trim(),port:+g('snapport').value});
-  g('protostat').textContent=r.ok?'Snapcast connecting...':'Snapcast: '+(r.error||'err');
+  g('protostat').textContent=r.ok?'Connecting...':'Error: '+(r.error||'err');
 }
 async function startRtp(){
   const r=await post('/api/stream/rtp',{port:+g('rtpport').value,rate:+g('rtprate').value,bits:16});
-  g('protostat').textContent=r.ok?'Listening UDP/RTP port '+g('rtpport').value:'RTP: '+(r.error||'err');
+  g('protostat').textContent=r.ok?'Listening on port '+g('rtpport').value:'Error: '+(r.error||'err');
 }
 async function startSendspin(){
   const r=await post('/api/stream/sendspin',{host:g('sshost').value.trim(),port:+g('ssport').value,psk:g('sspsk').value.trim(),server_pk:g('sspk').value.trim()});
-  g('protostat').textContent=r.ok?(g('sshost').value.trim()?'Sendspin connecting...':'Sendspin listening :'+g('ssport').value):'Sendspin: '+(r.error||'err');
+  g('protostat').textContent=r.ok?(g('sshost').value.trim()?'Connecting...':'Listening on port '+g('ssport').value):'Error: '+(r.error||'err');
 }
 async function refreshCodecs(){
   try{
@@ -410,36 +419,56 @@ async function setVga(m){
     g('vgastat').textContent='Mode: '+cur+' | '+(v.enabled?'ACTIVE 640x480':'SLEEP')+' | DDC: '+(v.ddc?'Detected':'None');
   }
 }
+const MOD_LBL={slimproto:'SlimProto',snapcast:'Snapcast',sendspin:'Sendspin',mpd:'MPD',rtp_udp:'RTP/UDP',icecast:'Icecast',flac:'FLAC',mp3:'MP3',opus:'Opus',vorbis:'Vorbis',maxmod:'Maxmod'};
+const KIND_RANK={speaker:0,stream:1,codec:2,other:3};
+const KIND_LBL={speaker:'Speaker',stream:'Stream',codec:'Codec'};
+const KIND_CLS={speaker:'bdg bdg-spk',stream:'bdg bdg-str',codec:'bdg bdg-cod',other:'bdg'};
+function modLabel(n){
+  const s=n.toLowerCase().endsWith('.pmod')?n.slice(0,-5):n;
+  return MOD_LBL[s.toLowerCase()]||s;
+}
 async function loadMods(){
   const d=await refreshCodecs();
   if(!d)return;
   const pr=d.protos||[];
-  const netProtos=['icecast','slimproto','snapcast','rtp_udp','sendspin'];
-  for(const p of netProtos)g('p-'+p).classList.toggle('hd',!pr.includes(p));
-  g('c-net').classList.toggle('hd',!netProtos.some(p=>pr.includes(p)));
-  g('p-mpd').classList.toggle('hd',!pr.includes('mpd'));
-  const cs=d.codecs||[];
-  g('codecstat').textContent=cs.length?('Dynamic Codecs: '+cs.map(c=>c.name+' ('+(c.exts||'')+')').join(', ')):'';
-  const ul=g('modlist');ul.innerHTML='';
-  const items=(d.items&&d.items.length)?d.items:(d.modules||[]).map(n=>({name:n,loaded:true,enabled:true,on_usb:false,speaker_proto:false}));
+  const isMain=(pg==='/'||pg==='/index.html'),isCfg=(pg==='/configuration');
+  if(g('c-ice'))g('c-ice').classList.toggle('hd',!(isMain&&pr.includes('icecast')));
+  const spkProtos=[['sendspin','Sendspin'],['slimproto','SlimProto'],['snapcast','Snapcast'],['rtp_udp','RTP / UDP'],['mpd','MPD']];
+  let activeSpk=null;
+  for(const [k,t] of spkProtos){
+    const on=pr.includes(k);
+    if(g('p-'+k))g('p-'+k).classList.toggle('hd',!on);
+    if(on&&!activeSpk)activeSpk=t;
+  }
+  if(g('c-net')){
+    g('c-net').classList.toggle('hd',!(isCfg&&activeSpk));
+    if(activeSpk&&g('net-title'))g('net-title').textContent=activeSpk;
+  }
+  const ul=g('modlist');
+  if(!ul)return;
+  ul.innerHTML='';
+  const items=(d.items&&d.items.length)?d.items.slice():(d.modules||[]).map(n=>({name:n,loaded:true,enabled:true,on_usb:false,speaker_proto:false,kind:'other'}));
   if(!items.length){ul.innerHTML='<li>None present</li>';return;}
+  items.forEach(it=>{if(!it.kind)it.kind=it.speaker_proto?'speaker':'other';});
+  items.sort((a,b)=>(KIND_RANK[a.kind]??3)-(KIND_RANK[b.kind]??3)||modLabel(a.name).localeCompare(modLabel(b.name)));
   for(const m of items){
     const li=document.createElement('li');
     const nm=document.createElement('span');
-    nm.textContent=m.name;
-    if(m.speaker_proto){
-      const b=document.createElement('span');b.className='bdg';b.textContent='Speaker';nm.append(b);
-    }else if(!m.on_usb){
-      const b=document.createElement('span');b.className='bdg';b.textContent='RAM';nm.append(b);
-    }
+    nm.textContent=modLabel(m.name);
     const ctl=document.createElement('div');ctl.className='modctl';
+    if(KIND_LBL[m.kind]){
+      const b=document.createElement('span');b.className=KIND_CLS[m.kind]||'bdg';b.textContent=KIND_LBL[m.kind];ctl.append(b);
+    }
+    if(!m.on_usb){
+      const b=document.createElement('span');b.className='bdg';b.textContent='RAM';ctl.append(b);
+    }
     const sw=document.createElement('label');sw.className='sw';sw.title=d.usb_mounted?(m.on_usb?'Enable at boot (/pmods vs /pmods-disabled)':'Not stored on USB'):'USB not mounted';
     const chk=document.createElement('input');chk.type='checkbox';chk.checked=!!m.enabled;
     chk.disabled=!d.usb_mounted||!m.on_usb;
     chk.onchange=()=>post('/api/modules/enable',{name:m.name,enable:chk.checked?1:0}).then(loadMods);
     const sl=document.createElement('span');sl.className='sl';
     sw.append(chk,sl);
-    const btn=document.createElement('button');
+    const btn=document.createElement('button');btn.className='modbtn';
     btn.textContent=m.loaded?'Unload':'Load';
     btn.disabled=!m.loaded&&(!d.usb_mounted||!m.on_usb);
     btn.onclick=()=>post(m.loaded?'/api/modules/unload':'/api/modules/load',{name:m.name}).then(loadMods);
@@ -607,17 +636,18 @@ if(pg==='/factory'){
 }else if(pg==='/files'){
   g('nav-files').classList.add('act');
   show(['c-usb','c-now']);
-  refreshCodecs().finally(()=>loadUsb('/',0));
+  refreshCodecs().finally(()=>loadUsb('/media',0));
   const es=new EventSource('/api/events');
   es.onmessage=e=>{try{applyStatus(JSON.parse(e.data));}catch(_){}};
-}else if(pg==='/network'||pg==='/streaming'){
-  g('nav-net').classList.add('act');
+}else if(pg==='/configuration'){
+  g('nav-cfg').classList.add('act');
   show(['c-mod','c-vga']);
   loadMods();
   loadVga();
 }else{
   g('nav-main').classList.add('act');
   show(['c-now','c-aud']);
+  loadMods();
   const es=new EventSource('/api/events');
   es.onmessage=e=>{try{applyStatus(JSON.parse(e.data));}catch(_){}};
 }

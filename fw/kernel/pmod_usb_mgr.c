@@ -279,6 +279,45 @@ static int find_item_idx(const pmod_usb_item_t *items, uint32_t count, const cha
     return -1;
 }
 
+static uint8_t classify_mod_kind(const pmod_mgr_t *mgr, int slot_idx, const char *name)
+{
+    if (pmod_is_speaker_proto(name) || (slot_idx >= 0 && pmod_slot_is_speaker_proto(mgr, slot_idx)))
+        return PMOD_KIND_SPEAKER;
+
+    if (mgr && slot_idx >= 0) {
+        for (int c = 0; c < (int)PMOD_MAX_CODECS; c++) {
+            if (mgr->codecs[c].active && (int)mgr->codecs[c].slot_idx == slot_idx)
+                return PMOD_KIND_CODEC;
+        }
+        for (int p = 0; p < (int)PMOD_MAX_PROTOS; p++) {
+            if (mgr->protos[p].active && (int)mgr->protos[p].slot_idx == slot_idx)
+                return PMOD_KIND_STREAM;
+        }
+    }
+
+    char base[32];
+    strip_pmod_ext(name, base, sizeof(base));
+    if (u_eq_ci(base, "icecast"))
+        return PMOD_KIND_STREAM;
+    if (u_eq_ci(base, "flac") || u_eq_ci(base, "mp3") || u_eq_ci(base, "opus") ||
+        u_eq_ci(base, "vorbis") || u_eq_ci(base, "maxmod") || u_eq_ci(base, "sample_codec"))
+        return PMOD_KIND_CODEC;
+    return PMOD_KIND_OTHER;
+}
+
+static void fill_usb_item(const pmod_mgr_t *mgr, pmod_usb_item_t *it, const char *name,
+                          int sl, uint8_t enabled, uint8_t on_usb, uint32_t size)
+{
+    u_copy(it->name, sizeof(it->name), name);
+    it->loaded        = (sl >= 0) ? 1u : 0u;
+    it->enabled       = enabled;
+    it->on_usb        = on_usb;
+    it->speaker_proto = (uint8_t)((pmod_is_speaker_proto(name) ||
+                                   (sl >= 0 && pmod_slot_is_speaker_proto(mgr, sl))) ? 1u : 0u);
+    it->kind          = classify_mod_kind(mgr, sl, name);
+    it->size          = size;
+}
+
 uint32_t pmod_usb_list(pmod_usb_ctx_t *ctx, pmod_usb_item_t *out, uint32_t max_out)
 {
     if (!ctx || !ctx->mgr || !out || max_out == 0u)
@@ -291,14 +330,7 @@ uint32_t pmod_usb_list(pmod_usb_ctx_t *ctx, pmod_usb_item_t *out, uint32_t max_o
         if (fat32_list_dir(ctx->fs, PMOD_USB_DIR_ENABLED, scan_pmods_cb, &sc) >= 0) {
             for (uint32_t i = 0u; i < sc.count && count < max_out; i++) {
                 int sl = pmod_is_loaded(ctx->mgr, sc.names[i]);
-                pmod_usb_item_t *it = &out[count++];
-                u_copy(it->name, sizeof(it->name), sc.names[i]);
-                it->loaded        = (sl >= 0) ? 1u : 0u;
-                it->enabled       = 1u;
-                it->on_usb        = 1u;
-                it->speaker_proto = (uint8_t)((pmod_is_speaker_proto(sc.names[i]) ||
-                                               (sl >= 0 && pmod_slot_is_speaker_proto(ctx->mgr, sl))) ? 1u : 0u);
-                it->size          = sc.sizes[i];
+                fill_usb_item(ctx->mgr, &out[count++], sc.names[i], sl, 1u, 1u, sc.sizes[i]);
             }
         }
         sc.count = 0u;
@@ -307,14 +339,7 @@ uint32_t pmod_usb_list(pmod_usb_ctx_t *ctx, pmod_usb_item_t *out, uint32_t max_o
                 if (find_item_idx(out, count, sc.names[i]) >= 0)
                     continue;
                 int sl = pmod_is_loaded(ctx->mgr, sc.names[i]);
-                pmod_usb_item_t *it = &out[count++];
-                u_copy(it->name, sizeof(it->name), sc.names[i]);
-                it->loaded        = (sl >= 0) ? 1u : 0u;
-                it->enabled       = 0u;
-                it->on_usb        = 1u;
-                it->speaker_proto = (uint8_t)((pmod_is_speaker_proto(sc.names[i]) ||
-                                               (sl >= 0 && pmod_slot_is_speaker_proto(ctx->mgr, sl))) ? 1u : 0u);
-                it->size          = sc.sizes[i];
+                fill_usb_item(ctx->mgr, &out[count++], sc.names[i], sl, 0u, 1u, sc.sizes[i]);
             }
         }
     }
@@ -324,13 +349,8 @@ uint32_t pmod_usb_list(pmod_usb_ctx_t *ctx, pmod_usb_item_t *out, uint32_t max_o
             continue;
         if (find_item_idx(out, count, ctx->mgr->slots[i].name) >= 0)
             continue;
-        pmod_usb_item_t *it = &out[count++];
-        u_copy(it->name, sizeof(it->name), ctx->mgr->slots[i].name);
-        it->loaded        = 1u;
-        it->enabled       = 0u;
-        it->on_usb        = 0u;
-        it->speaker_proto = (uint8_t)(pmod_slot_is_speaker_proto(ctx->mgr, i) ? 1u : 0u);
-        it->size          = ctx->mgr->slots[i].mem_size;
+        fill_usb_item(ctx->mgr, &out[count++], ctx->mgr->slots[i].name,
+                      i, 0u, 0u, ctx->mgr->slots[i].mem_size);
     }
     return count;
 }

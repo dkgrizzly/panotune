@@ -237,6 +237,7 @@ static void usb_mount_storage_and_hid(void)
             if (fat32_mount(&g_fs, fat_read_msc, &g_msc) == 0) {
                 fat32_set_write_fn(&g_fs, fat_write_msc);
                 app_log("USB FAT32 MOUNT OK\n");
+                (void)fat32_mkdir(&g_fs, "/media");
                 pmod_usb_autoload(&g_pmod_usb);
             } else {
                 app_log("USB FAT32 MOUNT FAIL\n");
@@ -791,6 +792,8 @@ static int handle_api(const char *method, const char *path, const char *query,
             dir_path[0] = '/';
             dir_path[1] = 0;
         }
+        if (g_fs.mounted && str_eq(dir_path, "/media"))
+            (void)fat32_mkdir(&g_fs, "/media");
         uint32_t p = 0u;
         p = jstr(json_out, p, max_json, "{\"mounted\":");
         p = jstr(json_out, p, max_json, g_fs.mounted ? "true" : "false");
@@ -1114,9 +1117,12 @@ static int handle_api(const char *method, const char *path, const char *query,
         pmod_usb_item_t items[PMOD_USB_MAX_LIST];
         uint32_t icnt = pmod_usb_list(&g_pmod_usb, items, PMOD_USB_MAX_LIST);
         for (uint32_t i = 0u; i < icnt; i++) {
-            if (p + 180u >= max_json)
+            if (p + 200u >= max_json)
                 break;
             if (i) p = jstr(json_out, p, max_json, ",");
+            const char *kstr = (items[i].kind == PMOD_KIND_SPEAKER) ? "speaker" :
+                               (items[i].kind == PMOD_KIND_STREAM)  ? "stream"  :
+                               (items[i].kind == PMOD_KIND_CODEC)   ? "codec"   : "other";
             p = jstr(json_out, p, max_json, "{\"name\":\"");
             p = jesc(json_out, p, max_json, items[i].name);
             p = jstr(json_out, p, max_json, "\",\"loaded\":");
@@ -1127,7 +1133,9 @@ static int handle_api(const char *method, const char *path, const char *query,
             p = jstr(json_out, p, max_json, items[i].on_usb ? "true" : "false");
             p = jstr(json_out, p, max_json, ",\"speaker_proto\":");
             p = jstr(json_out, p, max_json, items[i].speaker_proto ? "true" : "false");
-            p = jstr(json_out, p, max_json, ",\"size\":");
+            p = jstr(json_out, p, max_json, ",\"kind\":\"");
+            p = jstr(json_out, p, max_json, kstr);
+            p = jstr(json_out, p, max_json, "\",\"size\":");
             p = ji32(json_out, p, max_json, (int32_t)items[i].size);
             p = jstr(json_out, p, max_json, "}");
         }

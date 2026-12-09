@@ -787,7 +787,7 @@ static void test_http_net_route_and_timeouts(void)
     };
     http_server_init(&ops);
 
-    /* 1) Repeated GET /network requests without client FIN must not leak FIN_WAIT_2 sockets. */
+    /* 1) Repeated GET /configuration requests without client FIN must not leak FIN_WAIT_2 sockets. */
     for (uint16_t k = 0u; k < 14u; k++) {
         uint16_t port = (uint16_t)(53000u + k);
         uint32_t hseq = 0x50000u + (uint32_t)k * 0x1000u;
@@ -795,7 +795,7 @@ static void test_http_net_route_and_timeouts(void)
         send_host_tcp(hip, dip, port, 80u, hseq++, 0u, 0x02u, 0, 0u);
         assert(g_cap_cnt == 1u && (g_cap[0][47] & 0x12u) == 0x12u);
         uint32_t dseq = rd32be(g_cap[0] + 38);
-        const char *req = "GET /network HTTP/1.1\r\nHost: 192.0.2.199\r\n\r\n";
+        const char *req = "GET /configuration HTTP/1.1\r\nHost: 192.0.2.199\r\n\r\n";
         g_cap_cnt = 0;
         send_host_tcp(hip, dip, port, 80u, hseq, dseq + 1u, 0x18u, req, (uint32_t)strlen(req));
         hseq += (uint32_t)strlen(req);

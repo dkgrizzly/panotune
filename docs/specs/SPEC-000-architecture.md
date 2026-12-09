@@ -55,10 +55,12 @@
 | `REQ-NET-005` | Loadable **Sendspin player module** (`sendspin.pmod`) MUST implement `player@v1` (plus optional `metadata@v1`/`controller@v1`) over WebSocket + mandatory Noise `KKpsk2`, `_sendspin._tcp` mDNS discovery, and 2D Kalman + hardware micro-slip sync passing `Sendspin/conformance`. | M9 |
 | `REQ-NET-006` | Loadable **MPD control server module** (`mpd.pmod`, TCP port 6600) MUST expose standard MPD client protocol control for playback, queue, library, and volume. | M10 |
 
-### Optional VGA Display (`REQ-VGA`)
+### Optional VGA Display & Multi-Board Parity (`REQ-VGA`, `REQ-G2`)
 | ID | Requirement | Target Milestone |
 | :--- | :--- | :--- |
 | `REQ-VGA-001` | Optional text-only VGA controller (`640x480@60Hz`, 4096-color RGB444 palette, up to 32 KB LPDDR-backed or `<= 3 RAMB16` BRAM budget on `THS8135`) MUST display Now Playing, network/protocol status, live VU/spectrum bars, and USB browser, sleeping cleanly when headless. | M7 |
+| `REQ-G2-001` | PanoTune SoC gateware, bootloader, drivers, firmware, Web UI, and `*.pmod` ecosystem MUST port to Panologic G2 hardware with full feature parity against Panologic G1. | M16 |
+| `REQ-G2-002` | Full feature parity between Panologic G1 and Panologic G2 MUST be maintained across all future changes from completion of M16 onward until specified otherwise. | M16+ |
 
 ---
 
@@ -86,7 +88,7 @@ Measured post-MAP/PAR utilization for current SoC gateware (M0–M7 + M9–M11):
 | Offset Range | Size | Contents |
 | :--- | ---: | :--- |
 | `0x000000 – 0x0BFFFF` | 768 KB | XC3S1600E Bitstream (~746 KB uncompressed) |
-| `0x0C0000 – 0x0EFFFF` | 192 KB | LZ4-compressed core firmware + gzipped Web UI (`102,893 B` `net_app.ptfw` with `flac.pmod`, `mp3.pmod`, `opus.pmod`, & `vorbis.pmod` external; only WAV/PCM internal) |
+| `0x0C0000 – 0x0EFFFF` | 192 KB | LZ4-compressed core firmware + gzipped Web UI (`103,867 B` `net_app.ptfw` with `flac.pmod`, `mp3.pmod`, `opus.pmod`, & `vorbis.pmod` external; only WAV/PCM internal) |
 | `0x0F0000 – 0x0FFFFF` | 64 KB | Persistent configuration sector (`PTCF` 32 B V1 network/MAC + backwards-compatible 92 B `PTX2` `/lightshow` LED state presets) |
 
 ### MT46H8M32LFB5-6 Mobile LPDDR (32 MB at `0x4000_0000`, uncached `0x6000_0000`)
@@ -149,3 +151,4 @@ Measured post-MAP/PAR utilization for current SoC gateware (M0–M7 + M9–M11):
 - **M13**: Loadable Ogg Vorbis decoder module (`vorbis.pmod`) via dynamic codec registration
 - **M14**: Local playlists (create, edit, mixed USB paths & URLs) + multi-select checkboxes on recognized USB audio files (`SPEC-011`)
 - **M15**: USB `/pmods` & `/pmods-disabled` module storage, iOS/Android-style enable/disable toggles + temporary `Load`/`Unload` button, and single active speaker protocol enforcement (`SPEC-012`)
+- **M16**: Panologic G2 hardware port with full feature parity, maintained across all subsequent changes (`SPEC-013`)

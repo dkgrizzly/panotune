@@ -423,10 +423,16 @@ int main(void)
     const pmod_usb_item_t *it_snap = find_item(items, cnt, "snapcast.pmod");
     const pmod_usb_item_t *it_send = find_item(items, cnt, "sendspin.pmod");
     const pmod_usb_item_t *it_ice  = find_item(items, cnt, "icecast.pmod");
-    assert(it_snap && it_send && it_ice);
-    assert(it_snap->loaded == 1u && it_snap->enabled == 0u && it_snap->on_usb == 1u && it_snap->speaker_proto == 1u);
-    assert(it_send->loaded == 0u && it_send->enabled == 1u && it_send->on_usb == 1u && it_send->speaker_proto == 1u);
-    assert(it_ice->loaded == 1u && it_ice->enabled == 1u && it_ice->speaker_proto == 0u);
+    const pmod_usb_item_t *it_flac = find_item(items, cnt, "flac.pmod");
+    assert(it_snap && it_send && it_ice && it_flac);
+    assert(it_snap->loaded == 1u && it_snap->enabled == 0u && it_snap->on_usb == 1u &&
+           it_snap->speaker_proto == 1u && it_snap->kind == PMOD_KIND_SPEAKER);
+    assert(it_send->loaded == 0u && it_send->enabled == 1u && it_send->on_usb == 1u &&
+           it_send->speaker_proto == 1u && it_send->kind == PMOD_KIND_SPEAKER);
+    assert(it_ice->loaded == 1u && it_ice->enabled == 1u &&
+           it_ice->speaker_proto == 0u && it_ice->kind == PMOD_KIND_STREAM);
+    assert(it_flac->loaded == 1u && it_flac->enabled == 1u &&
+           it_flac->speaker_proto == 0u && it_flac->kind == PMOD_KIND_CODEC);
     assert(fs_has_file(&fs, "/pmods", "sendspin.pmod", NULL) == 1);
     assert(fs_has_file(&fs, "/pmods-disabled", "snapcast.pmod", NULL) == 1);
 
