@@ -15,6 +15,12 @@ int  vorbis_pmod_init(const pmod_kernel_api_t *api);
 void vorbis_pmod_exit(void);
 
 static int g_log_cpu_seen = 0;
+static int g_test_mono    = 0;
+
+static int m_get_mono(void)
+{
+    return g_test_mono;
+}
 
 static void m_log_puts(const char *s)
 {
@@ -208,6 +214,14 @@ static uint32_t run_stream_decode(const pmod_codec_ops_t *ops, const uint8_t *da
             snprintf(title_out, 64, "%s", info.title);
         if (n > 0) {
             assert(info.sample_rate == exp_sr && info.channels == exp_ch && info.bits == 16u);
+            if (g_test_mono && exp_ch == 2u) {
+                assert(info.is_mono_out == 1u);
+                for (int fi = 0; fi < n; fi++) {
+                    int16_t l = (int16_t)(tmp[fi] & 0xFFFFu);
+                    int16_t r = (int16_t)(tmp[fi] >> 16);
+                    assert(l == r);
+                }
+            }
             assert(out_n + (uint32_t)n <= cap_frames);
             memcpy(out_lr + out_n, tmp, (uint32_t)n * sizeof(uint32_t));
             out_n += (uint32_t)n;
@@ -244,6 +258,7 @@ int main(void)
     pmod_mgr_init(&mgr, m_log_puts);
     mgr.api.codec_scratch      = scratch;
     mgr.api.codec_scratch_size = 2048u * 1024u;
+    mgr.api.stream_get_mono_mode = m_get_mono;
     assert(vorbis_pmod_init(&mgr.api) == 0);
 
     /* 1. Verify FourCC, extensions, and strict OggS+\x01vorbis probe vs Opus/FLAC/WAV/ID3 */
@@ -302,6 +317,15 @@ int main(void)
     printf("[M13] 300K Tags          : frames=%u rms=%.1f title=\"%s\"\n", n_big, rms_big, title);
     assert(n_big == n44 && fabs(rms_big - rms44) < 1.0);
     assert(strcmp(title, "PanoArt - Vorbis300k") == 0);
+
+    /* 6. Verify internal-speaker mono fast-path on stereo Vorbis stream */
+    g_test_mono = 1;
+    double rms_mono = 0.0;
+    uint32_t n_mono = run_stream_decode(ops, g_clip_vorbis_stereo, (uint32_t)sizeof(g_clip_vorbis_stereo),
+                                        44100u, 2u, &rms_mono, title);
+    printf("[M13] Vorbis mono fastpath: frames=%u rms=%.1f\n", n_mono, rms_mono);
+    assert(n_mono == n44 && rms_mono > 4000.0);
+    g_test_mono = 0;
 
     vorbis_pmod_exit();
     free(big_ogg);

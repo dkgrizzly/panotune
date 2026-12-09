@@ -249,6 +249,11 @@ static int flac_cb_decode(const uint8_t *in, uint32_t in_len, int eos,
     g_flac->buf = cur;
     g_flac->len = rem;
     g_flac->pos = 0u;
+    int mono = (g_api &&
+                g_api->api_size >= (uint32_t)(__builtin_offsetof(pmod_kernel_api_t, stream_get_mono_mode) +
+                                              sizeof(g_api->stream_get_mono_mode)) &&
+                g_api->stream_get_mono_mode) ? g_api->stream_get_mono_mode() : 0;
+    g_flac->mono_downmix = (uint8_t)(mono ? 1u : 0u);
     uint32_t cap = (max_frames < FLAC_MAX_BLOCKSIZE) ? max_frames : FLAC_MAX_BLOCKSIZE;
     int n = flac_decode_frame_16b(g_flac, out_lr, cap);
     if (n > 0) {
@@ -257,6 +262,7 @@ static int flac_cb_decode(const uint8_t *in, uint32_t in_len, int eos,
         info_out->channels       = g_flac->channels;
         info_out->bits           = g_flac->bits_per_sample;
         info_out->max_blk_frames = g_flac->max_blocksize;
+        info_out->is_mono_out    = (uint8_t)(mono ? 1u : 0u);
         return n;
     }
 
@@ -284,7 +290,7 @@ static const pmod_codec_ops_t g_flac_codec = {
     .name      = "FLAC",
     .probe     = flac_cb_probe,
     .ops_size  = (uint32_t)sizeof(pmod_codec_ops_t),
-    .flags     = PMOD_CODEC_F_STREAMING,
+    .flags     = PMOD_CODEC_F_STREAMING | PMOD_CODEC_F_MONO_OPT,
     .exts      = "flac,flc,fla",
     .fourccs   = "fLaC,flac,flc",
     .min_probe = 4u,

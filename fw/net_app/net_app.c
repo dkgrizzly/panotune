@@ -15,6 +15,7 @@
 #include "usb_hid.h"
 #include "pmod_loader.h"
 #include "vga_console.h"
+#include "led_fx.h"
 #include "net_stack.h"
 #include "http_server.h"
 #include "stream_engine.h"
@@ -361,7 +362,8 @@ static int get_status_json(char *out, uint32_t max_len, void *ctx)
     p = jstr(out, p, max_len, ",\"bass\":"); p = ji32(out, p, max_len, g_bass);
     p = jstr(out, p, max_len, ",\"treble\":"); p = ji32(out, p, max_len, g_treble);
     p = jstr(out, p, max_len, ",\"route\":\""); p = jstr(out, p, max_len, g_route);
-    p = jstr(out, p, max_len, "\",\"peak_l\":"); p = ji32(out, p, max_len, g_vu_l);
+    p = jstr(out, p, max_len, "\",\"mono\":"); p = jstr(out, p, max_len, stream_get_mono_mode() ? "true" : "false");
+    p = jstr(out, p, max_len, ",\"peak_l\":"); p = ji32(out, p, max_len, g_vu_l);
     p = jstr(out, p, max_len, ",\"peak_r\":"); p = ji32(out, p, max_len, g_vu_r);
     p = jstr(out, p, max_len, ",\"frames\":"); p = ji32(out, p, max_len, (int32_t)stream_get_frames_decoded());
     p = jstr(out, p, max_len, ",\"bytes_in\":"); p = ji32(out, p, max_len, (int32_t)stream_get_bytes_in());
@@ -562,6 +564,7 @@ static void init_pmod_net_api(void)
     ext.net_poll_rx             = net_poll_rx;
     ext.codec_scratch           = (void *)CODEC_SCRATCH_ADDR;
     ext.codec_scratch_size      = CODEC_SCRATCH_SIZE;
+    ext.stream_get_mono_mode    = stream_get_mono_mode;
     pmod_mgr_set_net_api(&g_pmod, &ext);
 }
 
@@ -712,6 +715,87 @@ static void update_vga_display(uint32_t ms_now)
     vga_render_ui(&vs);
 }
 
+static int ls_hex_nib(char c)
+{
+    if (c >= '0' && c <= '9') return (int)(c - '0');
+    if (c >= 'a' && c <= 'f') return (int)(10 + c - 'a');
+    if (c >= 'A' && c <= 'F') return (int)(10 + c - 'A');
+    return -1;
+}
+
+static int parse_hex_color(const char *s, uint8_t *r, uint8_t *g, uint8_t *b)
+{
+    if (!s) return -1;
+    if (s[0] == '#') s++;
+    for (int i = 0; i < 6; i++) {
+        if (ls_hex_nib(s[i]) < 0) return -1;
+    }
+    if (s[6] != 0) return -1;
+    *r = (uint8_t)((ls_hex_nib(s[0]) << 4) | ls_hex_nib(s[1]));
+    *g = (uint8_t)((ls_hex_nib(s[2]) << 4) | ls_hex_nib(s[3]));
+    *b = (uint8_t)((ls_hex_nib(s[4]) << 4) | ls_hex_nib(s[5]));
+    return 0;
+}
+
+static led_state_t get_cur_led_state(void)
+{
+    if (!net_is_ready())
+        return LED_STATE_NET_DOWN;
+    if (!g_wm_ok)
+        return LED_STATE_ERROR;
+    stream_state_t st = stream_get_state();
+    if (st == STREAM_PLAYING)   return LED_STATE_PLAYING;
+    if (st == STREAM_BUFFERING) return LED_STATE_BUFFERING;
+    if (st == STREAM_PAUSED)    return LED_STATE_PAUSED;
+    return LED_STATE_IDLE;
+}
+
+static int get_lightshow_json(char *out, uint32_t max_len, int saved_flag)
+{
+    led_state_cfg_t st[LED_STATE_COUNT];
+    led_fx_get_states(st);
+    uint32_t now_ms = net_now_ms();
+    int prev = led_fx_get_preview_state(now_ms);
+    uint32_t p = jstr(out, 0u, max_len, "{\"ok\":true,\"hw_pwm\":");
+    p = jstr(out, p, max_len, led_fx_has_hw_pwm() ? "true" : "false");
+    p = jstr(out, p, max_len, ",\"active_state\":\"");
+    p = jstr(out, p, max_len, led_fx_state_name(get_cur_led_state()));
+    p = jstr(out, p, max_len, "\",\"preview\":\"");
+    p = jstr(out, p, max_len, (prev >= 0) ? led_fx_state_name((led_state_t)prev) : "");
+    if (saved_flag >= 0) {
+        p = jstr(out, p, max_len, "\",\"saved\":");
+        p = jstr(out, p, max_len, saved_flag ? "true" : "false");
+    } else {
+        p = jstr(out, p, max_len, "\"");
+    }
+    p = jstr(out, p, max_len, ",\"presets\":[");
+    for (uint32_t i = 0u; i < LED_PRESET_COUNT; i++) {
+        if (i) p = jstr(out, p, max_len, ",");
+        p = jstr(out, p, max_len, "\"");
+        p = jstr(out, p, max_len, led_fx_preset_name((led_preset_t)i));
+        p = jstr(out, p, max_len, "\"");
+    }
+    p = jstr(out, p, max_len, "],\"states\":[");
+    for (uint32_t i = 0u; i < LED_STATE_COUNT; i++) {
+        if (i) p = jstr(out, p, max_len, ",");
+        p = jstr(out, p, max_len, "{\"name\":\"");
+        p = jstr(out, p, max_len, led_fx_state_name((led_state_t)i));
+        p = jstr(out, p, max_len, "\",\"preset\":\"");
+        p = jstr(out, p, max_len, led_fx_preset_name((led_preset_t)st[i].preset));
+        p = jstr(out, p, max_len, "\",\"color\":\"#");
+        p = jhex(out, p, max_len, st[i].r, 2);
+        p = jhex(out, p, max_len, st[i].g, 2);
+        p = jhex(out, p, max_len, st[i].b, 2);
+        p = jstr(out, p, max_len, "\",\"r\":"); p = ji32(out, p, max_len, st[i].r);
+        p = jstr(out, p, max_len, ",\"g\":"); p = ji32(out, p, max_len, st[i].g);
+        p = jstr(out, p, max_len, ",\"b\":"); p = ji32(out, p, max_len, st[i].b);
+        p = jstr(out, p, max_len, ",\"scale\":"); p = ji32(out, p, max_len, st[i].scale);
+        p = jstr(out, p, max_len, ",\"bright\":"); p = ji32(out, p, max_len, st[i].bright);
+        p = jstr(out, p, max_len, "}");
+    }
+    return (int)jstr(out, p, max_len, "]}");
+}
+
 static int handle_api(const char *method, const char *path, const char *query,
                       const uint8_t *body, uint32_t body_len,
                       int *status_code_out, char *json_out, uint32_t max_json, void *ctx)
@@ -859,12 +943,15 @@ static int handle_api(const char *method, const char *path, const char *query,
             if (str_eq(rt, "hp")) {
                 (void)wm8750_set_route(WM8750_ROUTE_HEADPHONE);
                 (void)jstr(g_route, 0u, sizeof(g_route), "hp");
+                stream_set_mono_mode(0);
             } else if (str_eq(rt, "spk")) {
                 (void)wm8750_set_route(WM8750_ROUTE_SPEAKER);
                 (void)jstr(g_route, 0u, sizeof(g_route), "spk");
+                stream_set_mono_mode(1);
             } else {
                 (void)wm8750_set_route(WM8750_ROUTE_BOTH);
                 (void)jstr(g_route, 0u, sizeof(g_route), "both");
+                stream_set_mono_mode(0);
             }
         }
         return (int)jstr(json_out, 0u, max_json, "{\"ok\":true}");
@@ -1126,6 +1213,8 @@ static int handle_api(const char *method, const char *path, const char *query,
             nc.static_mask = ipv;
         if (http_json_get_str(jb, "gw", sbuf, sizeof(sbuf)) >= 7 && net_parse_ipv4(sbuf, &ipv) == 0)
             nc.static_gw = ipv;
+        led_fx_get_states(nc.led_states);
+        nc.ext_flags |= PTCF_EXT_F_LED;
         int rc = ptcf_save(&nc, dry);
         if (rc != 0) {
             *status_code_out = 400;
@@ -1188,6 +1277,82 @@ static int handle_api(const char *method, const char *path, const char *query,
         p = jstr(json_out, p, max_json, ",\"spr_2x\":");
         p = jstr(json_out, p, max_json, vga_is_spr_2x() ? "true" : "false");
         return (int)jstr(json_out, p, max_json, "}");
+    }
+
+    if (str_eq(method, "GET") && str_eq(path, "/api/lightshow"))
+        return get_lightshow_json(json_out, max_json, -1);
+
+    if (str_eq(method, "POST") && str_eq(path, "/api/lightshow")) {
+        int32_t v = 0;
+        if (http_json_get_int(jb, "reset", &v) == 0 && v != 0)
+            led_fx_reset_defaults();
+
+        char sname[24] = "";
+        if (http_json_get_str(jb, "state", sname, sizeof(sname)) > 0) {
+            int st_idx = led_fx_parse_state(sname);
+            if (st_idx < 0) {
+                *status_code_out = 400;
+                return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"bad_state\"}");
+            }
+            led_state_cfg_t cur_st[LED_STATE_COUNT];
+            led_fx_get_states(cur_st);
+            led_state_cfg_t cfg = cur_st[st_idx];
+            char pstr[24] = "";
+            if (http_json_get_str(jb, "preset", pstr, sizeof(pstr)) > 0) {
+                int pr = led_fx_parse_preset(pstr);
+                if (pr < 0) {
+                    *status_code_out = 400;
+                    return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"bad_preset\"}");
+                }
+                cfg.preset = (uint8_t)pr;
+            } else if (http_json_get_int(jb, "preset", &v) == 0 && v >= 0 && v < (int32_t)LED_PRESET_COUNT) {
+                cfg.preset = (uint8_t)v;
+            }
+            char cstr[16] = "";
+            if (http_json_get_str(jb, "color", cstr, sizeof(cstr)) >= 6) {
+                uint8_t cr = 0u, cg = 0u, cb = 0u;
+                if (parse_hex_color(cstr, &cr, &cg, &cb) == 0) {
+                    cfg.r = cr; cfg.g = cg; cfg.b = cb;
+                }
+            }
+            if (http_json_get_int(jb, "r", &v) == 0 && v >= 0 && v <= 255) cfg.r = (uint8_t)v;
+            if (http_json_get_int(jb, "g", &v) == 0 && v >= 0 && v <= 255) cfg.g = (uint8_t)v;
+            if (http_json_get_int(jb, "b", &v) == 0 && v >= 0 && v <= 255) cfg.b = (uint8_t)v;
+            if (http_json_get_int(jb, "scale", &v) == 0 && v >= 0 && v <= 255) cfg.scale = (uint8_t)v;
+            if (http_json_get_int(jb, "bright", &v) == 0 && v >= 0 && v <= 255) cfg.bright = (uint8_t)v;
+            (void)led_fx_set_state((led_state_t)st_idx, &cfg);
+        }
+
+        char pv[24] = "";
+        if (http_json_get_str(jb, "preview", pv, sizeof(pv)) >= 0) {
+            int p_st = (pv[0] == 0 || str_eq(pv, "none") || str_eq(pv, "off")) ? -1 : led_fx_parse_state(pv);
+            led_fx_set_preview(p_st, net_now_ms(), 6000u);
+        }
+
+        int saved = -1;
+        if (http_json_get_int(jb, "save", &v) == 0 && v != 0) {
+            panotune_cfg_t nc;
+            if (g_cfg_valid) {
+                nc = g_cfg;
+            } else {
+                memset(&nc, 0, sizeof(nc));
+                net_get_mac(nc.mac);
+            }
+            led_fx_get_states(nc.led_states);
+            nc.ext_flags |= PTCF_EXT_F_LED;
+            int rc = ptcf_save(&nc, 0);
+            if (rc != 0) {
+                *status_code_out = 400;
+                uint32_t p = jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"flash_err\",\"rc\":");
+                p = ji32(json_out, p, max_json, rc);
+                return (int)jstr(json_out, p, max_json, "}");
+            }
+            if (ptcf_load(&g_cfg) == 0)
+                g_cfg_valid = 1;
+            saved = 1;
+        }
+        led_fx_tick(net_now_ms(), get_cur_led_state(), (g_vu_l > g_vu_r) ? g_vu_l : g_vu_r);
+        return get_lightshow_json(json_out, max_json, saved);
     }
 
     if (str_eq(method, "POST") && str_eq(path, "/api/system/reboot")) {
@@ -1591,6 +1756,7 @@ void app_main(void)
         (void)wm8750_set_mute(0);
     }
     stream_init();
+    stream_set_mono_mode(0);
     stream_bind_pmod(&g_pmod);
 
     static const uint8_t default_mac[6] = {0x00u, 0x1Cu, 0x02u, 0xBEu, 0xEFu, 0x99u};
@@ -1600,6 +1766,7 @@ void app_main(void)
 
     (void)spi_flash_wakeup();
     g_cfg_valid = (ptcf_load(&g_cfg) == 0);
+    led_fx_init((g_cfg_valid && ((g_cfg.ext_flags & PTCF_EXT_F_LED) != 0u)) ? g_cfg.led_states : 0);
     if (g_cfg_valid) {
         memcpy(mac, g_cfg.mac, 6u);
         if ((g_cfg.flags & 1u) != 0u && g_cfg.static_ip != 0u) {
@@ -1655,6 +1822,7 @@ void app_main(void)
 
     int announced_ip = 0;
     uint32_t next_vu_ms = net_now_ms();
+    uint32_t next_led_ms = next_vu_ms;
     for (;;) {
         net_poll();
         if (!announced_ip && net_is_ready()) {
@@ -1681,11 +1849,9 @@ void app_main(void)
             update_vga_display(ms_now);
             next_vu_ms = ms_now + 100u;
         }
-
-        uint32_t now = REG_TIME_US_LO;
-        uint32_t led = net_is_ready()
-                       ? (((now >> 19) & 1u) ? LED_GREEN_BIT : 0u)
-                       : (((now >> 18) & 1u) ? LED_BLUE_BIT : 0u);
-        REG_GPIO_OUT = GPIO_BASE_RST_MASK | led;
+        if ((int32_t)(ms_now - next_led_ms) >= 0) {
+            led_fx_tick(ms_now, get_cur_led_state(), (g_vu_l > g_vu_r) ? g_vu_l : g_vu_r);
+            next_led_ms = ms_now + 30u;
+        }
     }
 }

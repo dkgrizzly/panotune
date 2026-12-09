@@ -215,6 +215,17 @@ nav a.act{color:var(--fg);background:#1e293b;border-color:var(--bd)}
     </div>
     <div id="cfgmsg" class="meta"></div>
   </section>
+
+  <section id="c-lightshow" class="card hd" style="grid-column:1 / -1">
+    <h2>LED Lightshow State Mapping</h2>
+    <div id="ls-info" class="meta"></div>
+    <div class="row">
+      <button class="pri" onclick="saveLightshow()">Save to Config Flash</button>
+      <button onclick="resetLightshow()">Reset Defaults</button>
+      <button onclick="post('/api/lightshow',{preview:'none'}).then(loadLightshow)">Stop Preview</button>
+    </div>
+    <div id="ls-rows"></div>
+  </section>
 </div>
 <div id="delmod" class="modbg" role="dialog" aria-modal="true" onclick="if(event.target===this)closeDel()">
   <div class="card modbox">
@@ -449,6 +460,54 @@ async function rebootDev(){
   g('cfgmsg').textContent='Rebooting PanoTune...';
   await post('/api/system/reboot',{});
 }
+const LS_PRESET_LBL={off:'Off',solid:'Solid Color',breathe_slow:'Slow Breathing',breathe_fast:'Fast Breathing',plasma_slow:'Slow Plasma',plasma_fast:'Fast Plasma',candle:'Flickering Candle',blink_slow:'Slow Blink',blink_fast:'Fast Blink',vu_pulse:'Audio VU Pulse'};
+const LS_STATE_LBL={idle:'Idle',buffering:'Buffering',playing:'Playback',paused:'Paused',error:'Error',net_down:'Network Down'};
+async function loadLightshow(){
+  const d=await (await fetch('/api/lightshow')).json();
+  if(!d||!d.ok)return;
+  g('ls-info').textContent='PWM: '+(d.hw_pwm?'6.1 kHz RGB Hardware PWM':'Binary GPIO Fallback')+' | Active State: '+(LS_STATE_LBL[d.active_state]||d.active_state)+(d.preview?' | Preview: '+d.preview:'')+(d.saved?' | Saved to SPI Flash':'');
+  const box=g('ls-rows');box.innerHTML='';
+  const prList=d.presets||Object.keys(LS_PRESET_LBL);
+  for(const st of (d.states||[])){
+    const card=document.createElement('div');
+    card.style.cssText='border-top:1px solid var(--bd);padding:10px 0;margin-top:8px';
+    const hdr=document.createElement('div');hdr.className='row';hdr.style.justifyContent='space-between';
+    const lbl=document.createElement('strong');lbl.textContent=LS_STATE_LBL[st.name]||st.name;
+    const pv=document.createElement('button');pv.textContent='Preview 6s';
+    pv.onclick=()=>post('/api/lightshow',{preview:st.name}).then(loadLightshow);
+    hdr.append(lbl,pv);
+    const ctl=document.createElement('div');ctl.className='row';
+    const sel=document.createElement('select');sel.style.flex='2';
+    for(const p of prList){
+      const o=document.createElement('option');o.value=p;o.textContent=LS_PRESET_LBL[p]||p;
+      if(p===st.preset)o.selected=true;
+      sel.append(o);
+    }
+    const col=document.createElement('input');col.type='color';col.value=st.color||'#0088ff';col.style.width='56px';col.style.padding='2px';
+    const scWrap=document.createElement('label');scWrap.style.flex='1';scWrap.textContent='Scale ('+st.scale+')';
+    const sc=document.createElement('input');sc.type='range';sc.min=0;sc.max=255;sc.value=st.scale;
+    const brWrap=document.createElement('label');brWrap.style.flex='1';brWrap.textContent='Bright ('+st.bright+')';
+    const br=document.createElement('input');br.type='range';br.min=0;br.max=255;br.value=st.bright;
+    scWrap.append(sc);brWrap.append(br);
+    const sendUpd=()=>{
+      scWrap.firstChild.textContent='Scale ('+sc.value+')';
+      brWrap.firstChild.textContent='Bright ('+br.value+')';
+      post('/api/lightshow',{state:st.name,preset:sel.value,color:col.value,scale:+sc.value,bright:+br.value,preview:st.name});
+    };
+    sel.onchange=sendUpd;col.onchange=sendUpd;sc.onchange=sendUpd;br.onchange=sendUpd;
+    ctl.append(sel,col,scWrap,brWrap);
+    card.append(hdr,ctl);
+    box.append(card);
+  }
+}
+async function saveLightshow(){
+  const r=await post('/api/lightshow',{save:1});
+  if(r&&r.ok)loadLightshow();else g('ls-info').textContent='Save failed: '+JSON.stringify(r);
+}
+async function resetLightshow(){
+  const r=await post('/api/lightshow',{reset:1});
+  if(r&&r.ok)loadLightshow();
+}
 const pg=location.pathname;
 const show=ids=>ids.forEach(id=>g(id).classList.remove('hd'));
 fetch('/api/status').then(r=>r.json()).then(applyStatus).catch(()=>{});
@@ -459,6 +518,9 @@ if(pg==='/factory'){
   show(['c-diag']);
   const es=new EventSource('/api/events');
   es.onmessage=e=>{try{applyStatus(JSON.parse(e.data));}catch(_){}};
+}else if(pg==='/lightshow'){
+  show(['c-lightshow']);
+  loadLightshow();
 }else if(pg==='/files'){
   g('nav-files').classList.add('act');
   show(['c-usb','c-now']);

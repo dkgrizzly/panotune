@@ -16,6 +16,12 @@ void     opus_pmod_exit(void);
 uint32_t opus_pmod_stack_peak(void);
 
 static int g_log_cpu_seen = 0;
+static int g_test_mono    = 0;
+
+static int m_get_mono(void)
+{
+    return g_test_mono;
+}
 
 static void m_log_puts(const char *s)
 {
@@ -167,6 +173,14 @@ static uint32_t run_stream_decode(const pmod_codec_ops_t *ops, const uint8_t *da
             snprintf(title_out, 64, "%s", info.title);
         if (n > 0) {
             assert(info.sample_rate == 48000u && info.channels == exp_ch && info.bits == 16u);
+            if (g_test_mono && exp_ch == 2u) {
+                assert(info.is_mono_out == 1u);
+                for (int fi = 0; fi < n; fi++) {
+                    int16_t l = (int16_t)(tmp[fi] & 0xFFFFu);
+                    int16_t r = (int16_t)(tmp[fi] >> 16);
+                    assert(l == r);
+                }
+            }
             assert(out_n + (uint32_t)n <= cap_frames);
             memcpy(out_lr + out_n, tmp, (uint32_t)n * sizeof(uint32_t));
             out_n += (uint32_t)n;
@@ -203,6 +217,7 @@ int main(void)
     pmod_mgr_init(&mgr, m_log_puts);
     mgr.api.codec_scratch      = scratch;
     mgr.api.codec_scratch_size = 512u * 1024u;
+    mgr.api.stream_get_mono_mode = m_get_mono;
     assert(opus_pmod_init(&mgr.api) == 0);
 
     /* 1. Verify FourCC, extensions, and strict OggS+OpusHead vs Vorbis/FLAC/MP3/WAV probe */
@@ -258,7 +273,16 @@ int main(void)
     assert(n_big == n_celt && fabs(rms_big - rms_celt) < 1.0);
     assert(strcmp(title, "PanoArt - Opus300k") == 0);
 
-    /* 5. Clean exit */
+    /* 5. Verify internal-speaker mono fast-path on stereo CELT stream */
+    g_test_mono = 1;
+    double rms_mono = 0.0;
+    uint32_t n_mono = run_stream_decode(ops, g_clip_opus_celt, (uint32_t)sizeof(g_clip_opus_celt),
+                                        2u, &rms_mono, title);
+    printf("[M12c] CELT mono  : frames=%u rms=%.1f\n", n_mono, rms_mono);
+    assert(n_mono == n_celt && rms_mono > 4000.0);
+    g_test_mono = 0;
+
+    /* 6. Clean exit */
     opus_pmod_exit();
     free(big_opus);
     free(scratch);

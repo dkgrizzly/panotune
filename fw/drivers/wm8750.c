@@ -192,3 +192,8 @@ int wm8750_set_route(wm8750_route_t route)
     rc |= wm8750_write_reg(WM_R26_PWR2, pwr2);
     return (rc == 0) ? 0 : -1;
 }
+
+wm8750_route_t wm8750_get_route(void)
+{
+    return g_route;
+}

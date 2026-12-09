@@ -2,16 +2,24 @@
 // PanoTune Milestone 5b Host Unit Test (TCP/IP, mDNS, APIPA, HTTP/SSE, M3U/PLS, SlimProto)
 
 #include <assert.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+#include "panotune_regs.h"
+#include "led_fx.h"
 #include "net_stack.h"
 #include "http_server.h"
 #include "http_chunk.h"
 #include "pmod_loader.h"
 #include "fat32.h"
+
+_Static_assert(offsetof(panotune_cfg_t, mac) == 8u, "mac offset");
+_Static_assert(offsetof(panotune_cfg_t, crc32) == 28u, "crc32 v1 offset");
+_Static_assert(offsetof(panotune_cfg_t, ext_magic) == 32u, "ext_magic offset");
+_Static_assert(sizeof(panotune_cfg_t) == 92u, "panotune_cfg_t size");
 
 typedef struct {
     char     host[96];
@@ -175,6 +183,45 @@ static void test_mdns_icmp_apipa(void)
     assert(net_is_ready());
     uint32_t apipa = net_get_ip();
     assert((apipa >> 16) == 0xA9FEu); // 169.254.x.y
+
+    // 1b) Background DHCP retry while in APIPA mode promotes to DHCP lease
+    g_cap_cnt = 0;
+    net_test_set_time_us(10000u * 1000u);
+    net_poll();
+    assert(g_cap_cnt == 1u);
+    assert(net_is_ready());
+    uint32_t xid = rd32be(g_cap[0] + 42u + 4u);
+    uint8_t bcast_mac[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
+    uint32_t srv_ip  = net_ip4(192, 0, 2, 1);
+    uint32_t lease_ip = net_ip4(192, 0, 2, 77);
+    uint32_t mask_ip = net_ip4(255, 255, 255, 0);
+    for (int step = 0; step < 2; step++) {
+        uint8_t udp_dhcp[8 + 270];
+        memset(udp_dhcp, 0, sizeof(udp_dhcp));
+        wr16be(udp_dhcp + 0, 67u);
+        wr16be(udp_dhcp + 2, 68u);
+        wr16be(udp_dhcp + 4, (uint16_t)sizeof(udp_dhcp));
+        uint8_t *bp = udp_dhcp + 8u;
+        bp[0] = 2u; bp[1] = 1u; bp[2] = 6u;
+        wr32be(bp + 4, xid);
+        wr32be(bp + 16, lease_ip);
+        memcpy(bp + 28, DUT_MAC, 6);
+        wr32be(bp + 236, 0x63825363u);
+        uint32_t o = 240u;
+        bp[o++] = 53u; bp[o++] = 1u; bp[o++] = (uint8_t)(step == 0 ? 2u : 5u);
+        bp[o++] = 54u; bp[o++] = 4u; wr32be(bp + o, srv_ip);  o += 4u;
+        bp[o++] = 1u;  bp[o++] = 4u; wr32be(bp + o, mask_ip); o += 4u;
+        bp[o++] = 3u;  bp[o++] = 4u; wr32be(bp + o, srv_ip);  o += 4u;
+        bp[o++] = 255u;
+        add_l4_csum(srv_ip, 0xFFFFFFFFu, 17u, udp_dhcp, (uint32_t)sizeof(udp_dhcp), 6u);
+        uint8_t rx_dhcp[350];
+        uint32_t dlen = build_eth_ip_l4(rx_dhcp, HOST_MAC, bcast_mac, srv_ip, 0xFFFFFFFFu, 17u,
+                                        udp_dhcp, (uint32_t)sizeof(udp_dhcp));
+        net_test_inject_rx(rx_dhcp, dlen);
+        net_poll();
+    }
+    assert(net_get_ip() == lease_ip);
+    assert(net_is_ready());
 
     // 2) Static/boot IP + mDNS query for panotune.local + ICMP Echo
     g_cap_cnt = 0;
@@ -340,9 +387,9 @@ static void test_http_tcp_and_sse(void)
     }
     assert(saw_ok == 1);
 
-    // GET /files, GET /factory, and GET /diag must all serve gzipped Web UI (200 OK + Content-Encoding: gzip)
-    const char *ui_paths[3] = {"/files", "/factory", "/diag"};
-    for (int up = 0; up < 3; up++) {
+    // GET /files, GET /factory, GET /diag, and GET /lightshow must all serve gzipped Web UI (200 OK + Content-Encoding: gzip)
+    const char *ui_paths[4] = {"/files", "/factory", "/diag", "/lightshow"};
+    for (int up = 0; up < 4; up++) {
         g_cap_cnt = 0;
         uint16_t sp = (uint16_t)(51240u + up);
         uint32_t qs = 0x30000u + (uint32_t)up * 0x1000u;
@@ -883,8 +930,34 @@ static void test_mdns_dnssd_compressed_ptr(void)
     assert(g_cap_cnt == 3u);
 }
 
+static void test_led_fx_presets(void)
+{
+    led_fx_init(0);
+    assert(led_fx_has_hw_pwm() == 1);
+    assert(led_fx_parse_state("idle") == LED_STATE_IDLE);
+    assert(led_fx_parse_state("playback") == LED_STATE_PLAYING);
+    assert(led_fx_parse_preset("plasma_slow") == LED_PRESET_PLASMA_SLOW);
+    assert(led_fx_parse_preset("candle") == LED_PRESET_CANDLE);
+
+    for (uint32_t p = 0u; p < LED_PRESET_COUNT; p++) {
+        led_state_cfg_t cfg = { (uint8_t)p, 0xFFu, 0x80u, 0x40u, 160u, 220u, {0, 0} };
+        uint8_t r0 = 0, g0 = 0, b0 = 0, r1 = 0, g1 = 0, b1 = 0;
+        led_fx_eval(&cfg, 0u, 1000u, &r0, &g0, &b0);
+        led_fx_eval(&cfg, 950u, 24000u, &r1, &g1, &b1);
+        if (p == LED_PRESET_OFF) {
+            assert(r0 == 0u && g0 == 0u && b0 == 0u);
+        } else {
+            assert((r0 | g0 | b0 | r1 | g1 | b1) != 0u);
+        }
+    }
+    led_fx_set_preview(LED_STATE_ERROR, 1000u, 2000u);
+    assert(led_fx_get_preview_state(2000u) == LED_STATE_ERROR);
+    assert(led_fx_get_preview_state(3000u) == -1);
+}
+
 int main(void)
 {
+    test_led_fx_presets();
     test_mdns_icmp_apipa();
     test_mdns_dnssd_compressed_ptr();
     test_http_tcp_and_sse();

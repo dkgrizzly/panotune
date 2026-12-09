@@ -60,11 +60,14 @@ Zero-wait scratchpad (`0x3000_0000`, 16 KB) is owned exclusively by the active c
 | `GET /network` | Gzip-compressed Web UI Network & Modules page (`GET /streaming` alias, linked in header `<nav>`): Runtime `.pmod` upload/unload and dynamic Network Streaming panels (`.hd` hidden unless the matching `.pmod` proto is active in `/api/modules`) |
 | `GET /files` | Gzip-compressed Web UI USB Files page (linked in UI header): FAT32 directory browser & track playback + Now Playing controls |
 | `GET /diag` | Gzip-compressed Web UI Diagnostics page (unlisted URL): Live stereo VU meters (`peak_l`, `peak_r`), decoded `Frames`, `Underruns`, and `RX Drops` |
+| `GET /lightshow` | Gzip-compressed Web UI Lightshow page (unlisted URL): Map 6 system states (`idle`, `buffering`, `playing`, `paused`, `error`, `net_down`) across 10 RGB presets (`off`, `solid`, `breathe_slow`, `breathe_fast`, `plasma_slow`, `plasma_fast`, `candle`, `blink_slow`, `blink_fast`, `vu_pulse`), with live editing, 6s preview, and `PTCF`+`PTX2` SPI save |
 | `GET /factory` | Gzip-compressed Web UI Factory Config page (unlisted URL): SPI Flash `PTCF` MAC/static-IP editor & Reboot |
-| `GET /api/status` | JSON telemetry: IP, MAC, state, protocol, codec, rate, title, url, vol, mute, bass, treble, route, 100 ms sampled & cleared VU peaks (`peak_l`, `peak_r`), underruns, `rx_drops`, bytes, frames |
+| `GET /api/status` | JSON telemetry: IP, MAC, state, protocol, codec, rate, title, url, vol, mute, bass, treble, route, `mono` (`true` when `route=spk`), 100 ms sampled & cleared VU peaks (`peak_l`, `peak_r`), underruns, `rx_drops`, bytes, frames |
 | `GET /api/events` | Server-Sent Events (`text/event-stream`), pushing status JSON on connect & every ~200 ms (capped at 2 concurrent SSE streams; oldest closes on overflow) |
 | `POST /api/transport` | JSON `{"action":"play"|"pause"|"stop"}` |
-| `POST /api/audio` | JSON fields `volume` (`0..100`), `mute` (`0|1`), `bass` (`-6..+6`), `treble` (`-6..+6`), `route` (`both|hp|spk`) |
+| `POST /api/audio` | JSON fields `volume` (`0..100`), `mute` (`0|1`), `bass` (`-6..+6`), `treble` (`-6..+6`), `route` (`both|hp|spk`; `spk` activates speaker mono downmix + `PMOD_CODEC_F_MONO_OPT` fast-paths for `MP3 46.8%`, `Vorbis 47.0%`, `Opus 73.0%` live G1) |
+| `GET /api/lightshow` | Returns hardware PWM capability (`hw_pwm`) and per-state LED preset/RGB/scale/brightness configuration |
+| `POST /api/lightshow` | Updates live state mapping, triggers 6s preset preview (`action:"preview"`), resets defaults (`action:"reset"`), or saves backwards-compatible `PTCF`+`PTX2` (`92 B`) config to SPI flash (`action:"save"`) |
 | `GET /api/usb/files` | JSON directory listing (`?path=/...&rescan=1`) with `mounted`, `devs`, `blocks`, `vendor`, `entries`, and `files` |
 | `POST /api/usb/play` | Start playback of selected FAT32 path or `builtin` clip |
 | `POST /api/usb/delete` | Recursively delete the specified FAT32 file or folder (`{"path":"/..."};` blocks root `/`) |
@@ -79,10 +82,10 @@ Zero-wait scratchpad (`0x3000_0000`, 16 KB) is owned exclusively by the active c
 | `POST /api/vga` | JSON `{"mode":"auto"\|"on"\|"off"\|"bars"}` and/or `{"spr_2x":0\|1}` — switch optional VGA mode or `2×2` sprite scaling |
 | `POST /api/vga/art` | Raw RGB565 album art sprite upload (`32,768 B` for `128×128` 2×2 scaled, `131,072 B` for native `256×256`, or `0 B` empty body to restore procedural PanoTune artwork) |
 | `GET /api/config` | Current `PTCF` MAC/flags/static IP/mask/gw, valid CRC status, and SPI flash `res`/`rdid`/`rdsr` |
-| `POST /api/config/factory` | JSON `{"mac":"00:1C:02:BE:EF:99","flags":0,"ip":"...","mask":"...","gw":"..."}` (supports `?dry_run=1`) |
+| `POST /api/config/factory` | JSON `{"mac":"00:1C:02:BE:EF:99","flags":0,"ip":"...","mask":"...","gw":"..."}` (supports `?dry_run=1`, preserves `PTX2` extended LED config across `PTCF` V1+V2 saves and legacy V1-only flash sectors on load) |
 | `POST /api/system/reboot` | Schedule clean SoC soft reset (`REG_SOFT_RESET`) after HTTP response completes |
 
-Socket lifecycle protections: `net_stack.c` bounds `TCP_FIN_WAIT_2` sockets with a 2 s `tw_deadline_ms` expiry and reclaims them alongside `TCP_TIME_WAIT`, derives monotonic 32-bit `net_now_ms()` milliseconds from the hardware-latched 64-bit `REG_TIME_US_LO`/`REG_TIME_US_HI` timer (preventing 71.58-minute rollover stalls in TCP timers, VU polling, and 10 Hz VGA refreshes), while `http_server.c` times out idle `HCONN_RECV_HDR` connections after 5 s and caps concurrent SSE connections at 2.
+Socket lifecycle protections: `net_stack.c` bounds `TCP_FIN_WAIT_2` sockets with a 2 s `tw_deadline_ms` expiry and reclaims them alongside `TCP_TIME_WAIT`, retries DHCP in the background while operating on deterministic APIPA (`169.254.x.y`), derives monotonic 32-bit `net_now_ms()` milliseconds from the hardware-latched 64-bit `REG_TIME_US_LO`/`REG_TIME_US_HI` timer (preventing 71.58-minute rollover stalls in TCP timers, VU polling, and 10 Hz VGA refreshes), while `http_server.c` times out idle `HCONN_RECV_HDR` connections after 5 s and caps concurrent SSE connections at 2.
 
 ---
 

@@ -16,6 +16,7 @@
 
 #define PMOD_CODEC_F_WHOLE_FILE (1u << 0)
 #define PMOD_CODEC_F_STREAMING  (1u << 1)
+#define PMOD_CODEC_F_MONO_OPT   (1u << 2)
 
 typedef struct __attribute__((packed)) {
     uint32_t magic;
@@ -34,6 +35,8 @@ typedef struct {
     uint32_t consumed;
     uint32_t max_blk_frames;
     char     title[64];
+    uint8_t  is_mono_out;
+    uint8_t  reserved_mono[3];
 } pmod_codec_info_t;
 
 typedef struct {
@@ -129,6 +132,7 @@ typedef struct {
     void     (*net_poll_rx)(void);
     void    *codec_scratch;
     uint32_t codec_scratch_size;
+    int      (*stream_get_mono_mode)(void);
 } pmod_kernel_api_t;
 
 typedef struct {

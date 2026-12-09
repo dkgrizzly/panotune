@@ -230,8 +230,16 @@ int mapping_inverse(vorbis_dsp_state *vd,vorbis_info_mapping *info){
 
   /* transform the PCM data; takes PCM vector, vb; modifies PCM vector */
   /* only MDCT right now.... */
-  for(i=0;i<vi->channels;i++)
-    mdct_backward(n,vd->work[i]);
+  if(vi->channels==2 && vd->mono_downmix){
+    ogg_int32_t *w0=vd->work[0];
+    ogg_int32_t *w1=vd->work[1];
+    for(j=0;j<n/2;j++)
+      w0[j]=(w0[j]>>1)+(w1[j]>>1);
+    mdct_backward(n,w0);
+  }else{
+    for(i=0;i<vi->channels;i++)
+      mdct_backward(n,vd->work[i]);
+  }
 
   //for(j=0;j<vi->channels;j++)
   //_analysis_output("imdct",seq+j,vb->pcm[j],-24,n,0,0);

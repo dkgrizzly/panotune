@@ -136,13 +136,24 @@ int vorbis_dsp_pcmout(vorbis_dsp_state *v,ogg_int16_t *pcm,int samples){
     if(pcm){
       int i;
       if(n>samples)n=samples;
-      for(i=0;i<vi->channels;i++)
-	mdct_unroll_lap(ci->blocksizes[0],ci->blocksizes[1],
-			v->lW,v->W,v->work[i],v->mdctright[i],
-			_vorbis_window(ci->blocksizes[0]>>1),
-			_vorbis_window(ci->blocksizes[1]>>1),
-			pcm+i,vi->channels,
-			v->out_begin,v->out_begin+n);
+      if(vi->channels==2 && v->mono_downmix){
+        mdct_unroll_lap(ci->blocksizes[0],ci->blocksizes[1],
+                        v->lW,v->W,v->work[0],v->mdctright[0],
+                        _vorbis_window(ci->blocksizes[0]>>1),
+                        _vorbis_window(ci->blocksizes[1]>>1),
+                        pcm,2,
+                        v->out_begin,v->out_begin+n);
+        for(i=0;i<n;i++)
+          pcm[i*2+1]=pcm[i*2];
+      }else{
+        for(i=0;i<vi->channels;i++)
+          mdct_unroll_lap(ci->blocksizes[0],ci->blocksizes[1],
+                          v->lW,v->W,v->work[i],v->mdctright[i],
+                          _vorbis_window(ci->blocksizes[0]>>1),
+                          _vorbis_window(ci->blocksizes[1]>>1),
+                          pcm+i,vi->channels,
+                          v->out_begin,v->out_begin+n);
+      }
     }
     return(n);
   }
@@ -212,7 +223,8 @@ int vorbis_dsp_synthesis(vorbis_dsp_state *vd,ogg_packet *op,int decodep){
   /* shift information we still need from last window */
   vd->lW=vd->W;
   vd->W=ci->mode_param[mode].blockflag;
-  for(i=0;i<vi->channels;i++)
+  int sh_ch=(vi->channels==2 && vd->mono_downmix)?1:vi->channels;
+  for(i=0;i<sh_ch;i++)
     mdct_shift_right(ci->blocksizes[vd->lW],vd->work[i],vd->mdctright[i]);
   
   if(vd->W){

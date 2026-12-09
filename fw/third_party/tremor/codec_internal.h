@@ -50,6 +50,7 @@ struct vorbis_dsp_state{
   ogg_int64_t granulepos;
   ogg_int64_t sequence;
   ogg_int64_t sample_count;
+  int         mono_downmix;
 
 };
 

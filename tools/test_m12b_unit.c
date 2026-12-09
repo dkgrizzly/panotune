@@ -15,6 +15,12 @@ int  mp3_pmod_init(const pmod_kernel_api_t *api);
 void mp3_pmod_exit(void);
 
 static int g_log_cpu_seen = 0;
+static int g_test_mono    = 0;
+
+static int m_get_mono(void)
+{
+    return g_test_mono;
+}
 
 static void m_log_puts(const char *s)
 {
@@ -52,6 +58,7 @@ int main(void)
     /* 1. Initialize mp3.pmod via kernel API & check registration/exts/fourccs/probe */
     pmod_mgr_t mgr;
     pmod_mgr_init(&mgr, m_log_puts);
+    mgr.api.stream_get_mono_mode = m_get_mono;
     assert(mp3_pmod_init(&mgr.api) == 0);
 
     const pmod_codec_ops_t *ops = pmod_codec_find_by_fourcc(&mgr, "mp3");
@@ -127,6 +134,48 @@ int main(void)
     assert(out_n == ref_n);
     assert(memcmp(out_lr, ref_lr, ref_n * sizeof(uint32_t)) == 0);
     assert(g_log_cpu_seen == 1);
+
+    /* 3. Verify internal-speaker mono fast-path (L == R + mono->stereo mid-stream transition) */
+    assert(ops->init(0u, 0u, 0u) == 0);
+    g_test_mono = 1;
+    out_n = 0u; feed_pos = 0u; win_fill = 0u;
+    for (int guard = 0; guard < 1000; guard++) {
+        while (win_fill < sizeof(win) && feed_pos < raw_len) {
+            uint32_t chunk = raw_len - feed_pos;
+            if (chunk > 2048u) chunk = 2048u;
+            if (chunk > sizeof(win) - win_fill) chunk = (uint32_t)(sizeof(win) - win_fill);
+            memcpy(win + win_fill, raw_mp3 + feed_pos, chunk);
+            win_fill += chunk;
+            feed_pos += chunk;
+        }
+        int eos = (feed_pos >= raw_len) ? 1 : 0;
+        pmod_codec_info_t info;
+        memset(&info, 0, sizeof(info));
+        static uint32_t tmp_m[4096];
+        /* Toggle back to stereo halfway through to cover ch1 state clear */
+        if (out_n >= ref_n / 2u) g_test_mono = 0;
+        int n = ops->decode(win, win_fill, eos, tmp_m, 4096u, &info);
+        assert(n >= 0);
+        if (n > 0) {
+            if (g_test_mono == 1) {
+                assert(info.is_mono_out == 1u);
+                for (int fi = 0; fi < n; fi++) {
+                    int16_t l = (int16_t)(tmp_m[fi] & 0xFFFFu);
+                    int16_t r = (int16_t)(tmp_m[fi] >> 16);
+                    assert(l == r);
+                }
+            }
+            out_n += (uint32_t)n;
+        }
+        if (info.consumed > 0u) {
+            uint32_t rem = win_fill - info.consumed;
+            if (rem > 0u) memmove(win, win + info.consumed, rem);
+            win_fill = rem;
+        }
+        if (info.is_eof || (eos && win_fill == 0u && n == 0)) break;
+    }
+    assert(out_n == ref_n);
+    g_test_mono = 0;
 
     mp3_pmod_exit();
     free(big_mp3);

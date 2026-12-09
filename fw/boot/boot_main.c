@@ -262,11 +262,11 @@ static void load_mac_from_flash(uint8_t mac[6])
 {
     panotune_cfg_t cfg;
     uint8_t *bytes = (uint8_t *)&cfg;
-    spi_read_buf(PTCF_FLASH_OFFSET, bytes, sizeof(cfg));
+    spi_read_buf(PTCF_FLASH_OFFSET, bytes, PTCF_V1_SIZE);
 
     if (cfg.magic == PTCF_MAGIC &&
         cfg.version == PTCF_VERSION &&
-        crc32_ieee(bytes, sizeof(cfg) - 4u) == cfg.crc32) {
+        crc32_ieee(bytes, PTCF_V1_SIZE - 4u) == cfg.crc32) {
         for (uint32_t i = 0; i < 6u; i++)
             mac[i] = cfg.mac[i];
         return;

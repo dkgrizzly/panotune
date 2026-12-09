@@ -124,20 +124,31 @@ static int flash_wait_ready(uint32_t timeout_us)
     }
 }
 
+_Static_assert(sizeof(panotune_cfg_t) == 92u, "panotune_cfg_t size mismatch");
+
 int ptcf_load(panotune_cfg_t *cfg)
 {
     if (!cfg)
         return -1;
     if (!g_flash_woken)
         (void)spi_flash_wakeup();
-    spi_flash_read(PTCF_FLASH_OFFSET, (uint8_t *)cfg, (uint32_t)sizeof(*cfg));
+    uint8_t *bytes = (uint8_t *)cfg;
+    spi_flash_read(PTCF_FLASH_OFFSET, bytes, (uint32_t)sizeof(*cfg));
     if (cfg->magic != PTCF_MAGIC || cfg->version != PTCF_VERSION)
         return -2;
-    uint32_t c = spi_flash_crc32((const uint8_t *)cfg, (uint32_t)(sizeof(*cfg) - 4u));
+    uint32_t c = spi_flash_crc32(bytes, PTCF_V1_SIZE - 4u);
     if (c != cfg->crc32)
         return -3;
     if (!ptcf_validate_mac(cfg->mac))
         return -4;
+
+    uint32_t ext_len = (uint32_t)sizeof(*cfg) - PTCF_V1_SIZE - 4u;
+    if (cfg->ext_magic != PTCF_EXT_MAGIC ||
+        cfg->ext_size != (uint16_t)sizeof(*cfg) ||
+        spi_flash_crc32(bytes + PTCF_V1_SIZE, ext_len) != cfg->ext_crc32) {
+        for (uint32_t i = PTCF_V1_SIZE; i < (uint32_t)sizeof(*cfg); i++)
+            bytes[i] = 0u;
+    }
     return 0;
 }
 
@@ -150,7 +161,15 @@ int ptcf_save(const panotune_cfg_t *cfg_in, int dry_run)
     c.magic     = PTCF_MAGIC;
     c.version   = PTCF_VERSION;
     c.reserved0 = 0u;
-    c.crc32     = spi_flash_crc32((const uint8_t *)&c, (uint32_t)(sizeof(c) - 4u));
+    c.crc32     = spi_flash_crc32((const uint8_t *)&c, PTCF_V1_SIZE - 4u);
+    c.ext_magic = PTCF_EXT_MAGIC;
+    c.ext_size  = (uint16_t)sizeof(c);
+    for (uint32_t i = 0u; i < LED_STATE_COUNT; i++) {
+        c.led_states[i].rsv[0] = 0u;
+        c.led_states[i].rsv[1] = 0u;
+    }
+    c.ext_crc32 = spi_flash_crc32(((const uint8_t *)&c) + PTCF_V1_SIZE,
+                                  (uint32_t)sizeof(c) - PTCF_V1_SIZE - 4u);
 
     if (dry_run)
         return 0;

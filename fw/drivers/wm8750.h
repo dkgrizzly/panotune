@@ -20,6 +20,7 @@ int wm8750_set_volume(uint8_t vol_pct);
 int wm8750_set_mute(int mute);
 int wm8750_set_eq(int8_t bass_db, int8_t treble_db);
 int     wm8750_set_route(wm8750_route_t route);
+wm8750_route_t wm8750_get_route(void);
 uint8_t wm8750_get_volume(void);
 int     wm8750_get_mute(void);
 

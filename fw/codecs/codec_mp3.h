@@ -25,6 +25,8 @@ typedef struct {
     // Persistent Layer III DSP state pointers/counters (sample buffers in 0-wait .scratch SRAM)
     uint32_t       qmf_off[2];              // FIFO write pointer (mod 512)
     uint8_t        prev_active_sb[2];       // High-water active subbands for overlap skipping
+    uint8_t        mono_downmix;
+    uint8_t        ch1_dirty;
 } mp3_dec_t;
 
 int mp3_init(mp3_dec_t *d, const uint8_t *buf, uint32_t len);

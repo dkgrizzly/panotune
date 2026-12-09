@@ -704,10 +704,30 @@ int flac_decode_frame_16b(flac_dec_t *d, uint32_t *out_lr16, uint32_t max_frames
     uint32_t blk_size = (uint32_t)r;
     int sh = (bps > 16) ? (bps - 16) : 0;
 
-    if (ch_assign == 0u) {
+    if (ch_assign == 0u || (d->mono_downmix && ch_assign == 10u)) {
         for (uint32_t i = 0u; i < blk_size; i++) {
             uint16_t s = (uint16_t)(int16_t)(d->ch0[i] >> sh);
             out_lr16[i] = (uint32_t)s | ((uint32_t)s << 16);
+        }
+    } else if (d->mono_downmix) {
+        if (ch_assign == 1u) {
+            for (uint32_t i = 0u; i < blk_size; i++) {
+                int32_t m = (d->ch0[i] + d->ch1[i]) >> 1;
+                uint16_t s = (uint16_t)(int16_t)(m >> sh);
+                out_lr16[i] = (uint32_t)s | ((uint32_t)s << 16);
+            }
+        } else if (ch_assign == 8u) {
+            for (uint32_t i = 0u; i < blk_size; i++) {
+                int32_t m = d->ch0[i] - (d->ch1[i] >> 1);
+                uint16_t s = (uint16_t)(int16_t)(m >> sh);
+                out_lr16[i] = (uint32_t)s | ((uint32_t)s << 16);
+            }
+        } else { /* ch_assign == 9u */
+            for (uint32_t i = 0u; i < blk_size; i++) {
+                int32_t m = d->ch1[i] + (d->ch0[i] >> 1);
+                uint16_t s = (uint16_t)(int16_t)(m >> sh);
+                out_lr16[i] = (uint32_t)s | ((uint32_t)s << 16);
+            }
         }
     } else if (ch_assign == 1u) {
         for (uint32_t i = 0u; i < blk_size; i++) {

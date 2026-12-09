@@ -40,6 +40,8 @@ void stream_pump(void);
 
 void stream_pause(int pause_on);
 void stream_stop(void);
+void stream_set_mono_mode(int mono_en);
+int  stream_get_mono_mode(void);
 int  stream_play_clip(const char *name);
 
 stream_state_t stream_get_state(void);

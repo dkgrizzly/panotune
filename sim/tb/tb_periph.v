@@ -155,6 +155,25 @@ module tb_periph;
         reg_read(1, 32'h10, v);
         if (v !== 32'h0000_01A5) begin $display("FAIL: UART loopback got %08x", v); $fatal(1); end
 
+        // 2b. RGB LED Hardware PWM (REG_GPIO_LED_PWM @ 0x1C)
+        reg_write(1, 32'h1C, 32'h0180_00FF); // en=1, B=128, G=0, R=255
+        reg_read(1, 32'h1C, v);
+        if (v !== 32'h0180_00FF) begin $display("FAIL: LED_PWM readback %08x", v); $fatal(1); end
+        begin : pwm_blk
+            integer k, b_on;
+            b_on = 0;
+            for (k = 0; k < 4096; k = k + 1) begin
+                @(posedge clk);
+                if (led_red !== 1'b0) begin $display("FAIL: PWM R=255 not solid on"); $fatal(1); end
+                if (led_green !== 1'b1) begin $display("FAIL: PWM G=0 not solid off"); $fatal(1); end
+                if (led_blue === 1'b0) b_on = b_on + 1;
+            end
+            if (b_on !== 2048) begin $display("FAIL: PWM B=128 duty %0d != 2048", b_on); $fatal(1); end
+        end
+        reg_write(1, 32'h1C, 32'h0000_0000); // disable PWM -> restores gpio_out mode
+        @(posedge clk);
+        if (led_green !== 1'b0) begin $display("FAIL: PWM disable did not restore gpio_out"); $fatal(1); end
+
         // 3. SPI Master -> M25P80 RDID (0x9F -> 20 20 14)
         reg_write(2, 32'h00, 32'h0000_0101); // clk_div=1, cs_assert=1
         spi_xfer(8'h9F, b0);

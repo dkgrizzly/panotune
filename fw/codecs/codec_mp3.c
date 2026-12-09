@@ -1441,6 +1441,14 @@ static __attribute__((noinline, used)) int mp3_decode_frame_inner(mp3_dec_t *d, 
     int rzero[2];
     int16_t *scratch_576 = g_mp3_sram.scratch_576;
 
+    if (!d->mono_downmix && d->ch1_dirty) {
+        zero_mem(g_mp3_sram.overlap[1], (uint32_t)sizeof(g_mp3_sram.overlap[1]));
+        zero_mem(g_mp3_sram.qx[1], (uint32_t)sizeof(g_mp3_sram.qx[1]));
+        d->qmf_off[1]        = 0u;
+        d->prev_active_sb[1] = 0u;
+        d->ch1_dirty         = 0u;
+    }
+
     for (int g = 0; g < hdr.n_gr; g++) {
         for (int ch = 0; ch < hdr.channels; ch++) {
             uint32_t part2_3_start = bs.bit_pos;
@@ -1455,6 +1463,32 @@ static __attribute__((noinline, used)) int mp3_decode_frame_inner(mp3_dec_t *d, 
             apply_stereo(&hdr, &g_mp3_sram.gr[g][0], &g_mp3_sram.gr[g][1], xr, rzero);
 
         uint32_t *dst = out_lr16 + g * 576;
+        if (hdr.channels == 2 && d->mono_downmix) {
+            const gr_info_t *g0 = &g_mp3_sram.gr[g][0];
+            const gr_info_t *g1 = &g_mp3_sram.gr[g][1];
+            int same_win = (g0->win_switch == g1->win_switch) &&
+                           (!g0->win_switch ||
+                            (g0->block_type == g1->block_type && g0->mixed_block == g1->mixed_block));
+            if (same_win) {
+                int rz = (rzero[0] > rzero[1]) ? rzero[0] : rzero[1];
+                if (rz > 576) rz = 576;
+                for (int i = 0; i < rz; i++)
+                    xr[0][i] = (xr[0][i] >> 1) + (xr[1][i] >> 1);
+                rzero[0] = rz;
+                apply_antialias(&g_mp3_sram.gr[g][0], xr[0], rzero[0]);
+                int max_sb = imdct_hybrid(&g_mp3_sram.gr[g][0], xr[0], g_mp3_sram.overlap[0],
+                                          &d->prev_active_sb[0], rzero[0]);
+                mp3_synth_channel(g_mp3_sram.qx[0], &d->qmf_off[0], xr[0], max_sb, scratch_576, dst, 2);
+                d->ch1_dirty = 1u;
+                continue;
+            } else if (d->ch1_dirty) {
+                zero_mem(g_mp3_sram.overlap[1], (uint32_t)sizeof(g_mp3_sram.overlap[1]));
+                zero_mem(g_mp3_sram.qx[1], (uint32_t)sizeof(g_mp3_sram.qx[1]));
+                d->qmf_off[1]        = 0u;
+                d->prev_active_sb[1] = 0u;
+                d->ch1_dirty         = 0u;
+            }
+        }
         for (int ch = 0; ch < hdr.channels; ch++) {
             apply_antialias(&g_mp3_sram.gr[g][ch], xr[ch], rzero[ch]);
             int max_sb = imdct_hybrid(&g_mp3_sram.gr[g][ch], xr[ch], g_mp3_sram.overlap[ch],
@@ -1465,6 +1499,15 @@ static __attribute__((noinline, used)) int mp3_decode_frame_inner(mp3_dec_t *d, 
                 mp3_synth_channel(g_mp3_sram.qx[0], &d->qmf_off[0], xr[0], max_sb, scratch_576, NULL, 0);
             } else {
                 mp3_synth_channel(g_mp3_sram.qx[1], &d->qmf_off[1], xr[1], max_sb, scratch_576, dst, 1);
+            }
+        }
+        if (hdr.channels == 2 && d->mono_downmix) {
+            for (int i = 0; i < 576; i++) {
+                uint32_t w = dst[i];
+                int16_t l = (int16_t)(w & 0xFFFFu);
+                int16_t r = (int16_t)(w >> 16);
+                uint16_t u = (uint16_t)(int16_t)(((int32_t)l + (int32_t)r) >> 1);
+                dst[i] = ((uint32_t)u << 16) | (uint32_t)u;
             }
         }
     }

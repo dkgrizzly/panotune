@@ -36,6 +36,8 @@ module gpio_ctrl (
     reg        gpio_irq_en = 1'b0;
     reg        gpio_irq_stat = 1'b0;
     reg [15:0] baud_div = 16'd216; // 115200 @ 25 MHz
+    reg [24:0] led_pwm = 25'd0;    // [24]=en, [23:16]=B, [15:8]=G, [7:0]=R
+    reg [11:0] pwm_cnt = 12'd0;    // 6.1 kHz RGB PWM @ 25 MHz
 
     // Button synchronizer + edge detect
     reg [2:0] btn_sync = 3'b000;
@@ -78,7 +80,7 @@ module gpio_ctrl (
             3'd4: hrdata = {23'd0, !rx_empty, rx_data};
             3'd5: hrdata = {28'd0, rx_full, rx_empty, tx_empty, tx_full};
             3'd6: hrdata = {16'd0, baud_div};
-            default: hrdata = 32'd0;
+            3'd7: hrdata = {7'd0, led_pwm};
         endcase
     end
 
@@ -89,11 +91,14 @@ module gpio_ctrl (
             gpio_irq_en   <= 1'b0;
             gpio_irq_stat <= 1'b0;
             baud_div      <= 16'd216;
+            led_pwm       <= 25'd0;
+            pwm_cnt       <= 12'd0;
             dph_active    <= 1'b0;
             dph_write     <= 1'b0;
             dph_addr      <= 8'd0;
         end else begin
             btn_sync <= {btn_sync[1:0], button};
+            pwm_cnt  <= pwm_cnt + 12'd1;
 
             if (btn_rising)
                 gpio_irq_stat <= 1'b1;
@@ -104,6 +109,7 @@ module gpio_ctrl (
                     3'd2: gpio_irq_en   <= hwdata[0];
                     3'd3: gpio_irq_stat <= gpio_irq_stat & ~hwdata[0];
                     3'd6: baud_div      <= hwdata[15:0];
+                    3'd7: led_pwm       <= hwdata[24:0];
                     default: ;
                 endcase
             end
@@ -117,10 +123,14 @@ module gpio_ctrl (
         end
     end
 
+    wire pwm_r_on = (led_pwm[7:0]   == 8'hFF) ? 1'b1 : (pwm_cnt[11:4] < led_pwm[7:0]);
+    wire pwm_g_on = (led_pwm[15:8]  == 8'hFF) ? 1'b1 : (pwm_cnt[11:4] < led_pwm[15:8]);
+    wire pwm_b_on = (led_pwm[23:16] == 8'hFF) ? 1'b1 : (pwm_cnt[11:4] < led_pwm[23:16]);
+
     // Active-LOW physical LEDs on Panologic G1
-    assign led_red   = ~gpio_out[0];
-    assign led_green = ~gpio_out[1];
-    assign led_blue  = ~gpio_out[2];
+    assign led_red   = ~(led_pwm[24] ? pwm_r_on : gpio_out[0]);
+    assign led_green = ~(led_pwm[24] ? pwm_g_on : gpio_out[1]);
+    assign led_blue  = ~(led_pwm[24] ? pwm_b_on : gpio_out[2]);
 
     assign usb_rst_n  = gpio_out[4];
     assign uhub_rst_n = gpio_out[5];

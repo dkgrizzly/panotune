@@ -23,6 +23,7 @@ typedef struct {
     // Decoded subframe workspace (ch 0 padded by 64 words to avoid 4 KB D-cache set aliasing)
     int32_t        ch0[FLAC_MAX_BLOCKSIZE + 64u];
     int32_t        ch1[FLAC_MAX_BLOCKSIZE];
+    uint8_t        mono_downmix;
 } flac_dec_t;
 
 typedef void (*flac_yield_cb_t)(void);

@@ -34,10 +34,12 @@
 #define REG_UART_DATA     REG32(GPIO_BASE + 0x10u)
 #define REG_UART_STATUS   REG32(GPIO_BASE + 0x14u)
 #define REG_UART_BAUD_DIV REG32(GPIO_BASE + 0x18u)
+#define REG_GPIO_LED_PWM  REG32(GPIO_BASE + 0x1Cu)
 
 #define LED_RED_BIT       (1u << 0)
 #define LED_GREEN_BIT     (1u << 1)
 #define LED_BLUE_BIT      (1u << 2)
+#define GPIO_LED_PWM_EN   (1u << 24)
 #define GPIO_USB_RST_N    (1u << 4)
 #define GPIO_UHUB_RST_N   (1u << 5)
 #define GPIO_ETH_RST_N    (1u << 6)
@@ -199,6 +201,10 @@
 #define PTCF_MAGIC        0x46435450u
 #define PTCF_VERSION      1u
 #define PTCF_FLASH_OFFSET 0x000F0000u
+#define PTCF_V1_SIZE      32u
+#define PTCF_EXT_MAGIC    0x32585450u
+#define PTCF_EXT_F_LED    (1u << 0)
+#define LED_STATE_COUNT   6u
 
 #define BOOT_INFO_MAGIC   0x49425450u
 #define BOOT_INFO_VERSION 1u
@@ -216,15 +222,30 @@ typedef struct __attribute__((packed)) {
 } ptfw_header_t;
 
 typedef struct __attribute__((packed)) {
-    uint32_t magic;
-    uint16_t version;
-    uint16_t flags;
-    uint8_t  mac[6];
-    uint16_t reserved0;
-    uint32_t static_ip;
-    uint32_t static_mask;
-    uint32_t static_gw;
-    uint32_t crc32;
+    uint8_t preset;
+    uint8_t r;
+    uint8_t g;
+    uint8_t b;
+    uint8_t scale;
+    uint8_t bright;
+    uint8_t rsv[2];
+} led_state_cfg_t;
+
+typedef struct __attribute__((packed)) {
+    uint32_t        magic;
+    uint16_t        version;
+    uint16_t        flags;
+    uint8_t         mac[6];
+    uint16_t        reserved0;
+    uint32_t        static_ip;
+    uint32_t        static_mask;
+    uint32_t        static_gw;
+    uint32_t        crc32;
+    uint32_t        ext_magic;
+    uint16_t        ext_size;
+    uint16_t        ext_flags;
+    led_state_cfg_t led_states[LED_STATE_COUNT];
+    uint32_t        ext_crc32;
 } panotune_cfg_t;
 
 typedef struct __attribute__((packed)) {

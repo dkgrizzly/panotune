@@ -367,6 +367,7 @@ NET_FW_SRCS := \
 	fw/drivers/fat32.c \
 	fw/drivers/usb_hid.c \
 	fw/drivers/vga_console.c \
+	fw/drivers/led_fx.c \
 	fw/kernel/pmod_loader.c \
 	fw/codecs/codec_wav.c \
 	fw/net/net_stack.c \
@@ -391,7 +392,7 @@ fw-net: $(BUILD_DIR)
 test-m5b-unit: fw-usb
 	gcc -O2 -Wall -Werror $(HOST_SAN_FLAGS) -DNET_HOST_TEST -DPMOD_HOST_TEST -Ifw/net -Ifw/boot -Ifw/drivers -Ifw/kernel \
 		tools/test_m5b_unit.c fw/net/net_stack.c fw/net/http_server.c \
-		fw/modules/icecast_pmod.c fw/modules/slimproto_pmod.c fw/drivers/fat32.c \
+		fw/modules/icecast_pmod.c fw/modules/slimproto_pmod.c fw/drivers/fat32.c fw/drivers/led_fx.c \
 		-o $(BUILD_DIR)/test_m5b_unit
 	$(HOST_SAN_ENV) $(BUILD_DIR)/test_m5b_unit
 

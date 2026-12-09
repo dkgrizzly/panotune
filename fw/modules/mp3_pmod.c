@@ -228,6 +228,11 @@ static int mp3_cb_decode(const uint8_t *in, uint32_t in_len, int eos,
     g_mp3.buf = in + pos;
     g_mp3.len = rem;
     g_mp3.pos = 0u;
+    int mono = (g_api &&
+                g_api->api_size >= (uint32_t)(__builtin_offsetof(pmod_kernel_api_t, stream_get_mono_mode) +
+                                              sizeof(g_api->stream_get_mono_mode)) &&
+                g_api->stream_get_mono_mode) ? g_api->stream_get_mono_mode() : 0;
+    g_mp3.mono_downmix = (uint8_t)(mono ? 1u : 0u);
     uint32_t t0 = (g_api && g_api->time_us) ? g_api->time_us() : 0u;
     int n = mp3_decode_frame(&g_mp3, out_lr);
     uint32_t t1 = (g_api && g_api->time_us) ? g_api->time_us() : 0u;
@@ -248,6 +253,7 @@ static int mp3_cb_decode(const uint8_t *in, uint32_t in_len, int eos,
         info_out->channels       = g_mp3.channels;
         info_out->bits           = 16u;
         info_out->max_blk_frames = MP3_MAX_SAMPLES_PER_FRAME;
+        info_out->is_mono_out    = (uint8_t)(mono ? 1u : 0u);
         return n;
     }
 
@@ -266,7 +272,7 @@ static const pmod_codec_ops_t g_mp3_codec = {
     .name      = "MP3",
     .probe     = mp3_cb_probe,
     .ops_size  = (uint32_t)sizeof(pmod_codec_ops_t),
-    .flags     = PMOD_CODEC_F_STREAMING,
+    .flags     = PMOD_CODEC_F_STREAMING | PMOD_CODEC_F_MONO_OPT,
     .exts      = "mp3,mp2,mpeg",
     .fourccs   = "mp3,mpeg,mp3 ",
     .min_probe = 1536u,

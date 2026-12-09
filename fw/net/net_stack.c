@@ -100,6 +100,9 @@ static uint32_t g_dhcp_offer_gw = 0u;
 static uint32_t g_dhcp_offer_dn = 0u;
 static uint32_t g_dhcp_timer_ms = 0u;
 static uint8_t  g_dhcp_tries    = 0u;
+static uint8_t  g_apipa_mode    = 0u;
+static uint32_t g_apipa_dhcp_ms = 0u;
+static uint32_t g_mdns_reann_ms = 0u;
 
 // DNS query state
 static volatile int g_dns_pending = 0;
@@ -564,11 +567,14 @@ static void dhcp_rx(const uint8_t *p, uint32_t len)
         g_dhcp_timer_ms = net_now_ms() + 1000u;
         dhcp_send_pkt(3u, g_dhcp_offer_ip, g_dhcp_srv_ip);
     } else if (g_dhcp_state == 2u && mtype == 5u && yiaddr != 0u) {
-        g_ip         = yiaddr;
-        g_mask       = mask ? mask : g_dhcp_offer_mk;
-        g_gw         = gw ? gw : g_dhcp_offer_gw;
-        g_dns        = dns ? dns : (g_dhcp_offer_dn ? g_dhcp_offer_dn : g_gw);
-        g_dhcp_state = 0u;
+        g_ip            = yiaddr;
+        g_mask          = mask ? mask : g_dhcp_offer_mk;
+        g_gw            = gw ? gw : g_dhcp_offer_gw;
+        g_dns           = dns ? dns : (g_dhcp_offer_dn ? g_dhcp_offer_dn : g_gw);
+        g_dhcp_state    = 0u;
+        g_apipa_mode    = 0u;
+        g_mdns_reann_ms = net_now_ms() - 30000u;
+        arp_send_req(g_ip);
     }
 }
 
@@ -591,7 +597,6 @@ static uint8_t  g_mdns_svc_active = 0u;
 static char     g_mdns_svc[40];
 static uint16_t g_mdns_port       = 0u;
 static char     g_mdns_txt[64];
-static uint32_t g_mdns_reann_ms   = 0u;
 
 static uint32_t mdns_write_fqdn(uint8_t *dst, uint32_t max_len, const char *prefix, const char *svc)
 {
@@ -1496,6 +1501,8 @@ void net_init(const uint8_t mac[6], uint32_t ip, uint32_t mask, uint32_t gw, uin
     REG_ETH_CTRL = ETH_CTRL_RX_EN | ETH_CTRL_TX_EN;
 #endif
 
+    g_apipa_mode    = 0u;
+    g_apipa_dhcp_ms = 0u;
     if (g_ip == 0u) {
         g_dhcp_state    = 1u;
         g_dhcp_tries    = 0u;
@@ -1533,15 +1540,21 @@ void net_poll(void)
     if (g_dhcp_state != 0u && (int32_t)(now - g_dhcp_timer_ms) >= 0) {
         g_dhcp_tries++;
         if (g_dhcp_tries >= 4u) {
-            // APIPA deterministic fallback (169.254.x.y)
-            uint8_t a = (uint8_t)((g_mac[4] & 0xFEu) | 1u);
-            uint8_t b = (uint8_t)((g_mac[5] == 0u || g_mac[5] == 255u) ? 42u : g_mac[5]);
-            g_ip         = net_ip4(169u, 254u, a, b);
-            g_mask       = 0xFFFF0000u;
-            g_gw         = 0u;
-            g_dns        = 0u;
+            if (!g_apipa_mode) {
+                // APIPA deterministic fallback (169.254.x.y)
+                uint8_t a = (uint8_t)((g_mac[4] & 0xFEu) | 1u);
+                uint8_t b = (uint8_t)((g_mac[5] == 0u || g_mac[5] == 255u) ? 42u : g_mac[5]);
+                g_ip            = net_ip4(169u, 254u, a, b);
+                g_mask          = 0xFFFF0000u;
+                g_gw            = 0u;
+                g_dns           = 0u;
+                g_apipa_mode    = 1u;
+                g_apipa_dhcp_ms = now + 5000u;
+                arp_send_req(g_ip);
+            } else {
+                g_apipa_dhcp_ms = now + 15000u;
+            }
             g_dhcp_state = 0u;
-            arp_send_req(g_ip);
         } else {
             g_dhcp_timer_ms = now + 1000u;
             if (g_dhcp_state == 1u)
@@ -1549,6 +1562,12 @@ void net_poll(void)
             else
                 dhcp_send_pkt(3u, g_dhcp_offer_ip, g_dhcp_srv_ip);
         }
+    }
+    if (g_apipa_mode != 0u && g_dhcp_state == 0u && (int32_t)(now - g_apipa_dhcp_ms) >= 0) {
+        g_dhcp_state    = 1u;
+        g_dhcp_tries    = 2u;
+        g_dhcp_timer_ms = now + 1000u;
+        dhcp_send_pkt(1u, 0u, 0u);
     }
 
     if (g_mdns_svc_active && g_ip != 0u && g_dhcp_state == 0u &&
@@ -1560,7 +1579,7 @@ void net_poll(void)
     tcp_timers();
 }
 
-int      net_is_ready(void) { return g_ip != 0u && g_dhcp_state == 0u; }
+int      net_is_ready(void) { return g_ip != 0u && (g_dhcp_state == 0u || g_apipa_mode != 0u); }
 uint32_t net_get_ip(void)   { return g_ip; }
 uint32_t net_get_mask(void) { return g_mask; }
 uint32_t net_get_gw(void)   { return g_gw; }

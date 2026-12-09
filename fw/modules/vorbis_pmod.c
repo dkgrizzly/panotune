@@ -499,6 +499,14 @@ static uint32_t emit_pcm_frames(uint32_t *out_lr, uint32_t max_frames,
     return emit;
 }
 
+static int vorbis_want_mono(void)
+{
+    return (g_api &&
+            g_api->api_size >= (uint32_t)(__builtin_offsetof(pmod_kernel_api_t, stream_get_mono_mode) +
+                                          sizeof(g_api->stream_get_mono_mode)) &&
+            g_api->stream_get_mono_mode && g_api->stream_get_mono_mode()) ? 1 : 0;
+}
+
 static void fill_codec_info(pmod_codec_info_t *info, uint32_t consumed, int is_eof)
 {
     info->consumed       = consumed;
@@ -507,6 +515,7 @@ static void fill_codec_info(pmod_codec_info_t *info, uint32_t consumed, int is_e
     info->bits           = 16u;
     info->max_blk_frames = 2048u;
     info->is_eof         = (uint8_t)(is_eof ? 1u : 0u);
+    info->is_mono_out    = (uint8_t)((g_ch == 1u || (g_vd && g_vd->mono_downmix)) ? 1u : 0u);
     if (g_title[0])
         vb_copy_str(info->title, sizeof(info->title), g_title);
 }
@@ -745,6 +754,14 @@ static int vorbis_cb_decode(const uint8_t *in, uint32_t in_len, int eos,
             if (!g_vd)
                 continue;
 
+            int want_mono = (g_ch == 2u && vorbis_want_mono()) ? 1 : 0;
+            if (g_vd->mono_downmix && !want_mono) {
+                codec_setup_info *ci = (codec_setup_info *)g_vi.codec_setup;
+                if (ci && g_vd->mdctright && g_vd->mdctright[1])
+                    memset(g_vd->mdctright[1], 0, (size_t)(ci->blocksizes[1] >> 2) * sizeof(ogg_int32_t));
+            }
+            g_vd->mono_downmix = want_mono;
+
             ogg_buffer    ob  = { g_pkt_buf, (long)plen, 1, {0} };
             ogg_reference ref = { &ob, 0, (long)plen, 0 };
             ogg_packet    op  = { &ref, (long)plen, 0, 0, -1, (ogg_int64_t)g_pkt_seq++ };
@@ -752,7 +769,7 @@ static int vorbis_cb_decode(const uint8_t *in, uint32_t in_len, int eos,
             int direct = 0;
             int16_t *pcm_dst = g_pcm_buf;
             int pcm_cap = (int)VORBIS_MAX_PCM_FRAMES;
-            if (g_ch == 2u && max_frames >= 2048u) {
+            if (g_ch == 2u && !want_mono && max_frames >= 2048u) {
                 direct  = 1;
                 pcm_dst = (int16_t *)(void *)out_lr;
                 pcm_cap = (int)max_frames;
@@ -799,7 +816,7 @@ static const pmod_codec_ops_t g_vorbis_codec = {
     .name      = "Vorbis",
     .probe     = vorbis_cb_probe,
     .ops_size  = (uint32_t)sizeof(pmod_codec_ops_t),
-    .flags     = PMOD_CODEC_F_STREAMING,
+    .flags     = PMOD_CODEC_F_STREAMING | PMOD_CODEC_F_MONO_OPT,
     .exts      = "ogg,oga",
     .fourccs   = "vorbis,ogg,oga",
     .min_probe = 64u,

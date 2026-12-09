@@ -72,8 +72,8 @@ Measured post-MAP/PAR utilization for current SoC gateware (M0–M7 + M9–M11):
 | Audio I2S TX + DMA CDC FIFO (`u_audio_i2s`) | — | — | 2 | — | — | `1024 × 32` (`4 KB`) async CDC BRAM (`dp_bram_1024x32_cdc`, `2 × RAMB16_S18_S18`) |
 | Optional VGA Text+Sprite (`u_vga`, `640×480` 4096-color + RGB565 sprite) | — | — | 2 | — | — | `1` shared ping-pong row/sprite BRAM (`dp_bram_512x32_cdc`) + `1` writable `8×16` font BRAM (`dp_bram_8x32`) |
 | LPDDR Controller/PHY + Clocks (`u_clk_rst`) + Bridge/GPIO/UART/SPI | — | — | 0 | — | 2 | `u_dcm_sys` (100/50/25 MHz) + `u_dcm_usb` (24 MHz) |
-| **Total Actual Used (M0–M7 + M9–M12)** | **6,003 (20%)** | **13,573 (46%)** | **36 (100%)** | **4 (11%)** | **2 (25%)** | **8,662 occupied slices (58%)**, **0 timing errors (`Score: 0`, 27.692 MHz max @ 25 MHz)** |
-| **Available Margin** | **23,501** | **15,931** | **0** | **32** | **6** | — |
+| **Total Actual Used (M0–M7 + M9–M13)** | **6,040 (20%)** | **13,708 (46%)** | **36 (100%)** | **4 (11%)** | **2 (25%)** | **8,742 occupied slices (59%)**, **0 timing errors (`Score: 0`, 28.354 MHz max @ 25 MHz)** |
+| **Available Margin** | **23,464** | **15,796** | **0** | **32** | **6** | — |
 
 ---
 
@@ -83,8 +83,8 @@ Measured post-MAP/PAR utilization for current SoC gateware (M0–M7 + M9–M11):
 | Offset Range | Size | Contents |
 | :--- | ---: | :--- |
 | `0x000000 – 0x0BFFFF` | 768 KB | XC3S1600E Bitstream (~746 KB uncompressed) |
-| `0x0C0000 – 0x0EFFFF` | 192 KB | LZ4-compressed core firmware + gzipped Web UI (`83,448 B` `net_app.ptfw` with `flac.pmod`, `mp3.pmod`, & `opus.pmod` external; only WAV/PCM internal) |
-| `0x0F0000 – 0x0FFFFF` | 64 KB | Persistent configuration sector (network, presets, EQ, default protocol) |
+| `0x0C0000 – 0x0EFFFF` | 192 KB | LZ4-compressed core firmware + gzipped Web UI (`90,340 B` `net_app.ptfw` with `flac.pmod`, `mp3.pmod`, `opus.pmod`, & `vorbis.pmod` external; only WAV/PCM internal) |
+| `0x0F0000 – 0x0FFFFF` | 64 KB | Persistent configuration sector (`PTCF` 32 B V1 network/MAC + backwards-compatible 92 B `PTX2` `/lightshow` LED state presets) |
 
 ### MT46H8M32LFB5-6 Mobile LPDDR (32 MB at `0x4000_0000`, uncached `0x6000_0000`)
 | Address Range | Size | Purpose |
@@ -105,7 +105,7 @@ Measured post-MAP/PAR utilization for current SoC gateware (M0–M7 + M9–M11):
 | :--- | :--- | :--- |
 | `0x0000_0000` | 8 KB | Internal Boot ROM / Tightly Coupled SRAM (`4x RAMB16`, `PORTB_SHARED_RW=1`) |
 | `0x1000_0000` | 4 KB | System Control, 1 us Monotonic Sync Timer, IRQ Controller |
-| `0x1000_1000` | 4 KB | GPIO (Button, RGB LEDs, Resets) & Debug UART (115200-8N1) |
+| `0x1000_1000` | 4 KB | GPIO (Button, 6.1 kHz RGB Hardware PWM `REG_GPIO_LED_PWM` @ `0x1000_101C`, Resets) & Debug UART (115200-8N1) |
 | `0x1000_2000` | 4 KB | SPI Flash Master (`M25P80`) |
 | `0x1000_3000` | 4 KB | IDT ICS307M Controller + I2C Master (`WM8750BL` @ `0x34`, VGA DDC) |
 | `0x1000_4000` | 4 KB | Audio I2S TX, DMA Engine, Sample Counter, Hardware Peak/VU |

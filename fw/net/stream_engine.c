@@ -52,6 +52,7 @@ static pmod_mgr_t             *g_pmod_mgr   = 0;
 static const pmod_codec_ops_t *g_dyn_codec  = 0;
 static int                     g_dyn_eof    = 0;
 static uint32_t                g_dyn_max_blk = 2048u;
+static int                     g_mono_mode  = 0;
 
 static char g_proto[24];
 static char g_url[160];
@@ -462,6 +463,11 @@ static uint32_t decode_pcm_chunk(uint32_t max_frames)
             l = (int16_t)(((uint16_t)s[0] << 8) | s[1]);
             r = (g_pcm_ch >= 2u) ? (int16_t)(((uint16_t)s[3] << 8) | s[4]) : l;
         }
+        if (g_mono_mode && g_pcm_ch >= 2u) {
+            int16_t m = (int16_t)(((int32_t)l + (int32_t)r) >> 1);
+            l = m;
+            r = m;
+        }
         g_pcm_tmp[i] = ((uint32_t)(uint16_t)r << 16) | (uint16_t)l;
         s += bpf;
     }
@@ -527,7 +533,8 @@ void stream_pump(void)
             uint32_t  contig  = STREAM_DMA_FRAMES - wr_idx;
             uint32_t *out_buf = g_pcm_tmp;
             uint32_t  out_cap = STREAM_PCM_TMP_FRAMES;
-            if (g_dec_inited && g_dyn_max_blk > 0u && g_dyn_max_blk <= 4096u && contig >= g_dyn_max_blk) {
+            if (g_dec_inited && g_dyn_max_blk > 0u && g_dyn_max_blk <= 4096u && contig >= g_dyn_max_blk &&
+                (!g_mono_mode || ((g_dyn_codec->flags & PMOD_CODEC_F_MONO_OPT) != 0u))) {
                 direct_dma = 1;
                 out_buf    = (uint32_t *)(uintptr_t)(0x61000000u + g_dma_wr_off);
                 out_cap    = contig;
@@ -552,8 +559,19 @@ void stream_pump(void)
             if (cinfo.title[0])       stream_set_title(cinfo.title);
             if (n < 0 || cinfo.is_eof)
                 g_dyn_eof = 1;
-            if (n > 0)
+            if (n > 0) {
                 produced = (uint32_t)n;
+                if (g_mono_mode && !cinfo.is_mono_out) {
+                    for (uint32_t mi = 0u; mi < produced; mi++) {
+                        uint32_t w = out_buf[mi];
+                        int16_t l = (int16_t)(w & 0xFFFFu);
+                        int16_t r = (int16_t)(w >> 16);
+                        int16_t m = (int16_t)(((int32_t)l + (int32_t)r) >> 1);
+                        uint16_t u = (uint16_t)m;
+                        out_buf[mi] = ((uint32_t)u << 16) | (uint32_t)u;
+                    }
+                }
+            }
         } else if (g_codec == STREAM_CODEC_PCM) {
             produced = decode_pcm_chunk(1024u);
         }
@@ -639,6 +657,16 @@ void stream_pause(int pause_on)
 void stream_stop(void)
 {
     stream_reset("idle", "");
+}
+
+void stream_set_mono_mode(int mono_en)
+{
+    g_mono_mode = mono_en ? 1 : 0;
+}
+
+int stream_get_mono_mode(void)
+{
+    return g_mono_mode;
 }
 
 int stream_play_clip(const char *name)
