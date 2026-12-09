@@ -228,7 +228,8 @@ typedef struct __attribute__((packed)) {
     uint8_t b;
     uint8_t scale;
     uint8_t bright;
-    uint8_t rsv[2];
+    uint8_t speed; /* 1..255 speed override (0 treated as 128 = 1.0x) */
+    uint8_t rsv;
 } led_state_cfg_t;
 
 typedef struct __attribute__((packed)) {

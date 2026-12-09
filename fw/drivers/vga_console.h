@@ -22,7 +22,9 @@ typedef struct {
     const char *codec_str;
     uint32_t    rate_hz;
     const char *title_str;
+    const char *artist_str;
     const char *url_str;
+    uint32_t    now_ms;
     uint8_t     vol;
     uint8_t     mute;
     int8_t      bass;

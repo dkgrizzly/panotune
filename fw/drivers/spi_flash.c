@@ -165,8 +165,9 @@ int ptcf_save(const panotune_cfg_t *cfg_in, int dry_run)
     c.ext_magic = PTCF_EXT_MAGIC;
     c.ext_size  = (uint16_t)sizeof(c);
     for (uint32_t i = 0u; i < LED_STATE_COUNT; i++) {
-        c.led_states[i].rsv[0] = 0u;
-        c.led_states[i].rsv[1] = 0u;
+        if (c.led_states[i].speed == 0u)
+            c.led_states[i].speed = 128u;
+        c.led_states[i].rsv = 0u;
     }
     c.ext_crc32 = spi_flash_crc32(((const uint8_t *)&c) + PTCF_V1_SIZE,
                                   (uint32_t)sizeof(c) - PTCF_V1_SIZE - 4u);

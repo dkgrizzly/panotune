@@ -37,6 +37,11 @@ nav a.act{color:var(--fg);background:#1e293b;border-color:var(--bd)}
 .modbg{position:fixed;inset:0;background:rgba(0,0,0,.72);display:none;align-items:center;justify-content:center;padding:16px;z-index:99}
 .modbg.open{display:flex}
 .modbox{max-width:380px;width:100%}
+.mr{display:flex;gap:6px;align-items:baseline}
+.mq{flex:1;min-width:0;overflow:hidden;white-space:nowrap}
+.mq>span,.mq>strong{display:inline-block}
+.mq.scr>span,.mq.scr>strong{animation:mqs 11s linear infinite}
+@keyframes mqs{0%,15%{transform:translateX(0)}55%,70%{transform:translateX(var(--dx,0px))}100%{transform:translateX(0)}}
 </style>
 </head>
 <body>
@@ -47,6 +52,7 @@ nav a.act{color:var(--fg);background:#1e293b;border-color:var(--bd)}
       <a id="nav-main" href="/">Player</a>
       <a id="nav-net" href="/network">Network &amp; Modules</a>
       <a id="nav-files" href="/files">USB Files</a>
+      <a id="nav-ls" href="/lightshow">Lightshow</a>
     </nav>
   </div>
   <span id="netpill" class="pill">connecting...</span>
@@ -55,8 +61,11 @@ nav a.act{color:var(--fg);background:#1e293b;border-color:var(--bd)}
   <section id="c-now" class="card hd">
     <h2>Now Playing</h2>
     <div class="meta">
-      <div><strong id="title">Idle</strong></div>
-      <div>State: <span id="state">-</span> | Protocol: <span id="proto">-</span></div>
+      <div>State: <span id="state">-</span></div>
+      <div class="mr"><span>Title:</span><div class="mq"><strong id="title">Idle</strong></div></div>
+      <div class="mr"><span>Artist:</span><div class="mq"><span id="artist">-</span></div></div>
+      <div class="mr"><span>Source:</span><div class="mq"><span id="src">http://panotune.local/</span></div></div>
+      <div>Protocol: <span id="proto">-</span></div>
       <div>Codec: <span id="codec">-</span> @ <span id="rate">0</span> Hz</div>
     </div>
     <div class="row">
@@ -78,7 +87,7 @@ nav a.act{color:var(--fg);background:#1e293b;border-color:var(--bd)}
   </section>
 
   <section id="c-aud" class="card hd">
-    <h2>Audio &amp; EQ (WM8750BL)</h2>
+    <h2>Audio &amp; EQ</h2>
     <label>Volume: <span id="vol_v">85</span>%
       <input id="vol" type="range" min="0" max="100" value="85" oninput="onAudInput()" onchange="sendAudio()">
     </label>
@@ -162,8 +171,8 @@ nav a.act{color:var(--fg);background:#1e293b;border-color:var(--bd)}
       <button onclick="loadUsb(usbPath,1)">Refresh USB</button>
       <button onclick="post('/api/usb/play',{path:'builtin'})">Play Built-in Clip</button>
     </div>
-    <label>Upload File to Current Folder (WebSocket)
-      <input id="usbfile" type="file">
+    <label>Upload Files to Current Folder (WebSocket)
+      <input id="usbfile" type="file" multiple>
     </label>
     <div class="row">
       <button class="pri" id="usbupbtn" onclick="uploadUsb()">Upload File</button>
@@ -176,8 +185,8 @@ nav a.act{color:var(--fg);background:#1e293b;border-color:var(--bd)}
 
   <section id="c-mod" class="card hd">
     <h2>Runtime Modules (.pmod)</h2>
-    <label>Upload Runtime Module (.pmod via WebSocket)
-      <input id="pmodfile" type="file" accept=".pmod">
+    <label>Upload Runtime Modules (.pmod via WebSocket)
+      <input id="pmodfile" type="file" accept=".pmod" multiple>
     </label>
     <div class="row">
       <button class="pri" id="modupbtn" onclick="uploadPmod()">Upload .pmod</button>
@@ -192,12 +201,13 @@ nav a.act{color:var(--fg);background:#1e293b;border-color:var(--bd)}
   </section>
 
   <section id="c-vga" class="card hd">
-    <h2>VGA Display (640x480 Text / 4096-Color)</h2>
+    <h2>VGA Display</h2>
     <div class="row">
-      <button onclick="setVga('auto')">Auto (DDC)</button>
-      <button class="pri" onclick="setVga('on')">Force On</button>
-      <button onclick="setVga('bars')">Color Bars</button>
-      <button onclick="setVga('off')">Sleep</button>
+      <select id="vgamode" onchange="setVga(this.value)">
+        <option value="auto">Auto (DDC)</option>
+        <option value="on">Force On</option>
+        <option value="off">Sleep</option>
+      </select>
     </div>
     <div id="vgastat" class="meta"></div>
   </section>
@@ -240,19 +250,29 @@ nav a.act{color:var(--fg);background:#1e293b;border-color:var(--bd)}
 </div>
 <script>
 const g=id=>document.getElementById(id);
-let muted=0,usbPath='/',delTarget=null,activeWs=null,audTmr=null,audHold=0,audioExts=['wav','pcm'];
+let muted=0,usbPath='/',delTarget=null,activeWs=null,upCancel=false,upBusy=false,audTmr=null,audHold=0,audioExts=['wav','pcm'];
 const TRASH_SVG='<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4h6v2"/></svg>';
 function fmtSz(n){return n>=1048576?(n/1048576).toFixed(1)+' MB':n>=1024?(n/1024).toFixed(1)+' KB':n+' B';}
 function isAudio(n){const i=n.lastIndexOf('.');return i>0&&audioExts.includes(n.slice(i+1).toLowerCase());}
+function setMarq(id,txt){
+  const el=g(id);if(!el)return;
+  if(el.textContent!==txt)el.textContent=txt;
+  const p=el.parentElement;if(!p)return;
+  const dx=p.clientWidth-el.scrollWidth;
+  if(dx<-2){p.style.setProperty('--dx',dx+'px');p.classList.add('scr');}
+  else{p.style.removeProperty('--dx');p.classList.remove('scr');}
+}
 async function post(u,obj){
   const r=await fetch(u,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(obj)});
   return r.json().catch(()=>({ok:false,error:'http_'+r.status}));
 }
 function applyStatus(s){
   g('netpill').textContent=(s.ip||'-')+' ('+(s.mac||'')+')';
-  g('title').textContent=s.title||'Idle';
-  g('state').textContent=s.state;g('proto').textContent=s.proto;
-  g('codec').textContent=s.codec;g('rate').textContent=s.rate;
+  setMarq('title',s.title||'Idle');
+  setMarq('artist',s.artist||'-');
+  setMarq('src',s.url||'http://panotune.local/');
+  g('state').textContent=s.state||'-';g('proto').textContent=s.proto||'-';
+  g('codec').textContent=s.codec||'-';g('rate').textContent=s.rate||0;
   g('d-state').textContent=s.state;g('d-proto').textContent=s.proto;
   g('d-codec').textContent=s.codec;g('d-rate').textContent=s.rate;
   g('frames').textContent=s.frames;g('underruns').textContent=s.underruns;
@@ -368,12 +388,18 @@ async function refreshCodecs(){
 async function loadVga(){
   try{
     const v=await (await fetch('/api/vga')).json();
-    g('vgastat').textContent='Mode: '+(v.mode||'auto')+' | '+(v.enabled?'ACTIVE 640x480':'SLEEP')+' | DDC: '+(v.ddc?'Detected':'None')+(v.overrun?' | OVERRUN':'');
+    const m=v.mode||'auto';
+    if(g('vgamode')&&(m==='auto'||m==='on'||m==='off'))g('vgamode').value=m;
+    g('vgastat').textContent='Mode: '+m+' | '+(v.enabled?'ACTIVE 640x480':'SLEEP')+' | DDC: '+(v.ddc?'Detected':'None')+(v.overrun?' | OVERRUN':'');
   }catch(_){}
 }
 async function setVga(m){
   const v=await post('/api/vga',{mode:m});
-  if(v&&v.ok)g('vgastat').textContent='Mode: '+(v.mode||m)+' | '+(v.enabled?'ACTIVE 640x480':'SLEEP')+' | DDC: '+(v.ddc?'Detected':'None');
+  if(v&&v.ok){
+    const cur=v.mode||m;
+    if(g('vgamode')&&(cur==='auto'||cur==='on'||cur==='off'))g('vgamode').value=cur;
+    g('vgastat').textContent='Mode: '+cur+' | '+(v.enabled?'ACTIVE 640x480':'SLEEP')+' | DDC: '+(v.ddc?'Detected':'None');
+  }
 }
 async function loadMods(){
   const d=await refreshCodecs();
@@ -397,48 +423,71 @@ async function loadMods(){
   }
 }
 function cancelUp(){
+  upCancel=true;
   if(activeWs&&activeWs.readyState===1)activeWs.send(JSON.stringify({op:'cancel'}));
 }
-function wsUpload(kind,path,file,btnId,canId,barId,statId,onDone){
-  if(!file||activeWs)return;
-  const btn=g(btnId),can=g(canId),bar=g(barId),st=g(statId);
-  btn.disabled=true;can.classList.remove('hd');bar.style.width='0%';st.textContent='Connecting...';
-  const proto=location.protocol==='https:'?'wss://':'ws://';
-  const ws=new WebSocket(proto+location.host+'/ws/upload');
-  activeWs=ws;
-  let off=0,chunk=4096,done=false;
-  const finishUi=msg=>{btn.disabled=false;can.classList.add('hd');if(msg)st.textContent=msg;if(activeWs===ws)activeWs=null;};
-  ws.onopen=()=>{ws.send(JSON.stringify({op:'start',kind,path,name:file.name,size:file.size}));};
-  ws.onmessage=async ev=>{
-    let m;try{m=JSON.parse(ev.data);}catch(_){return;}
-    if(!m.ok){done=true;ws.close();finishUi('Upload failed: '+(m.error||'err'));return;}
-    if(m.op==='cancelled'){done=true;ws.close();bar.style.width='0%';finishUi('Cancelled.');return;}
-    if(m.op==='done'){done=true;ws.close();bar.style.width='100%';finishUi('Uploaded '+fmtSz(m.written||file.size));if(onDone)onDone();return;}
-    if(m.op==='ready'){chunk=m.chunk||4096;}
-    if(m.op==='ready'||m.op==='ack'){
-      const wr=m.written||0,pct=file.size?Math.min(100,Math.round(wr*100/file.size)):100;
-      bar.style.width=pct+'%';st.textContent=fmtSz(wr)+' / '+fmtSz(file.size)+' ('+pct+'%)';
-      if(off<file.size){
-        const end=Math.min(file.size,off+chunk);
-        const ab=await file.slice(off,end).arrayBuffer();
-        off=end;
-        if(ws.readyState===1)ws.send(ab);
-      }else{
-        ws.send(JSON.stringify({op:'finish'}));
+function wsUploadOne(kind,path,file,lbl,barId,statId){
+  return new Promise(resolve=>{
+    const bar=g(barId),st=g(statId);
+    bar.style.width='0%';st.textContent=lbl+'Connecting...';
+    const proto=location.protocol==='https:'?'wss://':'ws://';
+    const ws=new WebSocket(proto+location.host+'/ws/upload');
+    activeWs=ws;
+    let off=0,chunk=4096,done=false;
+    const fin=(ok,msg)=>{if(!done){done=true;if(msg)st.textContent=lbl+msg;if(activeWs===ws)activeWs=null;resolve({ok,written:off});}};
+    ws.onopen=()=>{ws.send(JSON.stringify({op:'start',kind,path,name:file.name,size:file.size}));};
+    ws.onmessage=async ev=>{
+      let m;try{m=JSON.parse(ev.data);}catch(_){return;}
+      if(!m.ok){ws.close();fin(false,'Upload failed: '+(m.error||'err'));return;}
+      if(m.op==='cancelled'){ws.close();bar.style.width='0%';fin(false,'Cancelled.');return;}
+      if(m.op==='done'){ws.close();bar.style.width='100%';fin(true,'Uploaded '+fmtSz(m.written||file.size));return;}
+      if(m.op==='ready'){chunk=m.chunk||4096;}
+      if(m.op==='ready'||m.op==='ack'){
+        const wr=m.written||0,pct=file.size?Math.min(100,Math.round(wr*100/file.size)):100;
+        bar.style.width=pct+'%';st.textContent=lbl+fmtSz(wr)+' / '+fmtSz(file.size)+' ('+pct+'%)';
+        if(off<file.size){
+          const end=Math.min(file.size,off+chunk);
+          const ab=await file.slice(off,end).arrayBuffer();
+          off=end;
+          if(ws.readyState===1)ws.send(ab);
+        }else{
+          ws.send(JSON.stringify({op:'finish'}));
+        }
       }
-    }
-  };
-  ws.onerror=()=>{if(!done){done=true;finishUi('WebSocket error.');}};
-  ws.onclose=()=>{if(!done){done=true;finishUi('Connection closed.');}};
+    };
+    ws.onerror=()=>fin(false,'WebSocket error.');
+    ws.onclose=()=>fin(false,'Connection closed.');
+  });
+}
+async function runUploadQueue(kind,files,pathFn,btnId,canId,barId,statId,onEach,onDone){
+  const list=Array.from(files||[]);
+  if(!list.length||upBusy)return;
+  upBusy=true;upCancel=false;
+  const btn=g(btnId),can=g(canId),st=g(statId);
+  btn.disabled=true;can.classList.remove('hd');
+  let okCnt=0;
+  for(let i=0;i<list.length;i++){
+    if(upCancel){st.textContent='Cancelled ('+okCnt+'/'+list.length+' uploaded).';break;}
+    const f=list[i],lbl='['+(i+1)+'/'+list.length+'] '+f.name+' — ';
+    const res=await wsUploadOne(kind,pathFn(f),f,lbl,barId,statId);
+    if(!res.ok)break;
+    okCnt++;
+    if(onEach)await onEach(f);
+    if(i+1<list.length)await new Promise(r=>setTimeout(r,40));
+  }
+  btn.disabled=false;can.classList.add('hd');upBusy=false;
+  if(okCnt===list.length&&list.length>1)st.textContent='Uploaded '+okCnt+' files.';
+  if(onDone)onDone(okCnt);
 }
 function uploadUsb(){
-  const f=g('usbfile').files[0];if(!f)return;
-  const p=(usbPath==='/')?('/'+f.name):(usbPath+'/'+f.name);
-  wsUpload('usb',p,f,'usbupbtn','usbcanbtn','usbupbar','usbupstat',()=>{g('usbfile').value='';loadUsb(usbPath,0);});
+  const inp=g('usbfile');
+  runUploadQueue('usb',inp.files,f=>(usbPath==='/')?('/'+f.name):(usbPath+'/'+f.name),
+    'usbupbtn','usbcanbtn','usbupbar','usbupstat',null,()=>{inp.value='';loadUsb(usbPath,0);});
 }
 function uploadPmod(){
-  const f=g('pmodfile').files[0];if(!f)return;
-  wsUpload('pmod','/'+f.name,f,'modupbtn','modcanbtn','modupbar','modupstat',()=>{g('pmodfile').value='';loadMods();});
+  const inp=g('pmodfile');
+  runUploadQueue('pmod',inp.files,f=>'/'+f.name,
+    'modupbtn','modcanbtn','modupbar','modupstat',null,()=>{inp.value='';loadMods();});
 }
 async function loadCfg(){
   const c=await (await fetch('/api/config')).json();
@@ -486,16 +535,24 @@ async function loadLightshow(){
     const col=document.createElement('input');col.type='color';col.value=st.color||'#0088ff';col.style.width='56px';col.style.padding='2px';
     const scWrap=document.createElement('label');scWrap.style.flex='1';scWrap.textContent='Scale ('+st.scale+')';
     const sc=document.createElement('input');sc.type='range';sc.min=0;sc.max=255;sc.value=st.scale;
+    const spv=st.speed||128;
+    const spWrap=document.createElement('label');spWrap.style.flex='1';spWrap.textContent='Speed ('+spv+')';
+    const sp=document.createElement('input');sp.type='range';sp.min=1;sp.max=255;sp.value=spv;
     const brWrap=document.createElement('label');brWrap.style.flex='1';brWrap.textContent='Bright ('+st.bright+')';
     const br=document.createElement('input');br.type='range';br.min=0;br.max=255;br.value=st.bright;
-    scWrap.append(sc);brWrap.append(br);
-    const sendUpd=()=>{
+    scWrap.append(sc);spWrap.append(sp);brWrap.append(br);
+    const updLbl=()=>{
       scWrap.firstChild.textContent='Scale ('+sc.value+')';
+      spWrap.firstChild.textContent='Speed ('+sp.value+')';
       brWrap.firstChild.textContent='Bright ('+br.value+')';
-      post('/api/lightshow',{state:st.name,preset:sel.value,color:col.value,scale:+sc.value,bright:+br.value,preview:st.name});
     };
-    sel.onchange=sendUpd;col.onchange=sendUpd;sc.onchange=sendUpd;br.onchange=sendUpd;
-    ctl.append(sel,col,scWrap,brWrap);
+    const sendUpd=()=>{
+      updLbl();
+      post('/api/lightshow',{state:st.name,preset:sel.value,color:col.value,scale:+sc.value,speed:+sp.value,bright:+br.value,preview:st.name});
+    };
+    sc.oninput=updLbl;sp.oninput=updLbl;br.oninput=updLbl;
+    sel.onchange=sendUpd;col.onchange=sendUpd;sc.onchange=sendUpd;sp.onchange=sendUpd;br.onchange=sendUpd;
+    ctl.append(sel,col,scWrap,spWrap,brWrap);
     card.append(hdr,ctl);
     box.append(card);
   }
@@ -519,6 +576,7 @@ if(pg==='/factory'){
   const es=new EventSource('/api/events');
   es.onmessage=e=>{try{applyStatus(JSON.parse(e.data));}catch(_){}};
 }else if(pg==='/lightshow'){
+  g('nav-ls').classList.add('act');
   show(['c-lightshow']);
   loadLightshow();
 }else if(pg==='/files'){

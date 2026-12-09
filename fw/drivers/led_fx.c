@@ -123,12 +123,12 @@ int led_fx_parse_preset(const char *s)
 void led_fx_fill_defaults(led_state_cfg_t out[LED_STATE_COUNT])
 {
     static const led_state_cfg_t k_def[LED_STATE_COUNT] = {
-        { LED_PRESET_BREATHE_SLOW, 0x00u, 0x88u, 0xFFu, 140u, 180u, {0, 0} }, /* idle */
-        { LED_PRESET_BREATHE_FAST, 0xFFu, 0xA0u, 0x00u, 160u, 210u, {0, 0} }, /* buffering */
-        { LED_PRESET_PLASMA_SLOW,  0x00u, 0xFFu, 0x80u, 128u, 200u, {0, 0} }, /* playing */
-        { LED_PRESET_SOLID,        0xFFu, 0xB8u, 0x00u, 128u, 140u, {0, 0} }, /* paused */
-        { LED_PRESET_BLINK_FAST,   0xFFu, 0x18u, 0x18u, 200u, 255u, {0, 0} }, /* error */
-        { LED_PRESET_BLINK_SLOW,   0x00u, 0x58u, 0xFFu, 140u, 200u, {0, 0} }  /* net_down */
+        { LED_PRESET_BREATHE_SLOW, 0x00u, 0x88u, 0xFFu, 140u, 180u, 128u, 0u }, /* idle */
+        { LED_PRESET_BREATHE_FAST, 0xFFu, 0xA0u, 0x00u, 160u, 210u, 128u, 0u }, /* buffering */
+        { LED_PRESET_PLASMA_SLOW,  0x00u, 0xFFu, 0x80u, 128u, 200u, 128u, 0u }, /* playing */
+        { LED_PRESET_SOLID,        0xFFu, 0xB8u, 0x00u, 128u, 140u, 128u, 0u }, /* paused */
+        { LED_PRESET_BLINK_FAST,   0xFFu, 0x18u, 0x18u, 200u, 255u, 128u, 0u }, /* error */
+        { LED_PRESET_BLINK_SLOW,   0x00u, 0x58u, 0xFFu, 140u, 200u, 128u, 0u }  /* net_down */
     };
     for (uint32_t i = 0u; i < LED_STATE_COUNT; i++)
         out[i] = k_def[i];
@@ -164,8 +164,9 @@ void led_fx_set_states(const led_state_cfg_t in[LED_STATE_COUNT])
         g_states[i] = in[i];
         if (g_states[i].preset >= LED_PRESET_COUNT)
             g_states[i].preset = LED_PRESET_SOLID;
-        g_states[i].rsv[0] = 0u;
-        g_states[i].rsv[1] = 0u;
+        if (g_states[i].speed == 0u)
+            g_states[i].speed = 128u;
+        g_states[i].rsv = 0u;
     }
 }
 
@@ -176,8 +177,9 @@ int led_fx_set_state(led_state_t st, const led_state_cfg_t *cfg)
     led_state_cfg_t c = *cfg;
     if (c.preset >= LED_PRESET_COUNT)
         return -1;
-    c.rsv[0] = 0u;
-    c.rsv[1] = 0u;
+    if (c.speed == 0u)
+        c.speed = 128u;
+    c.rsv = 0u;
     g_states[st] = c;
     return 0;
 }
@@ -210,6 +212,190 @@ int led_fx_has_hw_pwm(void)
     return g_hw_pwm;
 }
 
+static int32_t clamp_i32(int32_t v, int32_t lo, int32_t hi)
+{
+    return (v < lo) ? lo : ((v > hi) ? hi : v);
+}
+
+static uint16_t wrap_hue(int32_t h)
+{
+    int32_t m = h % 1536;
+    if (m < 0)
+        m += 1536;
+    return (uint16_t)m;
+}
+
+static int32_t hue_delta_signed(int32_t from_h, int32_t to_h)
+{
+    int32_t d = (to_h - from_h) % 1536;
+    if (d > 768)
+        d -= 1536;
+    else if (d < -768)
+        d += 1536;
+    return d;
+}
+
+static void rgb_to_hsl(uint8_t r, uint8_t g, uint8_t b,
+                       uint16_t *h_out, uint8_t *s_out, uint8_t *l_out)
+{
+    uint32_t cmax = (r > g) ? ((r > b) ? r : b) : ((g > b) ? g : b);
+    uint32_t cmin = (r < g) ? ((r < b) ? r : b) : ((g < b) ? g : b);
+    uint32_t sum  = cmax + cmin;
+    uint32_t l    = sum >> 1;
+    uint32_t delta = cmax - cmin;
+
+    *l_out = (uint8_t)l;
+    if (delta == 0u) {
+        *h_out = 0u;
+        *s_out = 0u;
+        return;
+    }
+
+    uint32_t denom = (sum <= 255u) ? sum : (510u - sum);
+    uint32_t s = denom ? ((delta * 255u + (denom >> 1)) / denom) : 0u;
+    if (s > 255u)
+        s = 255u;
+    *s_out = (uint8_t)s;
+
+    int32_t h;
+    if (cmax == r)
+        h = ((int32_t)g - (int32_t)b) * 256 / (int32_t)delta;
+    else if (cmax == g)
+        h = 512 + (((int32_t)b - (int32_t)r) * 256 / (int32_t)delta);
+    else
+        h = 1024 + (((int32_t)r - (int32_t)g) * 256 / (int32_t)delta);
+    *h_out = wrap_hue(h);
+}
+
+static void hsl_to_rgb(uint16_t h_in, uint8_t s, uint8_t l,
+                       uint8_t *r_out, uint8_t *g_out, uint8_t *b_out)
+{
+    if (s == 0u) {
+        *r_out = l;
+        *g_out = l;
+        *b_out = l;
+        return;
+    }
+
+    uint32_t h = (uint32_t)(h_in % 1536u);
+    uint32_t l2 = 2u * (uint32_t)l;
+    uint32_t factor = (l == 127u || l == 128u) ? 255u : ((l2 > 255u) ? (510u - l2) : l2);
+    uint32_t c = (factor * (uint32_t)s + 127u) / 255u;
+    int32_t  m = (int32_t)l - (int32_t)(c >> 1);
+
+    uint32_t sec = h >> 8;
+    uint32_t f   = h & 255u;
+    uint32_t x   = (sec & 1u) ? ((c * (256u - f) + 128u) >> 8) : ((c * f + 128u) >> 8);
+
+    uint32_t r1 = 0u, g1 = 0u, b1 = 0u;
+    switch (sec) {
+        case 0: r1 = c; g1 = x; b1 = 0u; break;
+        case 1: r1 = x; g1 = c; b1 = 0u; break;
+        case 2: r1 = 0u; g1 = c; b1 = x; break;
+        case 3: r1 = 0u; g1 = x; b1 = c; break;
+        case 4: r1 = x; g1 = 0u; b1 = c; break;
+        default: r1 = c; g1 = 0u; b1 = x; break;
+    }
+    *r_out = (uint8_t)clamp_i32((int32_t)r1 + m, 0, 255);
+    *g_out = (uint8_t)clamp_i32((int32_t)g1 + m, 0, 255);
+    *b_out = (uint8_t)clamp_i32((int32_t)b1 + m, 0, 255);
+}
+
+static int32_t step_towards_i32(int32_t cur, int32_t tgt, int32_t step)
+{
+    if (cur < tgt)
+        return ((cur + step) >= tgt) ? tgt : (cur + step);
+    if (cur > tgt)
+        return ((cur - step) <= tgt) ? tgt : (cur - step);
+    return tgt;
+}
+
+static int32_t step_hue_q8(int32_t cur_q8, int32_t tgt_q8, int32_t step_q8)
+{
+    const int32_t FULL_Q8 = 1536 * 256;
+    const int32_t HALF_Q8 = 768 * 256;
+    int32_t diff = (tgt_q8 - cur_q8) % FULL_Q8;
+    if (diff > HALF_Q8)
+        diff -= FULL_Q8;
+    else if (diff < -HALF_Q8)
+        diff += FULL_Q8;
+    int32_t adiff = (diff < 0) ? -diff : diff;
+    if (adiff <= step_q8)
+        return tgt_q8;
+    int32_t nxt = (diff > 0) ? (cur_q8 + step_q8) : (cur_q8 - step_q8);
+    nxt %= FULL_Q8;
+    if (nxt < 0)
+        nxt += FULL_Q8;
+    return nxt;
+}
+
+typedef struct {
+    int32_t  h_cur_q8;
+    int32_t  s_cur_q8;
+    int32_t  h_tgt_q8;
+    int32_t  s_tgt_q8;
+    uint32_t cfg_key;
+    uint32_t last_ms;
+    uint8_t  inited;
+} plasma_fx_state_t;
+
+typedef struct {
+    int32_t  h_cur_q8;
+    int32_t  s_cur_q8;
+    int32_t  l_cur_q8;
+    int32_t  h_tgt_q8;
+    int32_t  s_tgt_q8;
+    int32_t  l_tgt_q8;
+    int32_t  cur_mag;
+    uint32_t cfg_key;
+    uint32_t last_ms;
+    uint8_t  inited;
+} candle_fx_state_t;
+
+static plasma_fx_state_t g_plasma_st;
+static candle_fx_state_t g_candle_st;
+
+static void plasma_pick_target(uint16_t h_base, uint8_t s_base, uint8_t scale)
+{
+    uint16_t h_rand = (uint16_t)(next_rand16() % 1536u);
+    uint8_t  s_rand = (uint8_t)(next_rand16() & 0xFFu);
+    int32_t  dh = hue_delta_signed((int32_t)h_base, (int32_t)h_rand);
+    uint16_t h_t = wrap_hue((int32_t)h_base + ((dh * (int32_t)scale) >> 8));
+    int32_t  s_t = (((int32_t)(255u - scale) * (int32_t)s_base) + ((int32_t)scale * (int32_t)s_rand)) >> 8;
+    g_plasma_st.h_tgt_q8 = (int32_t)h_t << 8;
+    g_plasma_st.s_tgt_q8 = clamp_i32(s_t, 0, 255) << 8;
+}
+
+static void candle_pick_target(uint16_t h_base, uint8_t s_base, uint8_t l_base, uint8_t scale)
+{
+    int32_t raw;
+    if ((next_rand16() & 7u) == 0u) {
+        /* Occasional sharp "lick" of light or sudden breeze dip */
+        raw = (int32_t)(next_rand16() & 0xFFu) - 128;
+    } else {
+        int32_t r1 = (int32_t)(next_rand16() & 0xFFu) - 128;
+        int32_t r2 = (int32_t)(next_rand16() & 0xFFu) - 128;
+        raw = (r1 + r2) >> 1;
+    }
+    int32_t delta = (raw * (int32_t)scale) >> 8;
+    if (delta > 0) {
+        int32_t dh_yel = hue_delta_signed((int32_t)h_base, 256); /* Red -> Yellow */
+        uint16_t h_t = wrap_hue((int32_t)h_base + ((dh_yel * delta) >> 7));
+        int32_t s_t = clamp_i32((int32_t)s_base - ((delta * (int32_t)s_base) >> 7), 0, 255);
+        int32_t l_t = clamp_i32((int32_t)l_base + ((delta * (255 - (int32_t)l_base)) >> 7), 0, 255);
+        g_candle_st.h_tgt_q8 = (int32_t)h_t << 8;
+        g_candle_st.s_tgt_q8 = s_t << 8;
+        g_candle_st.l_tgt_q8 = l_t << 8;
+        g_candle_st.cur_mag  = delta;
+    } else {
+        int32_t l_t = clamp_i32((int32_t)l_base + ((delta * (int32_t)l_base) >> 7), 4, 255);
+        g_candle_st.h_tgt_q8 = (int32_t)h_base << 8;
+        g_candle_st.s_tgt_q8 = (int32_t)s_base << 8;
+        g_candle_st.l_tgt_q8 = l_t << 8;
+        g_candle_st.cur_mag  = -delta;
+    }
+}
+
 void led_fx_eval(const led_state_cfg_t *cfg, uint32_t now_ms, uint16_t vu_peak,
                  uint8_t *r_out, uint8_t *g_out, uint8_t *b_out)
 {
@@ -218,6 +404,7 @@ void led_fx_eval(const led_state_cfg_t *cfg, uint32_t now_ms, uint16_t vu_peak,
     uint32_t b = cfg->b;
     uint32_t scale = cfg->scale;
     uint32_t bright = cfg->bright;
+    uint32_t eff_spd = cfg->speed ? cfg->speed : 128u;
     uint32_t mod = 255u;
 
     switch (cfg->preset) {
@@ -230,65 +417,130 @@ void led_fx_eval(const led_state_cfg_t *cfg, uint32_t now_ms, uint16_t vu_peak,
 
         case LED_PRESET_BREATHE_SLOW:
         case LED_PRESET_BREATHE_FAST: {
-            uint32_t spd = (cfg->preset == LED_PRESET_BREATHE_SLOW) ? 64u : 220u;
-            /* Scale modulates breath floor/depth: high scale = deep breathe (16..255) */
+            uint32_t base_spd = (cfg->preset == LED_PRESET_BREATHE_SLOW) ? 64u : 220u;
+            uint32_t spd = (base_spd * eff_spd) >> 7;
+            if (spd == 0u)
+                spd = 1u;
+            /* Scale modulates breath floor/depth: high scale = deep breathe (8..255) */
             uint32_t ph = (now_ms * spd) >> 10;
             uint32_t s = sample_sin64(ph);
-            uint32_t floor_v = (scale >= 220u) ? 8u : (220u - scale) >> 1;
+            uint32_t floor_v = (scale >= 220u) ? 8u : ((220u - scale) >> 1);
             mod = floor_v + (((255u - floor_v) * s) / 255u);
             break;
         }
 
         case LED_PRESET_PLASMA_SLOW:
         case LED_PRESET_PLASMA_FAST: {
-            uint32_t base_spd = (cfg->preset == LED_PRESET_PLASMA_SLOW) ? 28u : 130u;
-            uint32_t spd = base_spd + ((base_spd * scale) >> 8);
-            uint32_t ph = (now_ms * spd) >> 10;
-            uint32_t pr = sample_sin64(ph);
-            uint32_t pg = sample_sin64(ph + 85u);
-            uint32_t pb = sample_sin64(ph + 170u);
-            /* Blend smoothly with selected tint color when scale is mid-range */
-            uint32_t tint = 64u;
-            r = ((pr * (256u - tint)) + (r * tint)) >> 8;
-            g = ((pg * (256u - tint)) + (g * tint)) >> 8;
-            b = ((pb * (256u - tint)) + (b * tint)) >> 8;
+            uint16_t h_base = 0u;
+            uint8_t  s_base = 0u, l_base = 0u;
+            rgb_to_hsl((uint8_t)r, (uint8_t)g, (uint8_t)b, &h_base, &s_base, &l_base);
+
+            uint32_t key = ((uint32_t)cfg->preset << 24) | ((uint32_t)r << 16) |
+                           ((uint32_t)g << 8) | (uint32_t)b;
+            if (!g_plasma_st.inited || g_plasma_st.cfg_key != key || now_ms < g_plasma_st.last_ms) {
+                g_plasma_st.inited   = 1u;
+                g_plasma_st.cfg_key  = key;
+                g_plasma_st.last_ms  = now_ms;
+                g_plasma_st.h_cur_q8 = (int32_t)h_base << 8;
+                g_plasma_st.s_cur_q8 = (int32_t)s_base << 8;
+                plasma_pick_target(h_base, s_base, (uint8_t)scale);
+            } else {
+                uint32_t dt = now_ms - g_plasma_st.last_ms;
+                g_plasma_st.last_ms = now_ms;
+                if (dt > 2000u)
+                    dt = 2000u;
+                while (dt > 0u) {
+                    uint32_t chunk = (dt > 30u) ? 30u : dt;
+                    dt -= chunk;
+                    uint32_t k_mul = (cfg->preset == LED_PRESET_PLASMA_SLOW) ? 17u : 68u;
+                    int32_t step_h = (int32_t)((chunk * eff_spd * k_mul) >> 7);
+                    if (step_h < 1)
+                        step_h = 1;
+                    int32_t step_s = (step_h >> 2) | 1;
+                    g_plasma_st.h_cur_q8 = step_hue_q8(g_plasma_st.h_cur_q8, g_plasma_st.h_tgt_q8, step_h);
+                    g_plasma_st.s_cur_q8 = step_towards_i32(g_plasma_st.s_cur_q8, g_plasma_st.s_tgt_q8, step_s);
+                    if (g_plasma_st.h_cur_q8 == g_plasma_st.h_tgt_q8 &&
+                        g_plasma_st.s_cur_q8 == g_plasma_st.s_tgt_q8) {
+                        plasma_pick_target(h_base, s_base, (uint8_t)scale);
+                    }
+                }
+            }
+            uint8_t pr = 0u, pg = 0u, pb = 0u;
+            hsl_to_rgb((uint16_t)(g_plasma_st.h_cur_q8 >> 8),
+                       (uint8_t)clamp_i32(g_plasma_st.s_cur_q8 >> 8, 0, 255),
+                       l_base, &pr, &pg, &pb);
+            r = pr; g = pg; b = pb;
             break;
         }
 
         case LED_PRESET_CANDLE: {
-            /* Deterministic pseudo-organic candle flicker updated on 40 ms grid + LFSR */
-            static uint32_t last_slot = 0xFFFFFFFFu;
-            static uint32_t cur_flick = 200u;
-            uint32_t slot = now_ms / 42u;
-            if (slot != last_slot) {
-                last_slot = slot;
-                uint32_t n1 = next_rand16() & 0xFFu;
-                uint32_t n2 = next_rand16() & 0xFFu;
-                uint32_t rnd = (n1 + n2) >> 1;
-                /* Occasional subtle dip like a breeze */
-                if ((next_rand16() & 15u) == 0u)
-                    rnd >>= 1;
-                uint32_t depth = 30u + ((scale * 195u) >> 8);
-                uint32_t target = 255u - ((depth * (255u - rnd)) >> 8);
-                cur_flick = (cur_flick * 2u + target) / 3u;
+            uint16_t h_base = 0u;
+            uint8_t  s_base = 0u, l_base = 0u;
+            rgb_to_hsl((uint8_t)r, (uint8_t)g, (uint8_t)b, &h_base, &s_base, &l_base);
+
+            uint32_t key = ((uint32_t)cfg->preset << 24) | ((uint32_t)r << 16) |
+                           ((uint32_t)g << 8) | (uint32_t)b;
+            if (!g_candle_st.inited || g_candle_st.cfg_key != key || now_ms < g_candle_st.last_ms) {
+                g_candle_st.inited   = 1u;
+                g_candle_st.cfg_key  = key;
+                g_candle_st.last_ms  = now_ms;
+                g_candle_st.h_cur_q8 = (int32_t)h_base << 8;
+                g_candle_st.s_cur_q8 = (int32_t)s_base << 8;
+                g_candle_st.l_cur_q8 = (int32_t)l_base << 8;
+                candle_pick_target(h_base, s_base, l_base, (uint8_t)scale);
+            } else {
+                uint32_t dt = now_ms - g_candle_st.last_ms;
+                g_candle_st.last_ms = now_ms;
+                if (dt > 2000u)
+                    dt = 2000u;
+                while (dt > 0u) {
+                    uint32_t chunk = (dt > 30u) ? 30u : dt;
+                    dt -= chunk;
+                    uint32_t rate_q8 = ((16u + (uint32_t)g_candle_st.cur_mag * 12u) * eff_spd) >> 7;
+                    if (rate_q8 == 0u)
+                        rate_q8 = 1u;
+                    int32_t step = (int32_t)((chunk * rate_q8) >> 4);
+                    if (step < 1)
+                        step = 1;
+                    g_candle_st.h_cur_q8 = step_hue_q8(g_candle_st.h_cur_q8, g_candle_st.h_tgt_q8, step);
+                    g_candle_st.s_cur_q8 = step_towards_i32(g_candle_st.s_cur_q8, g_candle_st.s_tgt_q8, step);
+                    g_candle_st.l_cur_q8 = step_towards_i32(g_candle_st.l_cur_q8, g_candle_st.l_tgt_q8, step);
+                    if (g_candle_st.h_cur_q8 == g_candle_st.h_tgt_q8 &&
+                        g_candle_st.s_cur_q8 == g_candle_st.s_tgt_q8 &&
+                        g_candle_st.l_cur_q8 == g_candle_st.l_tgt_q8) {
+                        candle_pick_target(h_base, s_base, l_base, (uint8_t)scale);
+                    }
+                }
             }
-            mod = cur_flick;
+            uint8_t cr = 0u, cg = 0u, cb = 0u;
+            hsl_to_rgb((uint16_t)(g_candle_st.h_cur_q8 >> 8),
+                       (uint8_t)clamp_i32(g_candle_st.s_cur_q8 >> 8, 0, 255),
+                       (uint8_t)clamp_i32(g_candle_st.l_cur_q8 >> 8, 0, 255),
+                       &cr, &cg, &cb);
+            r = cr; g = cg; b = cb;
             break;
         }
 
         case LED_PRESET_BLINK_SLOW:
         case LED_PRESET_BLINK_FAST: {
-            uint32_t period = (cfg->preset == LED_PRESET_BLINK_SLOW) ? 1000u : 250u;
+            uint32_t base_period = (cfg->preset == LED_PRESET_BLINK_SLOW) ? 1000u : 250u;
+            uint32_t period = (base_period * 128u) / eff_spd;
+            if (period < 40u)
+                period = 40u;
             uint32_t on_ms = (period * (64u + ((scale * 128u) >> 8))) >> 8;
             mod = ((now_ms % period) < on_ms) ? 255u : 0u;
             break;
         }
 
         case LED_PRESET_VU_PULSE: {
+            static uint32_t vu_env = 30u;
             uint32_t boost = ((uint32_t)vu_peak * (128u + scale)) >> 14;
             if (boost > 225u)
                 boost = 225u;
-            mod = 30u + boost;
+            uint32_t tgt = 30u + boost;
+            uint32_t step = (eff_spd >> 2) + 8u;
+            vu_env = (uint32_t)step_towards_i32((int32_t)vu_env, (int32_t)tgt, (int32_t)step);
+            mod = vu_env;
             break;
         }
 

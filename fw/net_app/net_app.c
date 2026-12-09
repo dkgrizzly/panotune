@@ -356,6 +356,7 @@ static int get_status_json(char *out, uint32_t max_len, void *ctx)
     p = jstr(out, p, max_len, "\",\"codec\":\""); p = jstr(out, p, max_len, stream_codec_name());
     p = jstr(out, p, max_len, "\",\"rate\":"); p = ji32(out, p, max_len, (int32_t)stream_get_rate());
     p = jstr(out, p, max_len, ",\"title\":\""); p = jesc(out, p, max_len, stream_get_title());
+    p = jstr(out, p, max_len, "\",\"artist\":\""); p = jesc(out, p, max_len, stream_get_artist());
     p = jstr(out, p, max_len, "\",\"url\":\""); p = jesc(out, p, max_len, stream_get_url());
     p = jstr(out, p, max_len, "\",\"vol\":"); p = ji32(out, p, max_len, wm8750_get_volume());
     p = jstr(out, p, max_len, ",\"mute\":"); p = ji32(out, p, max_len, wm8750_get_mute());
@@ -565,6 +566,7 @@ static void init_pmod_net_api(void)
     ext.codec_scratch           = (void *)CODEC_SCRATCH_ADDR;
     ext.codec_scratch_size      = CODEC_SCRATCH_SIZE;
     ext.stream_get_mono_mode    = stream_get_mono_mode;
+    ext.stream_set_artist       = stream_set_artist;
     pmod_mgr_set_net_api(&g_pmod, &ext);
 }
 
@@ -696,7 +698,9 @@ static void update_vga_display(uint32_t ms_now)
     vs.codec_str   = stream_codec_name();
     vs.rate_hz     = stream_get_rate();
     vs.title_str   = stream_get_title();
+    vs.artist_str  = stream_get_artist();
     vs.url_str     = stream_get_url();
+    vs.now_ms      = ms_now;
     vs.vol         = (uint8_t)wm8750_get_volume();
     vs.mute        = (uint8_t)wm8750_get_mute();
     vs.bass        = (int8_t)g_bass;
@@ -791,6 +795,7 @@ static int get_lightshow_json(char *out, uint32_t max_len, int saved_flag)
         p = jstr(out, p, max_len, ",\"b\":"); p = ji32(out, p, max_len, st[i].b);
         p = jstr(out, p, max_len, ",\"scale\":"); p = ji32(out, p, max_len, st[i].scale);
         p = jstr(out, p, max_len, ",\"bright\":"); p = ji32(out, p, max_len, st[i].bright);
+        p = jstr(out, p, max_len, ",\"speed\":"); p = ji32(out, p, max_len, st[i].speed ? st[i].speed : 128);
         p = jstr(out, p, max_len, "}");
     }
     return (int)jstr(out, p, max_len, "]}");
@@ -1320,6 +1325,8 @@ static int handle_api(const char *method, const char *path, const char *query,
             if (http_json_get_int(jb, "b", &v) == 0 && v >= 0 && v <= 255) cfg.b = (uint8_t)v;
             if (http_json_get_int(jb, "scale", &v) == 0 && v >= 0 && v <= 255) cfg.scale = (uint8_t)v;
             if (http_json_get_int(jb, "bright", &v) == 0 && v >= 0 && v <= 255) cfg.bright = (uint8_t)v;
+            if (http_json_get_int(jb, "speed", &v) == 0 && v >= 0 && v <= 255)
+                cfg.speed = (uint8_t)(v ? v : 128);
             (void)led_fx_set_state((led_state_t)st_idx, &cfg);
         }
 

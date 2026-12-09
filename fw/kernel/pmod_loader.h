@@ -133,6 +133,7 @@ typedef struct {
     void    *codec_scratch;
     uint32_t codec_scratch_size;
     int      (*stream_get_mono_mode)(void);
+    void     (*stream_set_artist)(const char *artist);
 } pmod_kernel_api_t;
 
 typedef struct {

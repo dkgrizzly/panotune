@@ -503,21 +503,24 @@ int main(int argc, char **argv)
                     uint8_t r = frame_rgb[idx + 0u];
                     uint8_t g = frame_rgb[idx + 1u];
                     uint8_t b = frame_rgb[idx + 2u];
-                    if (x < 16u || x >= 624u || y < 16u || y >= 464u) {
-                        if (r != 0x00u || g != 0x11u || b != 0x22u) {
+                    if (y < 16u || y >= 464u || (x < 16u || x >= 624u)) {
+                        uint8_t er = (y >= 16u && y < 32u) ? 0x00u : 0x00u;
+                        uint8_t eg = (y >= 16u && y < 32u) ? 0x33u : 0x11u;
+                        uint8_t eb = (y >= 16u && y < 32u) ? 0x55u : 0x22u;
+                        if (r != er || g != eg || b != eb) {
                             std::fprintf(stderr,
-                                         "FAIL safe-border pixel (%u,%u) got #%02X%02X%02X != #001122\n",
-                                         x, y, r, g, b);
+                                         "FAIL safe-border pixel (%u,%u) got #%02X%02X%02X != #%02X%02X%02X\n",
+                                         x, y, r, g, b, er, eg, eb);
                             return 1;
                         }
                     }
                     uint32_t rgb = ((uint32_t)r << 16) | ((uint32_t)g << 8) | (uint32_t)b;
                     uniq_colors.insert(rgb);
-                    if (x >= 24u && x < 280u && y >= 80u && y < 336u)
+                    if (x >= 28u && x < 284u && y >= 80u && y < 336u)
                         spr_colors.insert(rgb);
                 }
             }
-            std::printf("[TB_M7] Safe border verified (x<16 || x>=624 || y<16 || y>=464 == #001122)\n");
+            std::printf("[TB_M7] Safe border + 80-col banner verified (outer=#001122, banner row 1=#003355)\n");
             std::printf("[TB_M7] Captured 640x480 PPM (%zu total colors, %zu sprite colors) -> test bars\n",
                         uniq_colors.size(), spr_colors.size());
             if (uniq_colors.size() < 64u || spr_colors.size() < 64u) {

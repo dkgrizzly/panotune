@@ -365,6 +365,7 @@ void pmod_mgr_set_net_api(pmod_mgr_t *mgr, const pmod_kernel_api_t *net_api)
     mgr->api.codec_scratch          = net_api->codec_scratch;
     mgr->api.codec_scratch_size     = net_api->codec_scratch_size;
     mgr->api.stream_get_mono_mode   = net_api->stream_get_mono_mode;
+    mgr->api.stream_set_artist      = net_api->stream_set_artist;
 }
 
 void pmod_mgr_set_codec_unload_cb(pmod_mgr_t *mgr, void (*cb)(const pmod_codec_ops_t *ops))
