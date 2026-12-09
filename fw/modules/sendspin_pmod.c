@@ -17,8 +17,10 @@
 #define SS_TCP_CLOSE_WAIT  8
 
 #define SS_HDR_MAX        1024u
-#define SS_RX_MAX         196608u
-#define SS_PT_MAX         196608u
+#define SS_FRAME_MAX      196608u
+#define SS_RX_RING_SIZE   262144u
+#define SS_RX_RING_MASK   (SS_RX_RING_SIZE - 1u)
+#define SS_PT_MAX         SS_FRAME_MAX
 #define SS_TX_MAX         2048u
 
 #define SS_MODE_IDLE      0
@@ -80,10 +82,11 @@ static ss_noise_state_t g_noise;
 static ss_kalman_t      g_kalman;
 
 static uint8_t  g_hdr[SS_HDR_MAX];
-static uint32_t g_hdr_len = 0u;
-static uint8_t  g_rx[SS_RX_MAX];
-static uint32_t g_rx_len  = 0u;
-static uint8_t  g_frag[SS_RX_MAX];
+static uint32_t g_hdr_len  = 0u;
+static uint8_t  g_rx[SS_RX_RING_SIZE];
+static uint32_t g_rx_head  = 0u;
+static uint32_t g_rx_len   = 0u;
+static uint8_t  g_frag[SS_FRAME_MAX];
 static uint32_t g_frag_len = 0u;
 static uint8_t  g_frag_op  = 0u;
 static uint8_t  g_pt[SS_PT_MAX];
@@ -858,31 +861,34 @@ static void handle_audio_chunk(const uint8_t *pay, uint32_t len)
         (void)g_api->stream_push_bytes(audio, alen);
 
     if (g_kalman.count > 0u && g_api->audio_dma_slip && g_api->stream_get_dma_fill && g_sr > 0u) {
-        uint64_t now_u = g_api->time_us64 ? g_api->time_us64()
-                                          : (uint64_t)(g_api->time_us ? g_api->time_us() : 0u);
-        int64_t target_loc = ss_kalman_server_to_local(&g_kalman, srv_ts);
+        uint32_t ms = g_api->net_now_ms ? g_api->net_now_ms() : 0u;
         if (!g_have_anchor) {
+            uint64_t now_u = g_api->time_us64 ? g_api->time_us64()
+                                              : (uint64_t)(g_api->time_us ? g_api->time_us() : 0u);
             g_anchor_srv_us = srv_ts;
             g_anchor_loc_us = (int64_t)now_u;
             g_have_anchor   = 1;
-        } else {
+            g_last_slip_ms  = ms - 50u;
+        } else if ((uint32_t)(ms - g_last_slip_ms) >= 50u) {
+            g_last_slip_ms = ms;
+            uint64_t now_u = g_api->time_us64 ? g_api->time_us64()
+                                              : (uint64_t)(g_api->time_us ? g_api->time_us() : 0u);
+            int64_t target_loc = ss_kalman_server_to_local(&g_kalman, srv_ts);
             uint32_t dma_bytes = g_api->stream_get_dma_fill();
             uint32_t bpf = (uint32_t)g_ch * ((g_bits == 24u) ? 4u : 2u);
             uint32_t dma_frames = (bpf > 0u) ? (dma_bytes / bpf) : 0u;
-            int64_t buf_us = ss_div_s64((int64_t)dma_frames * 1000000LL, (int64_t)g_sr);
+            uint32_t m_num = dma_frames * 1000u;
+            uint32_t q_ms  = m_num / g_sr;
+            uint32_t r_ms  = m_num - q_ms * g_sr;
+            int64_t buf_us = (int64_t)q_ms * 1000LL + (int64_t)((r_ms * 1000u) / g_sr);
             int64_t pred_play_us = (int64_t)now_u + buf_us;
             int64_t phase_err = pred_play_us - target_loc;
-            uint32_t ms = g_api->net_now_ms ? g_api->net_now_ms() : 0u;
-            if ((uint32_t)(ms - g_last_slip_ms) >= 50u) {
-                if (phase_err > 100LL) {
-                    (void)g_api->audio_dma_slip(-1); // Slightly fast/late -> drop 1 sample
-                    g_slips_issued++;
-                    g_last_slip_ms = ms;
-                } else if (phase_err < -100LL) {
-                    (void)g_api->audio_dma_slip(+1); // Slightly early -> insert 1 sample
-                    g_slips_issued++;
-                    g_last_slip_ms = ms;
-                }
+            if (phase_err > 100LL) {
+                (void)g_api->audio_dma_slip(-1); // Slightly fast/late -> drop 1 sample
+                g_slips_issued++;
+            } else if (phase_err < -100LL) {
+                (void)g_api->audio_dma_slip(+1); // Slightly early -> insert 1 sample
+                g_slips_issued++;
             }
         }
     }
@@ -962,9 +968,69 @@ static void handle_ws_frame_payload(uint8_t opcode, const uint8_t *pay, uint32_t
 // -----------------------------------------------------------------------------
 // TCP Connection Accept, HTTP/WS Upgrade & Frame Pump
 // -----------------------------------------------------------------------------
+static void ss_copy_fast(uint8_t *dst, const uint8_t *src, uint32_t n)
+{
+    if (n >= 16u) {
+        while (((uintptr_t)dst & 3u) != 0u) {
+            *dst++ = *src++;
+            n--;
+        }
+        typedef uint32_t __attribute__((may_alias)) ss_u32_a_t;
+        ss_u32_a_t *dw = (ss_u32_a_t *)dst;
+        uint32_t s_off = (uint32_t)((uintptr_t)src & 3u);
+        if (s_off == 0u) {
+            const ss_u32_a_t *sw = (const ss_u32_a_t *)src;
+            while (n >= 4u) {
+                *dw++ = *sw++;
+                n -= 4u;
+            }
+            src = (const uint8_t *)sw;
+        } else {
+            uint32_t lead = 4u - s_off;
+            uint32_t w0 = 0u;
+            for (uint32_t k = 0u; k < lead; k++)
+                w0 |= ((uint32_t)src[k]) << ((s_off + k) * 8u);
+            const ss_u32_a_t *sw = (const ss_u32_a_t *)(src + lead);
+            uint32_t sbits = s_off * 8u;
+            uint32_t lbits = 32u - sbits;
+            while (n >= 8u) {
+                uint32_t w1 = *sw++;
+                *dw++ = (w0 >> sbits) | (w1 << lbits);
+                w0 = w1;
+                src += 4u;
+                n -= 4u;
+            }
+        }
+        dst = (uint8_t *)dw;
+    }
+    while (n > 0u) {
+        *dst++ = *src++;
+        n--;
+    }
+}
+
+static inline uint8_t rx_peek(uint32_t off)
+{
+    return g_rx[(g_rx_head + off) & SS_RX_RING_MASK];
+}
+
+static void rx_copy_out(uint8_t *dst, uint32_t off, uint32_t n)
+{
+    if (n == 0u)
+        return;
+    uint32_t pos   = (g_rx_head + off) & SS_RX_RING_MASK;
+    uint32_t first = SS_RX_RING_SIZE - pos;
+    if (first > n)
+        first = n;
+    ss_copy_fast(dst, g_rx + pos, first);
+    if (n > first)
+        ss_copy_fast(dst + first, g_rx, n - first);
+}
+
 static void reset_conn_state(void)
 {
     g_hdr_len      = 0u;
+    g_rx_head      = 0u;
     g_rx_len       = 0u;
     g_frag_len     = 0u;
     g_frag_op      = 0u;
@@ -1047,10 +1113,10 @@ static void pump_http_req(void)
     (void)g_api->net_tcp_send(g_sock, rsp, p);
 
     uint32_t rem = g_hdr_len - (uint32_t)hend;
-    for (uint32_t i = 0u; i < rem; i++)
-        g_rx[i] = g_hdr[(uint32_t)hend + i];
-    g_rx_len = rem;
-    g_phase  = SS_PHASE_WS_OPEN;
+    ss_copy_fast(g_rx, g_hdr + (uint32_t)hend, rem);
+    g_rx_head = 0u;
+    g_rx_len  = rem;
+    g_phase   = SS_PHASE_WS_OPEN;
     if (!g_noise_cfg && !g_hello_sent)
         send_client_hello();
 }
@@ -1072,12 +1138,55 @@ static void pump_http_rsp(void)
         return;
     }
     uint32_t rem = g_hdr_len - (uint32_t)hend;
-    for (uint32_t i = 0u; i < rem; i++)
-        g_rx[i] = g_hdr[(uint32_t)hend + i];
-    g_rx_len = rem;
-    g_phase  = SS_PHASE_WS_OPEN;
+    ss_copy_fast(g_rx, g_hdr + (uint32_t)hend, rem);
+    g_rx_head = 0u;
+    g_rx_len  = rem;
+    g_phase   = SS_PHASE_WS_OPEN;
     if (!g_noise_cfg && !g_hello_sent)
         send_client_hello();
+}
+
+static void rx_pull_bounded(uint32_t max_pull)
+{
+    uint32_t pulled = 0u;
+    while (pulled < max_pull && g_rx_len < SS_RX_RING_SIZE && g_api->net_tcp_avail(g_sock) > 0u) {
+        uint32_t wr_pos  = (g_rx_head + g_rx_len) & SS_RX_RING_MASK;
+        uint32_t free_sp = SS_RX_RING_SIZE - g_rx_len;
+        uint32_t contig  = SS_RX_RING_SIZE - wr_pos;
+        uint32_t want    = max_pull - pulled;
+        if (want > free_sp) want = free_sp;
+        if (want > contig)  want = contig;
+        int n = g_api->net_tcp_recv(g_sock, g_rx + wr_pos, want);
+        if (n <= 0)
+            break;
+        g_rx_len += (uint32_t)n;
+        pulled   += (uint32_t)n;
+    }
+}
+
+static void unmask_buf(uint8_t *buf, uint32_t plen, const uint8_t mk[4])
+{
+    uint32_t i = 0u;
+    if (plen >= 16u) {
+        while (i < plen && (((uintptr_t)(buf + i) & 3u) != 0u)) {
+            buf[i] ^= mk[i & 3u];
+            i++;
+        }
+        uint32_t m32 = (uint32_t)mk[i & 3u] |
+                       ((uint32_t)mk[(i + 1u) & 3u] << 8) |
+                       ((uint32_t)mk[(i + 2u) & 3u] << 16) |
+                       ((uint32_t)mk[(i + 3u) & 3u] << 24);
+        typedef uint32_t __attribute__((may_alias)) ss_u32_a_t;
+        ss_u32_a_t *dw = (ss_u32_a_t *)(buf + i);
+        uint32_t rem = plen - i;
+        while (rem >= 4u) {
+            *dw++ ^= m32;
+            i += 4u;
+            rem -= 4u;
+        }
+    }
+    for (; i < plen; i++)
+        buf[i] ^= mk[i & 3u];
 }
 
 static void pump_ws_rx(void)
@@ -1087,82 +1196,142 @@ static void pump_ws_rx(void)
     for (int f = 0; f < 4 && g_sock >= 0; f++) {
         if (g_stream_active && g_api->stream_in_free && g_api->stream_in_free() < 8192u)
             return;
-        while (g_rx_len < sizeof(g_rx) && g_api->net_tcp_avail(g_sock) > 0u) {
-            int n = g_api->net_tcp_recv(g_sock, g_rx + g_rx_len, sizeof(g_rx) - g_rx_len);
-            if (n <= 0) break;
-            g_rx_len += (uint32_t)n;
-        }
+
+        if (g_rx_len == 0u)
+            g_rx_head = 0u;
+        if (g_rx_len < 14u)
+            rx_pull_bounded(16384u);
         if (g_rx_len < 2u)
             return;
 
-        int     fin     = (g_rx[0] & 0x80u) != 0u;
-        uint8_t opcode  = g_rx[0] & 0x0Fu;
-        int     masked  = (g_rx[1] & 0x80u) != 0u;
-        uint32_t plen   = g_rx[1] & 0x7Fu;
+        uint8_t  b0     = rx_peek(0u);
+        uint8_t  b1     = rx_peek(1u);
+        int      fin    = (b0 & 0x80u) != 0u;
+        uint8_t  opcode = b0 & 0x0Fu;
+        int      masked = (b1 & 0x80u) != 0u;
+        uint32_t plen   = b1 & 0x7Fu;
         uint32_t hlen   = 2u;
         if (plen == 126u) {
             if (g_rx_len < 4u) return;
-            plen = ((uint32_t)g_rx[2] << 8) | g_rx[3];
+            plen = ((uint32_t)rx_peek(2u) << 8) | rx_peek(3u);
             hlen = 4u;
         } else if (plen == 127u) {
             if (g_rx_len < 10u) return;
-            plen = ss_rd32be(g_rx + 6u);
+            plen = ((uint32_t)rx_peek(6u) << 24) | ((uint32_t)rx_peek(7u) << 16) |
+                   ((uint32_t)rx_peek(8u) << 8)  |  (uint32_t)rx_peek(9u);
             hlen = 10u;
         }
         if (masked) hlen += 4u;
-        if (hlen + plen > sizeof(g_rx)) {
+        uint32_t tot = hlen + plen;
+        if (plen > SS_FRAME_MAX || tot > SS_RX_RING_SIZE) {
             g_api->net_tcp_close(g_sock);
             g_sock = -1;
             return;
         }
-        if (g_rx_len < hlen + plen)
-            return;
-
-        if (masked) {
-            const uint8_t *m = g_rx + (hlen - 4u);
-            for (uint32_t i = 0u; i < plen; i++)
-                g_rx[hlen + i] ^= m[i & 3u];
+        if (g_rx_len < tot) {
+            uint32_t missing = tot - g_rx_len;
+            uint32_t want = missing;
+            if (want < 8192u)  want = 8192u;
+            if (want > 16384u) want = 16384u;
+            rx_pull_bounded(want);
+            if (g_rx_len < tot)
+                return;
         }
-        const uint8_t *pay = g_rx + hlen;
-        if (opcode >= 0x08u) {
-            handle_ws_frame_payload(opcode, pay, plen);
-        } else if (fin && opcode != 0x00u) {
-            g_frag_op  = 0u;
-            g_frag_len = 0u;
-            handle_ws_frame_payload(opcode, pay, plen);
-        } else if (!fin && opcode != 0x00u) {
-            if (plen <= sizeof(g_frag)) {
-                g_frag_op  = opcode;
-                g_frag_len = plen;
-                ss_memcpy(g_frag, pay, plen);
-            } else {
+
+        uint8_t mk[4] = {0u, 0u, 0u, 0u};
+        if (masked) {
+            for (uint32_t k = 0u; k < 4u; k++)
+                mk[k] = rx_peek((hlen - 4u) + k);
+        }
+
+        uint32_t pay_off = (g_rx_head + hlen) & SS_RX_RING_MASK;
+        if (pay_off + plen <= SS_RX_RING_SIZE) {
+            /* Zero-copy contiguous payload in ring */
+            uint8_t *pay = g_rx + pay_off;
+            if (masked)
+                unmask_buf(pay, plen, mk);
+            if (opcode >= 0x08u) {
+                handle_ws_frame_payload(opcode, pay, plen);
+            } else if (fin && opcode != 0x00u) {
                 g_frag_op  = 0u;
                 g_frag_len = 0u;
-            }
-        } else if (opcode == 0x00u && g_frag_op != 0u) {
-            if (g_frag_len + plen <= sizeof(g_frag)) {
-                ss_memcpy(g_frag + g_frag_len, pay, plen);
-                g_frag_len += plen;
-                if (fin) {
-                    uint8_t fop = g_frag_op;
-                    uint32_t flen = g_frag_len;
+                handle_ws_frame_payload(opcode, pay, plen);
+            } else if (!fin && opcode != 0x00u) {
+                if (plen <= sizeof(g_frag)) {
+                    g_frag_op  = opcode;
+                    g_frag_len = plen;
+                    ss_copy_fast(g_frag, pay, plen);
+                } else {
                     g_frag_op  = 0u;
                     g_frag_len = 0u;
-                    handle_ws_frame_payload(fop, g_frag, flen);
                 }
-            } else {
+            } else if (opcode == 0x00u && g_frag_op != 0u) {
+                if (g_frag_len + plen <= sizeof(g_frag)) {
+                    ss_copy_fast(g_frag + g_frag_len, pay, plen);
+                    g_frag_len += plen;
+                    if (fin) {
+                        uint8_t  fop  = g_frag_op;
+                        uint32_t flen = g_frag_len;
+                        g_frag_op  = 0u;
+                        g_frag_len = 0u;
+                        handle_ws_frame_payload(fop, g_frag, flen);
+                    }
+                } else {
+                    g_frag_op  = 0u;
+                    g_frag_len = 0u;
+                }
+            }
+        } else {
+            /* Wrap boundary: linearize only this single wrapping frame across the seam */
+            if (opcode >= 0x08u) {
+                uint8_t ctrl[128];
+                uint32_t cl = (plen > 125u) ? 125u : plen;
+                rx_copy_out(ctrl, hlen, cl);
+                if (masked) unmask_buf(ctrl, cl, mk);
+                handle_ws_frame_payload(opcode, ctrl, cl);
+            } else if (fin && opcode != 0x00u) {
                 g_frag_op  = 0u;
                 g_frag_len = 0u;
+                if (plen <= sizeof(g_frag)) {
+                    rx_copy_out(g_frag, hlen, plen);
+                    if (masked) unmask_buf(g_frag, plen, mk);
+                    handle_ws_frame_payload(opcode, g_frag, plen);
+                }
+            } else if (!fin && opcode != 0x00u) {
+                if (plen <= sizeof(g_frag)) {
+                    g_frag_op  = opcode;
+                    g_frag_len = plen;
+                    rx_copy_out(g_frag, hlen, plen);
+                    if (masked) unmask_buf(g_frag, plen, mk);
+                } else {
+                    g_frag_op  = 0u;
+                    g_frag_len = 0u;
+                }
+            } else if (opcode == 0x00u && g_frag_op != 0u) {
+                if (g_frag_len + plen <= sizeof(g_frag)) {
+                    rx_copy_out(g_frag + g_frag_len, hlen, plen);
+                    if (masked) unmask_buf(g_frag + g_frag_len, plen, mk);
+                    g_frag_len += plen;
+                    if (fin) {
+                        uint8_t  fop  = g_frag_op;
+                        uint32_t flen = g_frag_len;
+                        g_frag_op  = 0u;
+                        g_frag_len = 0u;
+                        handle_ws_frame_payload(fop, g_frag, flen);
+                    }
+                } else {
+                    g_frag_op  = 0u;
+                    g_frag_len = 0u;
+                }
             }
         }
         if (g_sock < 0)
             return;
 
-        uint32_t tot = hlen + plen;
-        uint32_t rem = g_rx_len - tot;
-        for (uint32_t i = 0u; i < rem; i++)
-            g_rx[i] = g_rx[tot + i];
-        g_rx_len = rem;
+        g_rx_head = (g_rx_head + tot) & SS_RX_RING_MASK;
+        g_rx_len -= tot;
+        if (g_rx_len == 0u)
+            g_rx_head = 0u;
     }
 }
 

@@ -36,13 +36,23 @@ typedef struct {
     uint8_t        eof;
 } idat_bs_t;
 
+#define PNG_PHASE_ROWS    0u
+#define PNG_PHASE_A7_PASS 1u
+#define PNG_PHASE_A7_BLIT 2u
+#define PNG_PHASE_DONE    3u
+#define PNG_STATE_MAGIC   0x504E4731u
+
 typedef struct {
+    uint32_t   magic;
     idat_bs_t  bs;
     inf_huff_t hl;
     inf_huff_t hd;
     inf_huff_t hc;
     uint8_t    win[PNG_WIN_SIZE];
     uint32_t   win_pos;
+    uint8_t    inf_buf[512];
+    uint32_t   inf_head;
+    uint32_t   inf_tail;
     int        bfinal;
     int        btype;
     uint32_t   stored_rem;
@@ -58,15 +68,63 @@ typedef struct {
     uint8_t    bit_depth;
     uint8_t    interlace;
     uint8_t    bpp;
+    uint16_t  *out_rgb565;
+    uint32_t   target_w;
+    uint32_t   target_h;
+    uint32_t   img_w;
+    uint32_t   img_h;
+    uint32_t   dx0;
+    uint32_t   dy0;
+    uint32_t   dw;
+    uint32_t   dh;
+    uint32_t   max_row_bytes;
+    uint8_t   *prev_row;
+    uint8_t   *cur_row;
+    uint16_t  *row565;
+    uint16_t  *full565;
+    uint32_t   sy;
+    uint32_t   next_dy;
+    uint32_t   a7_pass;
+    uint32_t   a7_py;
+    uint32_t   a7_pw;
+    uint32_t   a7_ph;
+    uint32_t   a7_prb;
+    uint32_t   a7_blit_dy;
+    uint8_t    phase;
 } png_state_t;
 
 static const pmod_kernel_api_t *g_api = 0;
 
+static void png_poll_net(void)
+{
+    if (g_api &&
+        g_api->api_size >= (uint32_t)(__builtin_offsetof(pmod_kernel_api_t, net_poll_rx) + sizeof(void *)) &&
+        g_api->net_poll_rx) {
+        g_api->net_poll_rx();
+    }
+}
+
 static void p_memzero(void *dst, uint32_t n)
 {
     volatile uint8_t *d = (volatile uint8_t *)dst;
-    for (uint32_t i = 0u; i < n; i++)
-        d[i] = 0u;
+    while (n > 0u && (((uintptr_t)d & 3u) != 0u)) {
+        *d++ = 0u;
+        n--;
+    }
+    typedef volatile uint32_t __attribute__((may_alias)) p_vu32_t;
+    p_vu32_t *dw = (p_vu32_t *)d;
+    uint32_t wcnt = 0u;
+    while (n >= 4u) {
+        *dw++ = 0u;
+        n -= 4u;
+        if ((++wcnt & 511u) == 0u)
+            png_poll_net();
+    }
+    d = (volatile uint8_t *)dw;
+    while (n > 0u) {
+        *d++ = 0u;
+        n--;
+    }
 }
 
 static uint32_t rd32be(const uint8_t *p)
@@ -78,15 +136,6 @@ static uint32_t rd32be(const uint8_t *p)
 static uint16_t rd16le(const uint8_t *p)
 {
     return (uint16_t)p[0] | ((uint16_t)p[1] << 8);
-}
-
-static void png_poll_net(void)
-{
-    if (g_api &&
-        g_api->api_size >= (uint32_t)(__builtin_offsetof(pmod_kernel_api_t, net_poll_rx) + sizeof(void *)) &&
-        g_api->net_poll_rx) {
-        g_api->net_poll_rx();
-    }
 }
 
 /* Streaming multi-chunk IDAT reader (LSB-first DEFLATE bit order) */
@@ -337,94 +386,11 @@ static int inf_start_block(png_state_t *st)
     return -5;
 }
 
-static int inflate_bytes(png_state_t *st, uint8_t *out, uint32_t need)
+static int inf_stream_fill_byte(png_state_t *st)
 {
-    static const uint16_t len_base[29] = {
-        3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258
-    };
-    static const uint8_t len_ebits[29] = {
-        0,0,0,0,0,0,0,0,1,1,1,1,2,2,2,2,3,3,3,3,4,4,4,4,5,5,5,5,0
-    };
-    static const uint16_t dist_base[30] = {
-        1,2,3,4,5,7,9,13,17,25,33,49,65,97,129,193,257,385,513,769,
-        1025,1537,2049,3073,4097,6145,8193,12289,16385,24577
-    };
-    static const uint8_t dist_ebits[30] = {
-        0,0,0,0,1,1,2,2,3,3,4,4,5,5,6,6,7,7,8,8,9,9,10,10,11,11,12,12,13,13
-    };
+    if (st->inf_head < st->inf_tail)
+        return (int)st->inf_buf[st->inf_head++];
 
-    uint32_t got = 0u;
-    while (got < need) {
-        if (!st->in_block) {
-            if (st->bfinal)
-                return -1;
-            if (inf_start_block(st) != 0)
-                return -2;
-        }
-        if (st->btype == 0) {
-            if (st->stored_rem == 0u) {
-                st->in_block = 0;
-                continue;
-            }
-            uint8_t b = bs_read_aligned_byte(&st->bs);
-            out[got++] = b;
-            st->win[st->win_pos++ & PNG_WIN_MASK] = b;
-            st->stored_rem--;
-            if (st->stored_rem == 0u)
-                st->in_block = 0;
-            continue;
-        }
-
-        int sym = inf_huff_decode(&st->bs, &st->hl);
-        if (sym < 0)
-            return -3;
-        if (sym < 256) {
-            uint8_t b = (uint8_t)sym;
-            out[got++] = b;
-            st->win[st->win_pos++ & PNG_WIN_MASK] = b;
-        } else if (sym == 256) {
-            st->in_block = 0;
-        } else {
-            int lidx = sym - 257;
-            if (lidx >= 29)
-                return -4;
-            uint32_t mlen = (uint32_t)len_base[lidx] + bs_read_bits(&st->bs, len_ebits[lidx]);
-            int dsym = inf_huff_decode(&st->bs, &st->hd);
-            if (dsym < 0 || dsym >= 30)
-                return -5;
-            uint32_t dist = (uint32_t)dist_base[dsym] + bs_read_bits(&st->bs, dist_ebits[dsym]);
-            if (dist == 0u || dist > PNG_WIN_SIZE)
-                return -6;
-            for (uint32_t m = 0u; m < mlen; m++) {
-                uint8_t b = st->win[(st->win_pos - dist) & PNG_WIN_MASK];
-                st->win[st->win_pos++ & PNG_WIN_MASK] = b;
-                if (got < need) {
-                    out[got++] = b;
-                } else {
-                    /* Match crosses need boundary; buffer won't exceed row call if unfilter handles row-by-row.
-                       Wait: PNG scanlines fit one filter type + payload per call, so instead decode via ring? */
-                    return -7;
-                }
-            }
-        }
-    }
-    return 0;
-}
-
-/* Wrapper ring for DEFLATE match lengths crossing scanline boundaries */
-typedef struct {
-    png_state_t *st;
-    uint8_t      buf[512];
-    uint32_t     head;
-    uint32_t     tail;
-} inf_stream_t;
-
-static int inf_stream_fill_byte(inf_stream_t *is)
-{
-    if (is->head < is->tail)
-        return (int)is->buf[is->head++];
-
-    png_state_t *st = is->st;
     static const uint16_t len_base[29] = {
         3,4,5,6,7,8,9,10,11,13,15,17,19,23,27,31,35,43,51,59,67,83,99,115,131,163,195,227,258
     };
@@ -481,24 +447,24 @@ static int inf_stream_fill_byte(inf_stream_t *is)
         uint32_t dist = (uint32_t)dist_base[dsym] + bs_read_bits(&st->bs, dist_ebits[dsym]);
         if (dist == 0u || dist > PNG_WIN_SIZE)
             return -6;
-        is->head = 0u;
-        is->tail = mlen;
+        st->inf_head = 0u;
+        st->inf_tail = mlen;
         for (uint32_t m = 0u; m < mlen; m++) {
             uint8_t b = st->win[(st->win_pos - dist) & PNG_WIN_MASK];
             st->win[st->win_pos++ & PNG_WIN_MASK] = b;
-            is->buf[m] = b;
+            st->inf_buf[m] = b;
         }
-        return (int)is->buf[is->head++];
+        return (int)st->inf_buf[st->inf_head++];
     }
 }
 
-static int inf_read_row(inf_stream_t *is, uint8_t *dst, uint32_t n)
+static int inf_read_row(png_state_t *st, uint8_t *dst, uint32_t n)
 {
     for (uint32_t i = 0u; i < n; i++) {
-        if (is->head < is->tail) {
-            dst[i] = is->buf[is->head++];
+        if (st->inf_head < st->inf_tail) {
+            dst[i] = st->inf_buf[st->inf_head++];
         } else {
-            int b = inf_stream_fill_byte(is);
+            int b = inf_stream_fill_byte(st);
             if (b < 0)
                 return -1;
             dst[i] = (uint8_t)b;
@@ -683,11 +649,15 @@ static int png_probe(const uint8_t *data, uint32_t len)
             data[4] == 0x0Du && data[5] == 0x0Au && data[6] == 0x1Au && data[7] == 0x0Au) ? 1 : 0;
 }
 
-static int png_decode_rgb565(const uint8_t *data, uint32_t len,
-                             uint16_t *out_rgb565, uint32_t target_w, uint32_t target_h,
-                             void *scratch, uint32_t scratch_size)
+static const uint8_t g_a7_x0[7] = {0, 4, 0, 2, 0, 1, 0};
+static const uint8_t g_a7_y0[7] = {0, 0, 4, 0, 2, 0, 1};
+static const uint8_t g_a7_xs[7] = {8, 8, 4, 4, 2, 2, 1};
+static const uint8_t g_a7_ys[7] = {8, 8, 8, 4, 4, 2, 2};
+
+static int png_decode_begin(const uint8_t *data, uint32_t len,
+                            uint16_t *out_rgb565, uint32_t target_w, uint32_t target_h,
+                            void *scratch, uint32_t scratch_size)
 {
-    (void)inflate_bytes;
     if (!png_probe(data, len) || !out_rgb565 || target_w == 0u || target_h == 0u ||
         !scratch || scratch_size < sizeof(png_state_t) + 65536u)
         return -1;
@@ -701,6 +671,7 @@ static int png_decode_rgb565(const uint8_t *data, uint32_t len,
 
     png_state_t *st = (png_state_t *)work;
     p_memzero(st, (uint32_t)sizeof(*st));
+    st->magic = PNG_STATE_MAGIC;
     for (uint32_t i = 0u; i < 256u; i++)
         st->trns_a[i] = 255u;
 
@@ -708,8 +679,7 @@ static int png_decode_rgb565(const uint8_t *data, uint32_t len,
     uint8_t *dyn     = work + st_used;
     uint32_t dyn_sz  = work_sz - st_used;
 
-    for (uint32_t i = 0u; i < target_w * target_h; i++)
-        out_rgb565[i] = 0u;
+    p_memzero(out_rgb565, target_w * target_h * 2u);
 
     uint32_t img_w = 0u, img_h = 0u;
     int      have_ihdr = 0;
@@ -799,123 +769,193 @@ static int png_decode_rgb565(const uint8_t *data, uint32_t len,
     if (cmf < 0 || flg < 0 || (cmf & 0x0F) != 8 || (((cmf << 8) | flg) % 31) != 0 || (flg & 0x20) != 0)
         return -5;
 
-    inf_stream_t is;
-    is.st   = st;
-    is.head = 0u;
-    is.tail = 0u;
-
     uint32_t max_row_bytes = calc_row_bytes(st->color_type, st->bit_depth, img_w);
     uint32_t row_alloc = (max_row_bytes + 15u) & ~15u;
     uint32_t off = 0u;
     if (off + row_alloc * 2u + img_w * 2u > dyn_sz)
         return -6;
-    uint8_t *prev_row = dyn + off; off += row_alloc;
-    uint8_t *cur_row  = dyn + off; off += row_alloc;
-    uint16_t *row565  = (uint16_t *)(dyn + off); off += ((img_w * 2u + 15u) & ~15u);
+    st->prev_row = dyn + off; off += row_alloc;
+    st->cur_row  = dyn + off; off += row_alloc;
+    st->row565   = (uint16_t *)(dyn + off); off += ((img_w * 2u + 15u) & ~15u);
 
-    uint32_t dx0, dy0, dw, dh;
-    calc_fit_rect(img_w, img_h, target_w, target_h, &dx0, &dy0, &dw, &dh);
+    st->out_rgb565    = out_rgb565;
+    st->target_w      = target_w;
+    st->target_h      = target_h;
+    st->img_w         = img_w;
+    st->img_h         = img_h;
+    st->max_row_bytes = max_row_bytes;
+    calc_fit_rect(img_w, img_h, target_w, target_h, &st->dx0, &st->dy0, &st->dw, &st->dh);
 
     if (st->interlace == 0u) {
-        uint32_t next_dy = 0u;
-        for (uint32_t sy = 0u; sy < img_h; sy++) {
-            uint8_t ftype = 0u;
-            if (inf_read_row(&is, &ftype, 1u) != 0) return -7;
-            if (inf_read_row(&is, cur_row, max_row_bytes) != 0) return -7;
-            if (png_unfilter_row(ftype, cur_row, (sy == 0u) ? 0 : prev_row,
-                                 max_row_bytes, st->bpp) != 0)
-                return -8;
+        st->sy      = 0u;
+        st->next_dy = 0u;
+        st->phase   = PNG_PHASE_ROWS;
+        return 0;
+    }
 
-            /* Emit all output rows that nearest-map to source row sy */
+    if ((uint64_t)img_w * img_h * 2u > (uint64_t)(dyn_sz - off))
+        return -9;
+    st->full565    = (uint16_t *)(dyn + off);
+    st->a7_pass    = 0u;
+    st->a7_py      = 0u;
+    st->a7_ph      = 0u;
+    st->a7_blit_dy = 0u;
+    st->phase      = PNG_PHASE_A7_PASS;
+    return 0;
+}
+
+static int png_decode_step(void *scratch)
+{
+    if (!scratch)
+        return -1;
+    uintptr_t s_addr = ((uintptr_t)scratch + 15u) & ~(uintptr_t)15u;
+    png_state_t *st  = (png_state_t *)s_addr;
+    if (st->magic != PNG_STATE_MAGIC)
+        return -1;
+
+    if (st->phase == PNG_PHASE_ROWS) {
+        for (int s = 0; s < 2 && st->sy < st->img_h; s++) {
+            uint8_t ftype = 0u;
+            if (inf_read_row(st, &ftype, 1u) != 0) return -7;
+            if (inf_read_row(st, st->cur_row, st->max_row_bytes) != 0) return -7;
+            if (png_unfilter_row(ftype, st->cur_row, (st->sy == 0u) ? 0 : st->prev_row,
+                                 st->max_row_bytes, st->bpp) != 0)
+                return -8;
+            png_poll_net();
+
             uint32_t need_render = 0u;
-            uint32_t end_dy = next_dy;
-            while (end_dy < dh) {
-                uint32_t map_sy = (end_dy * img_h + (dh >> 1)) / dh;
-                if (map_sy >= img_h) map_sy = img_h - 1u;
-                if (map_sy != sy)
+            uint32_t end_dy = st->next_dy;
+            while (end_dy < st->dh) {
+                uint32_t map_sy = (end_dy * st->img_h + (st->dh >> 1)) / st->dh;
+                if (map_sy >= st->img_h) map_sy = st->img_h - 1u;
+                if (map_sy != st->sy)
                     break;
                 need_render = 1u;
                 end_dy++;
             }
             if (need_render) {
-                unpack_png_row_rgb565(st, cur_row, img_w, row565);
-                for (uint32_t dy = next_dy; dy < end_dy; dy++) {
-                    uint16_t *d = out_rgb565 + (dy0 + dy) * target_w + dx0;
-                    if (dw == img_w) {
-                        for (uint32_t x = 0u; x < dw; x++) d[x] = row565[x];
+                unpack_png_row_rgb565(st, st->cur_row, st->img_w, st->row565);
+                for (uint32_t dy = st->next_dy; dy < end_dy; dy++) {
+                    uint16_t *d = st->out_rgb565 + (st->dy0 + dy) * st->target_w + st->dx0;
+                    if (st->dw == st->img_w) {
+                        for (uint32_t x = 0u; x < st->dw; x++) d[x] = st->row565[x];
                     } else {
-                        for (uint32_t x = 0u; x < dw; x++) {
-                            uint32_t sx = (x * img_w + (dw >> 1)) / dw;
-                            if (sx >= img_w) sx = img_w - 1u;
-                            d[x] = row565[sx];
+                        for (uint32_t x = 0u; x < st->dw; x++) {
+                            uint32_t sx = (x * st->img_w + (st->dw >> 1)) / st->dw;
+                            if (sx >= st->img_w) sx = st->img_w - 1u;
+                            d[x] = st->row565[sx];
                         }
                     }
+                    png_poll_net();
                 }
-                next_dy = end_dy;
+                st->next_dy = end_dy;
             }
-            uint8_t *tmp = prev_row;
-            prev_row = cur_row;
-            cur_row = tmp;
-            if ((sy & 7u) == 0u)
+            uint8_t *tmp = st->prev_row;
+            st->prev_row = st->cur_row;
+            st->cur_row  = tmp;
+            st->sy++;
+        }
+        if (st->sy >= st->img_h) {
+            st->phase = PNG_PHASE_DONE;
+            return 0;
+        }
+        return 1;
+    }
+
+    if (st->phase == PNG_PHASE_A7_PASS) {
+        int rows_done = 0;
+        while (st->a7_pass < 7u && rows_done < 4) {
+            if (st->a7_py == 0u && st->a7_ph == 0u) {
+                while (st->a7_pass < 7u &&
+                       (g_a7_x0[st->a7_pass] >= st->img_w || g_a7_y0[st->a7_pass] >= st->img_h)) {
+                    st->a7_pass++;
+                }
+                if (st->a7_pass >= 7u)
+                    break;
+                st->a7_pw  = (st->img_w - g_a7_x0[st->a7_pass] + g_a7_xs[st->a7_pass] - 1u) / g_a7_xs[st->a7_pass];
+                st->a7_ph  = (st->img_h - g_a7_y0[st->a7_pass] + g_a7_ys[st->a7_pass] - 1u) / g_a7_ys[st->a7_pass];
+                st->a7_prb = calc_row_bytes(st->color_type, st->bit_depth, st->a7_pw);
+                st->a7_py  = 0u;
+            }
+            while (st->a7_py < st->a7_ph && rows_done < 4) {
+                uint8_t ftype = 0u;
+                if (inf_read_row(st, &ftype, 1u) != 0) return -7;
+                if (inf_read_row(st, st->cur_row, st->a7_prb) != 0) return -7;
+                if (png_unfilter_row(ftype, st->cur_row, (st->a7_py == 0u) ? 0 : st->prev_row,
+                                     st->a7_prb, st->bpp) != 0)
+                    return -8;
+                unpack_png_row_rgb565(st, st->cur_row, st->a7_pw, st->row565);
+                uint32_t iy = g_a7_y0[st->a7_pass] + st->a7_py * g_a7_ys[st->a7_pass];
+                for (uint32_t px = 0u; px < st->a7_pw; px++) {
+                    uint32_t ix = g_a7_x0[st->a7_pass] + px * g_a7_xs[st->a7_pass];
+                    st->full565[iy * st->img_w + ix] = st->row565[px];
+                }
+                uint8_t *tmp = st->prev_row;
+                st->prev_row = st->cur_row;
+                st->cur_row  = tmp;
+                st->a7_py++;
+                rows_done++;
                 png_poll_net();
-        }
-        return 0;
-    }
-
-    /* Adam7 interlaced decode into temporary full RGB565 buffer in remaining scratch */
-    if ((uint64_t)img_w * img_h * 2u > (uint64_t)(dyn_sz - off))
-        return -9;
-    uint16_t *full565 = (uint16_t *)(dyn + off);
-    static const uint8_t a7_x0[7] = {0, 4, 0, 2, 0, 1, 0};
-    static const uint8_t a7_y0[7] = {0, 0, 4, 0, 2, 0, 1};
-    static const uint8_t a7_xs[7] = {8, 8, 4, 4, 2, 2, 1};
-    static const uint8_t a7_ys[7] = {8, 8, 8, 4, 4, 2, 2};
-
-    for (int pass = 0; pass < 7; pass++) {
-        if (a7_x0[pass] >= img_w || a7_y0[pass] >= img_h)
-            continue;
-        uint32_t pw = (img_w - a7_x0[pass] + a7_xs[pass] - 1u) / a7_xs[pass];
-        uint32_t ph = (img_h - a7_y0[pass] + a7_ys[pass] - 1u) / a7_ys[pass];
-        uint32_t prb = calc_row_bytes(st->color_type, st->bit_depth, pw);
-        for (uint32_t py = 0u; py < ph; py++) {
-            uint8_t ftype = 0u;
-            if (inf_read_row(&is, &ftype, 1u) != 0) return -7;
-            if (inf_read_row(&is, cur_row, prb) != 0) return -7;
-            if (png_unfilter_row(ftype, cur_row, (py == 0u) ? 0 : prev_row,
-                                 prb, st->bpp) != 0)
-                return -8;
-            unpack_png_row_rgb565(st, cur_row, pw, row565);
-            uint32_t iy = a7_y0[pass] + py * a7_ys[pass];
-            for (uint32_t px = 0u; px < pw; px++) {
-                uint32_t ix = a7_x0[pass] + px * a7_xs[pass];
-                full565[iy * img_w + ix] = row565[px];
             }
-            uint8_t *tmp = prev_row;
-            prev_row = cur_row;
-            cur_row = tmp;
+            if (st->a7_py >= st->a7_ph) {
+                st->a7_pass++;
+                st->a7_py = 0u;
+                st->a7_ph = 0u;
+            }
         }
-        png_poll_net();
+        if (st->a7_pass >= 7u) {
+            st->a7_blit_dy = 0u;
+            st->phase      = PNG_PHASE_A7_BLIT;
+        }
+        return 1;
     }
 
-    for (uint32_t dy = 0u; dy < dh; dy++) {
-        uint32_t sy = (dy * img_h + (dh >> 1)) / dh;
-        if (sy >= img_h) sy = img_h - 1u;
-        const uint16_t *srow = full565 + sy * img_w;
-        uint16_t *d = out_rgb565 + (dy0 + dy) * target_w + dx0;
-        for (uint32_t dx = 0u; dx < dw; dx++) {
-            uint32_t sx = (dx * img_w + (dw >> 1)) / dw;
-            if (sx >= img_w) sx = img_w - 1u;
-            d[dx] = srow[sx];
+    if (st->phase == PNG_PHASE_A7_BLIT) {
+        uint32_t end = st->a7_blit_dy + 16u;
+        if (end > st->dh) end = st->dh;
+        for (uint32_t dy = st->a7_blit_dy; dy < end; dy++) {
+            uint32_t sy = (dy * st->img_h + (st->dh >> 1)) / st->dh;
+            if (sy >= st->img_h) sy = st->img_h - 1u;
+            const uint16_t *srow = st->full565 + sy * st->img_w;
+            uint16_t *d = st->out_rgb565 + (st->dy0 + dy) * st->target_w + st->dx0;
+            for (uint32_t dx = 0u; dx < st->dw; dx++) {
+                uint32_t sx = (dx * st->img_w + (st->dw >> 1)) / st->dw;
+                if (sx >= st->img_w) sx = st->img_w - 1u;
+                d[dx] = srow[sx];
+            }
+            png_poll_net();
         }
+        st->a7_blit_dy = end;
+        if (st->a7_blit_dy >= st->dh) {
+            st->phase = PNG_PHASE_DONE;
+            return 0;
+        }
+        return 1;
     }
+
     return 0;
+}
+
+static int png_decode_rgb565(const uint8_t *data, uint32_t len,
+                             uint16_t *out_rgb565, uint32_t target_w, uint32_t target_h,
+                             void *scratch, uint32_t scratch_size)
+{
+    int rc = png_decode_begin(data, len, out_rgb565, target_w, target_h, scratch, scratch_size);
+    if (rc != 0)
+        return rc;
+    while ((rc = png_decode_step(scratch)) > 0)
+        png_poll_net();
+    return rc;
 }
 
 static const pmod_image_ops_t g_png_ops = {
     .name          = "png",
     .exts          = "png",
     .probe         = png_probe,
-    .decode_rgb565 = png_decode_rgb565
+    .decode_rgb565 = png_decode_rgb565,
+    .ops_size      = (uint32_t)sizeof(pmod_image_ops_t),
+    .decode_begin  = png_decode_begin,
+    .decode_step   = png_decode_step
 };
 
 int PMOD_INIT_FN(const pmod_kernel_api_t *api)

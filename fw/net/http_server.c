@@ -32,14 +32,19 @@ typedef struct {
     uint32_t       tx_off;
 } http_conn_t;
 
+#define HTTP_WS_RX_SIZE 8192u
+#define HTTP_WS_RX_MASK (HTTP_WS_RX_SIZE - 1u)
+
 static http_app_ops_t g_ops;
 static http_conn_t    g_conns[HTTP_MAX_CONNS];
 static int            g_body_owner = -1;
 static uint8_t       *g_body_buf   = 0;
 static char           g_http_json[12288];
 static char           g_http_sse[1536];
-static uint8_t        g_ws_rx[4608];
+static uint8_t        g_ws_rx[HTTP_WS_RX_SIZE];
+static uint32_t       g_ws_rx_head = 0u;
 static uint32_t       g_ws_rx_len  = 0u;
+static uint8_t        g_ws_frame[4098];
 static int            g_ws_owner   = -1;
 
 #ifdef NET_HOST_TEST
@@ -105,8 +110,9 @@ static void conn_close(int idx)
     if (g_body_owner == idx)
         g_body_owner = -1;
     if (g_ws_owner == idx) {
-        g_ws_owner  = -1;
-        g_ws_rx_len = 0u;
+        g_ws_owner   = -1;
+        g_ws_rx_head = 0u;
+        g_ws_rx_len  = 0u;
     }
     if (g_conns[idx].sock >= 0)
         net_tcp_close(g_conns[idx].sock);
@@ -417,9 +423,10 @@ static void dispatch_request(int idx, const uint8_t *body, uint32_t body_len)
             p = append_str(rsp, p, sizeof(rsp), acc);
             p = append_str(rsp, p, sizeof(rsp), "\r\n\r\n");
             (void)net_tcp_send(c->sock, rsp, p);
-            c->state    = HCONN_WS;
-            g_ws_owner  = idx;
-            g_ws_rx_len = 0u;
+            c->state     = HCONN_WS;
+            g_ws_owner   = idx;
+            g_ws_rx_head = 0u;
+            g_ws_rx_len  = 0u;
             return;
         }
         send_http_reply(c->sock, 503, "application/json", 0, "{\"error\":\"ws_busy\"}", 19u);
@@ -503,6 +510,7 @@ void http_server_init(const http_app_ops_t *ops)
     g_ops        = *ops;
     g_body_owner = -1;
     g_ws_owner   = -1;
+    g_ws_rx_head = 0u;
     g_ws_rx_len  = 0u;
 #ifdef NET_HOST_TEST
     g_body_buf = g_host_http_body;
@@ -533,8 +541,9 @@ int http_server_poll(void)
             int was_ws = (c->state == HCONN_WS);
             if (g_body_owner == i) g_body_owner = -1;
             if (g_ws_owner == i) {
-                g_ws_owner  = -1;
-                g_ws_rx_len = 0u;
+                g_ws_owner   = -1;
+                g_ws_rx_head = 0u;
+                g_ws_rx_len  = 0u;
             }
             c->state  = HCONN_FREE;
             c->sock   = -1;
@@ -572,63 +581,90 @@ int http_server_poll(void)
             continue;
         }
         if (c->state == HCONN_WS) {
-            uint32_t room = (uint32_t)(sizeof(g_ws_rx) - 1u) - g_ws_rx_len;
-            if (room > 0u && net_tcp_avail(c->sock) > 0u) {
-                int n = net_tcp_recv(c->sock, g_ws_rx + g_ws_rx_len, room);
-                if (n > 0) {
-                    did_work = 1;
-                    g_ws_rx_len += (uint32_t)n;
-                }
+            while (g_ws_rx_len < HTTP_WS_RX_SIZE && net_tcp_avail(c->sock) > 0u) {
+                uint32_t wr_pos  = (g_ws_rx_head + g_ws_rx_len) & HTTP_WS_RX_MASK;
+                uint32_t free_sp = HTTP_WS_RX_SIZE - g_ws_rx_len;
+                uint32_t contig  = HTTP_WS_RX_SIZE - wr_pos;
+                uint32_t want    = (free_sp < contig) ? free_sp : contig;
+                int n = net_tcp_recv(c->sock, g_ws_rx + wr_pos, want);
+                if (n <= 0) break;
+                did_work = 1;
+                g_ws_rx_len += (uint32_t)n;
             }
             while (c->state == HCONN_WS && g_ws_rx_len >= 2u) {
                 did_work = 1;
-                uint8_t  b0     = g_ws_rx[0];
-                uint8_t  b1     = g_ws_rx[1];
+                uint8_t  b0     = g_ws_rx[g_ws_rx_head];
+                uint8_t  b1     = g_ws_rx[(g_ws_rx_head + 1u) & HTTP_WS_RX_MASK];
                 uint8_t  op     = b0 & 0x0Fu;
                 int      masked = (b1 & 0x80u) != 0u;
                 uint32_t plen   = b1 & 0x7Fu;
                 uint32_t hdr    = 2u;
                 if (plen == 126u) {
                     if (g_ws_rx_len < 4u) break;
-                    plen = ((uint32_t)g_ws_rx[2] << 8) | g_ws_rx[3];
+                    plen = ((uint32_t)g_ws_rx[(g_ws_rx_head + 2u) & HTTP_WS_RX_MASK] << 8) |
+                           g_ws_rx[(g_ws_rx_head + 3u) & HTTP_WS_RX_MASK];
                     hdr  = 4u;
                 } else if (plen == 127u) {
                     http_ws_close(i);
                     break;
                 }
                 if (masked) hdr += 4u;
-                if (plen > 4096u) {
+                if (plen > 4096u || hdr + plen > HTTP_WS_RX_SIZE) {
                     http_ws_close(i);
                     break;
                 }
                 if (g_ws_rx_len < hdr + plen)
                     break;
-                uint8_t *pay = g_ws_rx + hdr;
+                uint8_t mk[4] = {0u, 0u, 0u, 0u};
                 if (masked) {
-                    const uint8_t *mk = g_ws_rx + hdr - 4u;
-                    for (uint32_t k = 0u; k < plen; k++)
-                        pay[k] ^= mk[k & 3u];
+                    for (uint32_t k = 0u; k < 4u; k++)
+                        mk[k] = g_ws_rx[(g_ws_rx_head + hdr - 4u + k) & HTTP_WS_RX_MASK];
                 }
-                uint32_t fsz = hdr + plen;
+                uint32_t fsz     = hdr + plen;
+                uint32_t pay_off = (g_ws_rx_head + hdr) & HTTP_WS_RX_MASK;
+                uint8_t *pay     = 0;
+                uint8_t  saved   = 0u;
+                if (pay_off + plen < HTTP_WS_RX_SIZE) {
+                    pay = g_ws_rx + pay_off;
+                    if (masked) {
+                        for (uint32_t k = 0u; k < plen; k++)
+                            pay[k] ^= mk[k & 3u];
+                    }
+                    saved = pay[plen];
+                    pay[plen] = 0u;
+                } else {
+                    uint32_t first = HTTP_WS_RX_SIZE - pay_off;
+                    if (first > plen) first = plen;
+                    for (uint32_t k = 0u; k < first; k++)
+                        g_ws_frame[k] = g_ws_rx[pay_off + k];
+                    for (uint32_t k = first; k < plen; k++)
+                        g_ws_frame[k] = g_ws_rx[k - first];
+                    if (masked) {
+                        for (uint32_t k = 0u; k < plen; k++)
+                            g_ws_frame[k] ^= mk[k & 3u];
+                    }
+                    g_ws_frame[plen] = 0u;
+                    pay = g_ws_frame;
+                }
                 if (op == 0x08u) {
+                    if (pay != g_ws_frame) pay[plen] = saved;
                     http_ws_close(i);
                     break;
                 } else if (op == 0x09u) {
                     if (plen <= 125u)
                         send_ws_frame(c->sock, 0x0Au, pay, plen);
                 } else if (op == 0x01u || op == 0x02u || op == 0x00u) {
-                    uint8_t saved = pay[plen];
-                    pay[plen] = 0;
                     if (g_ops.ws_on_frame)
                         g_ops.ws_on_frame(i, op, pay, plen, g_ops.ctx);
-                    pay[plen] = saved;
                 }
+                if (pay != g_ws_frame)
+                    pay[plen] = saved;
                 if (c->state != HCONN_WS)
                     break;
-                uint32_t rem = g_ws_rx_len - fsz;
-                for (uint32_t k = 0u; k < rem; k++)
-                    g_ws_rx[k] = g_ws_rx[fsz + k];
-                g_ws_rx_len = rem;
+                g_ws_rx_head = (g_ws_rx_head + fsz) & HTTP_WS_RX_MASK;
+                g_ws_rx_len -= fsz;
+                if (g_ws_rx_len == 0u)
+                    g_ws_rx_head = 0u;
             }
             if (c->state == HCONN_WS && ts == TCP_CLOSE_WAIT) {
                 did_work = 1;

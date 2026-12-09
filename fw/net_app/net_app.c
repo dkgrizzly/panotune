@@ -755,6 +755,92 @@ static uint32_t k_codec_list_exts(char *out, uint32_t max_len)
 #define CODEC_SCRATCH_SIZE (8u * 1024u * 1024u)
 #define IMG_SCRATCH_ADDR   0x40C80000u
 #define IMG_SCRATCH_SIZE   (2u * 1024u * 1024u)
+#define ART_OUT_ADDR       IMG_SCRATCH_ADDR
+#define ART_OUT_BYTES      131072u
+#define ART_STAGE_ADDR     (IMG_SCRATCH_ADDR + ART_OUT_BYTES)
+#define ART_STAGE_MAX      262144u
+#define ART_WORK_ADDR      (ART_STAGE_ADDR + ART_STAGE_MAX)
+#define ART_WORK_SIZE      (IMG_SCRATCH_SIZE - ART_OUT_BYTES - ART_STAGE_MAX)
+
+enum {
+    ART_JOB_IDLE    = 0,
+    ART_JOB_PENDING = 1,
+    ART_JOB_DECODE  = 2,
+    ART_JOB_BLIT    = 3
+};
+
+static struct {
+    uint8_t                 state;
+    uint8_t                 reblit_only;
+    uint32_t                len;
+    uint32_t                crc;
+    const pmod_image_ops_t *ops;
+    uint32_t                blit_word;
+    uint32_t                next_ms;
+} g_art_job;
+
+static uint8_t  g_art_cur_valid  = 0u;
+static uint8_t  g_art_is_default = 1u;
+static uint32_t g_art_cur_len    = 0u;
+static uint32_t g_art_cur_crc    = 0u;
+static int      g_art_last_err   = 0;
+
+static uint32_t art_crc32(const uint8_t *p, uint32_t n)
+{
+    static const uint32_t tbl[16] = {
+        0x00000000u, 0x1DB71064u, 0x3B6E20C8u, 0x26D930ACu,
+        0x76DC4190u, 0x6B6B51F4u, 0x4DB26158u, 0x5005713Cu,
+        0xEDB88320u, 0xF00F9344u, 0xD6D6A3E8u, 0xCB61B38Cu,
+        0x9B64C2B0u, 0x86D3D2D4u, 0xA00AE278u, 0xBDBDF21Cu
+    };
+    uint32_t crc = 0xFFFFFFFFu;
+    for (uint32_t i = 0u; i < n; i++) {
+        crc = tbl[(crc ^ p[i]) & 0x0Fu] ^ (crc >> 4);
+        crc = tbl[(crc ^ (p[i] >> 4)) & 0x0Fu] ^ (crc >> 4);
+    }
+    return crc ^ 0xFFFFFFFFu;
+}
+
+static void art_fast_copy(uint8_t *dst, const uint8_t *src, uint32_t n)
+{
+    if (n >= 16u) {
+        while (((uintptr_t)dst & 3u) != 0u) {
+            *dst++ = *src++;
+            n--;
+        }
+        typedef uint32_t __attribute__((may_alias)) art_u32_a_t;
+        art_u32_a_t *dw = (art_u32_a_t *)dst;
+        uint32_t s_off = (uint32_t)((uintptr_t)src & 3u);
+        if (s_off == 0u) {
+            const art_u32_a_t *sw = (const art_u32_a_t *)src;
+            while (n >= 4u) {
+                *dw++ = *sw++;
+                n -= 4u;
+            }
+            src = (const uint8_t *)sw;
+        } else {
+            uint32_t lead = 4u - s_off;
+            uint32_t w0 = 0u;
+            for (uint32_t k = 0u; k < lead; k++)
+                w0 |= ((uint32_t)src[k]) << ((s_off + k) * 8u);
+            const art_u32_a_t *sw = (const art_u32_a_t *)(src + lead);
+            uint32_t sbits = s_off * 8u;
+            uint32_t lbits = 32u - sbits;
+            while (n >= 8u) {
+                uint32_t w1 = *sw++;
+                *dw++ = (w0 >> sbits) | (w1 << lbits);
+                w0 = w1;
+                src += 4u;
+                n -= 4u;
+            }
+        }
+        dst = (uint8_t *)dw;
+    }
+    while (n > 0u) {
+        *dst++ = *src++;
+        n--;
+    }
+}
 
 static int k_image_has(const char *name)
 {
@@ -764,16 +850,144 @@ static int k_image_has(const char *name)
 static int k_art_decode(const uint8_t *data, uint32_t len)
 {
     if (!data || len == 0u) {
-        vga_render_default_art();
+        g_art_job.state       = ART_JOB_IDLE;
+        g_art_job.reblit_only = 0u;
+        g_art_last_err        = 0;
+        if (!g_art_is_default) {
+            vga_render_default_art();
+            g_art_is_default = 1u;
+            g_art_cur_valid  = 0u;
+        }
         return 0;
     }
-    uint16_t *out_rgb565 = (uint16_t *)IMG_SCRATCH_ADDR;
-    void *work           = (void *)(IMG_SCRATCH_ADDR + 131072u);
-    uint32_t work_sz     = IMG_SCRATCH_SIZE - 131072u;
-    int rc = pmod_image_decode(&g_pmod, data, len, out_rgb565, 256u, 256u, work, work_sz);
-    if (rc == 0)
-        (void)vga_set_art_rgb565((const uint8_t *)out_rgb565, 131072u);
-    return rc;
+    if (len > ART_STAGE_MAX)
+        return -1;
+    if (!pmod_image_find(&g_pmod, data, len))
+        return -2;
+
+    uint32_t crc = art_crc32(data, len);
+    if (g_art_cur_valid && !g_art_is_default && g_art_cur_len == len && g_art_cur_crc == crc) {
+        g_art_job.state       = ART_JOB_IDLE;
+        g_art_job.reblit_only = 0u;
+        g_art_last_err        = 0;
+        return 0;
+    }
+    if (g_art_job.state != ART_JOB_IDLE && !g_art_job.reblit_only &&
+        g_art_job.len == len && g_art_job.crc == crc)
+        return 0;
+
+    art_fast_copy((uint8_t *)ART_STAGE_ADDR, data, len);
+    g_art_job.state       = ART_JOB_PENDING;
+    g_art_job.reblit_only = 0u;
+    g_art_job.len         = len;
+    g_art_job.crc         = crc;
+    g_art_job.ops         = 0;
+    g_art_job.blit_word   = 0u;
+    g_art_job.next_ms     = 0u;
+    g_art_last_err        = 0;
+    return 0;
+}
+
+static void art_request_reblit(int sync_if_idle)
+{
+    if (g_art_job.state == ART_JOB_PENDING || g_art_job.state == ART_JOB_DECODE)
+        return;
+    if (g_art_job.state == ART_JOB_BLIT) {
+        g_art_job.blit_word = 0u;
+        return;
+    }
+    stream_state_t sst = stream_get_state();
+    if (sync_if_idle && sst != STREAM_PLAYING && !(sst == STREAM_BUFFERING && stream_in_avail() > 0u)) {
+        vga_reblit_art_sync();
+        return;
+    }
+    g_art_job.state       = ART_JOB_BLIT;
+    g_art_job.reblit_only = 1u;
+    g_art_job.blit_word   = 0u;
+    g_art_job.next_ms     = 0u;
+}
+
+static int art_service_pump(int force_now)
+{
+    if (g_art_job.state == ART_JOB_IDLE)
+        return 0;
+
+    stream_state_t st = stream_get_state();
+    if (!force_now) {
+        if (st == STREAM_BUFFERING && stream_in_avail() > 0u)
+            return 0;
+        if (st == STREAM_PLAYING) {
+            uint32_t dsz = stream_get_dma_size();
+            if (dsz > 0u && stream_get_dma_fill() < (dsz >> 2))
+                return 0;
+            uint32_t now = net_now_ms();
+            if (g_art_job.next_ms != 0u && (int32_t)(now - g_art_job.next_ms) < 0)
+                return 0;
+        }
+    }
+
+    uint32_t step_t0 = REG_TIME_US_LO;
+    if (g_art_job.state == ART_JOB_PENDING) {
+        int rc = pmod_image_begin(&g_pmod, (const uint8_t *)ART_STAGE_ADDR, g_art_job.len,
+                                  (uint16_t *)ART_OUT_ADDR, 256u, 256u,
+                                  (void *)ART_WORK_ADDR, ART_WORK_SIZE, &g_art_job.ops);
+        if (rc < 0) {
+            g_art_last_err  = rc;
+            g_art_job.state = ART_JOB_IDLE;
+        } else if (rc == 0) {
+            g_art_job.blit_word = 0u;
+            g_art_job.state     = ART_JOB_BLIT;
+        } else {
+            g_art_job.state = ART_JOB_DECODE;
+        }
+    } else if (g_art_job.state == ART_JOB_DECODE) {
+        int rc = pmod_image_step(&g_pmod, g_art_job.ops, (void *)ART_WORK_ADDR);
+        if (rc < 0) {
+            g_art_last_err  = rc;
+            g_art_job.state = ART_JOB_IDLE;
+        } else if (rc == 0) {
+            g_art_job.blit_word = 0u;
+            g_art_job.state     = ART_JOB_BLIT;
+        }
+    } else if (g_art_job.state == ART_JOB_BLIT) {
+        uint32_t words_total = (g_art_job.reblit_only && vga_is_spr_2x())
+                               ? 8192u : (ART_OUT_BYTES >> 2);
+        uint32_t rem = (g_art_job.blit_word < words_total) ? (words_total - g_art_job.blit_word) : 0u;
+        uint32_t chunk = (rem > 1024u) ? 1024u : rem;
+        while (chunk > 0u) {
+            uint32_t sub = (chunk > 256u) ? 256u : chunk;
+            vga_write_art_words(g_art_job.blit_word,
+                                ((const uint32_t *)ART_OUT_ADDR) + g_art_job.blit_word,
+                                sub);
+            g_art_job.blit_word += sub;
+            chunk -= sub;
+            net_poll_rx();
+        }
+        if (g_art_job.blit_word >= words_total) {
+            if (!g_art_job.reblit_only) {
+                vga_commit_art_rgb565(0);
+                g_art_cur_valid  = 1u;
+                g_art_is_default = 0u;
+                g_art_cur_len    = g_art_job.len;
+                g_art_cur_crc    = g_art_job.crc;
+                g_art_last_err   = 0;
+            }
+            g_art_job.reblit_only = 0u;
+            g_art_job.state       = ART_JOB_IDLE;
+        }
+    } else {
+        g_art_job.state = ART_JOB_IDLE;
+        return 0;
+    }
+
+    if (!force_now && g_art_job.state != ART_JOB_IDLE && st == STREAM_PLAYING) {
+        uint32_t step_us = REG_TIME_US_LO - step_t0;
+        uint32_t cool_ms = (step_us * 2u) / 1000u;
+        if (cool_ms < 15u)  cool_ms = 15u;
+        if (cool_ms > 100u) cool_ms = 100u;
+        g_art_job.next_ms = net_now_ms() + cool_ms;
+    }
+    return 1;
 }
 
 static void init_pmod_net_api(void)
@@ -1604,7 +1818,8 @@ static int handle_api(const char *method, const char *path, const char *query,
             if (i) p = jstr(json_out, p, max_json, ",");
             const char *kstr = (items[i].kind == PMOD_KIND_SPEAKER) ? "speaker" :
                                (items[i].kind == PMOD_KIND_STREAM)  ? "stream"  :
-                               (items[i].kind == PMOD_KIND_CODEC)   ? "codec"   : "other";
+                               (items[i].kind == PMOD_KIND_CODEC)   ? "codec"   :
+                               (items[i].kind == PMOD_KIND_ARTWORK) ? "artwork" : "other";
             p = jstr(json_out, p, max_json, "{\"name\":\"");
             p = jesc(json_out, p, max_json, items[i].name);
             p = jstr(json_out, p, max_json, "\",\"loaded\":");
@@ -1863,7 +2078,10 @@ static int handle_api(const char *method, const char *path, const char *query,
                 *status_code_out = 400;
                 return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"bad_ui_theme\"}");
             }
+            int prev_ut = vga_get_ui_theme();
             vga_set_ui_theme(nut);
+            if (nut != prev_ut && (vga_ui_theme_tints_art(nut) || vga_ui_theme_tints_art(prev_ut)))
+                art_request_reblit(1);
         }
         if ((has_vm || has_vs || has_vt || has_vh || has_ut) && save_v != 0) {
             panotune_cfg_t nc;
@@ -1888,10 +2106,27 @@ static int handle_api(const char *method, const char *path, const char *query,
                 *status_code_out = 400;
                 return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"art_decode_failed\"}");
             }
+            stream_state_t sst = stream_get_state();
+            if (sst != STREAM_PLAYING && !(sst == STREAM_BUFFERING && stream_in_avail() > 0u)) {
+                while (g_art_job.state != ART_JOB_IDLE) {
+                    net_poll();
+                    (void)art_service_pump(1);
+                }
+                if (g_art_last_err != 0) {
+                    *status_code_out = 400;
+                    return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"art_decode_failed\"}");
+                }
+            }
             reported_bytes = 131072u;
-        } else if (vga_set_art_rgb565(body, body_len) != 0) {
-            *status_code_out = 400;
-            return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"bad_art_size\"}");
+        } else {
+            g_art_job.state = ART_JOB_IDLE;
+            g_art_last_err  = 0;
+            if (vga_set_art_rgb565(body, body_len) != 0) {
+                *status_code_out = 400;
+                return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"bad_art_size\"}");
+            }
+            g_art_cur_valid  = 0u;
+            g_art_is_default = (body_len == 0u) ? 1u : 0u;
         }
         uint32_t p = jstr(json_out, 0u, max_json, "{\"ok\":true,\"bytes\":");
         p = ji32(json_out, p, max_json, (int32_t)reported_bytes);
@@ -2630,6 +2865,20 @@ static void init_pmod_usb_mgr(void)
     g_pmod_usb.log_fn           = app_log;
 }
 
+static void pump_audio_highest_priority(uint32_t *cpu_audio_us, uint32_t *cpu_busy_us)
+{
+    uint32_t fr0 = stream_get_frames_decoded(), av0 = stream_in_avail();
+    uint32_t t0  = REG_TIME_US_LO;
+    stream_pump();
+    if (g_pl.active && g_pl.awaiting_eos && !g_usb_playing && stream_get_state() == STREAM_IDLE)
+        (void)pl_on_track_eos(&g_pl);
+    uint32_t dt = REG_TIME_US_LO - t0;
+    if (stream_get_frames_decoded() != fr0 || stream_in_avail() != av0 || dt >= 60u) {
+        *cpu_audio_us += dt;
+        *cpu_busy_us  += dt;
+    }
+}
+
 void app_main(void)
 {
     __asm__ volatile("csrw 0x320, zero");
@@ -2728,6 +2977,8 @@ void app_main(void)
         vga_set_vu_hue(g_cfg.vga_vu_hue);
         vga_set_vu_led_theme(g_cfg.vga_vu_led_theme);
         vga_set_ui_theme(g_cfg.vga_ui_theme);
+        if (vga_ui_theme_tints_art(g_cfg.vga_ui_theme))
+            vga_reblit_art_sync();
     }
 
     int announced_ip = 0;
@@ -2737,7 +2988,12 @@ void app_main(void)
     uint32_t cpu_busy_us = 0u;
     uint32_t cpu_audio_us = 0u;
     for (;;) {
+        /* Tier 1 (Highest Priority): Audio decode fills DMA output buffer until full or needing input */
+        pump_audio_highest_priority(&cpu_audio_us, &cpu_busy_us);
+
+        /* Tier 2: Audio input feeders (Ethernet/protocols/USB) followed immediately by audio decode */
         uint32_t rx0 = net_rx_count(), tx0 = net_tx_count();
+        uint32_t loop_rx0 = rx0;
         uint32_t t0 = REG_TIME_US_LO;
         net_poll();
         uint32_t dt = REG_TIME_US_LO - t0;
@@ -2753,14 +3009,8 @@ void app_main(void)
             app_log(line);
             announced_ip = 1;
         }
-        t0 = REG_TIME_US_LO;
-        if (http_server_poll())
-            cpu_busy_us += (REG_TIME_US_LO - t0);
 
-        if (g_reboot_at_ms != 0u && (int32_t)(net_now_ms() - g_reboot_at_ms) >= 0) {
-            REG_SOFT_RESET = 0x52535401u;
-        }
-
+        uint32_t av_pre_feed = stream_in_avail();
         uint32_t bi0 = stream_get_bytes_in();
         rx0 = net_rx_count(); tx0 = net_tx_count();
         t0 = REG_TIME_US_LO;
@@ -2773,24 +3023,32 @@ void app_main(void)
         if (usb_stream_pump())
             cpu_busy_us += (REG_TIME_US_LO - t0);
 
+        if (stream_in_avail() != av_pre_feed || stream_get_state() == STREAM_BUFFERING)
+            pump_audio_highest_priority(&cpu_audio_us, &cpu_busy_us);
+
+        /* Tier 3: Interactive control, HTTP/WS, HID, VGA/VU, and LED effects */
+        t0 = REG_TIME_US_LO;
+        if (http_server_poll())
+            cpu_busy_us += (REG_TIME_US_LO - t0);
+
+        if (g_reboot_at_ms != 0u && (int32_t)(net_now_ms() - g_reboot_at_ms) >= 0) {
+            REG_SOFT_RESET = 0x52535401u;
+        }
+
         t0 = REG_TIME_US_LO;
         if (usb_hid_service())
             cpu_busy_us += (REG_TIME_US_LO - t0);
 
-        uint32_t fr0 = stream_get_frames_decoded(), av0 = stream_in_avail();
-        t0 = REG_TIME_US_LO;
-        stream_pump();
-        if (g_pl.active && g_pl.awaiting_eos && !g_usb_playing && stream_get_state() == STREAM_IDLE)
-            (void)pl_on_track_eos(&g_pl);
-        dt = REG_TIME_US_LO - t0;
-        if (stream_get_frames_decoded() != fr0 || stream_in_avail() != av0 || dt >= 60u) {
-            cpu_audio_us += dt;
-            cpu_busy_us  += dt;
-        }
+        /* Tier 4 (Lowest Priority Background): uploads & artwork slices only when network RX is quiet */
+        if (net_rx_count() == loop_rx0) {
+            t0 = REG_TIME_US_LO;
+            if (upload_service_pump())
+                cpu_busy_us += (REG_TIME_US_LO - t0);
 
-        t0 = REG_TIME_US_LO;
-        if (upload_service_pump())
-            cpu_busy_us += (REG_TIME_US_LO - t0);
+            t0 = REG_TIME_US_LO;
+            if (art_service_pump(0))
+                cpu_busy_us += (REG_TIME_US_LO - t0);
+        }
 
         uint32_t ms_now = net_now_ms();
         if ((int32_t)(ms_now - next_vu_ms) >= 0) {

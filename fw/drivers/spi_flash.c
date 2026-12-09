@@ -200,7 +200,7 @@ int ptcf_load(panotune_cfg_t *cfg)
         for (uint32_t i = PTCF_V5_SIZE; i < (uint32_t)sizeof(*cfg); i++)
             bytes[i] = 0u;
     }
-    if (cfg->vga_ui_theme > 1u)
+    if (cfg->vga_ui_theme >= 4u)
         cfg->vga_ui_theme = 0u;
     return 0;
 }
@@ -245,7 +245,7 @@ int ptcf_save(const panotune_cfg_t *cfg_in, int dry_run)
     c.ext5_crc32 = spi_flash_crc32(((const uint8_t *)&c) + PTCF_V4_SIZE,
                                    PTCF_V5_SIZE - PTCF_V4_SIZE - 4u);
     c.ext6_magic   = PTCF_EXT6_MAGIC;
-    c.vga_ui_theme = (c.vga_ui_theme > 1u) ? 0u : c.vga_ui_theme;
+    c.vga_ui_theme = (c.vga_ui_theme >= 4u) ? 0u : c.vga_ui_theme;
     c.ext6_rsv[0]  = 0u;
     c.ext6_rsv[1]  = 0u;
     c.ext6_rsv[2]  = 0u;

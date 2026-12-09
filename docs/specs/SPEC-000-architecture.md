@@ -40,7 +40,7 @@
 | :--- | :--- | :--- |
 | `REQ-USB-001` | Clean-room GPLv3 `ISP1760` + `USB2513` host controller + FatFs MUST enumerate all 3 USB ports, mount FAT32 USB drives, and support USB HID keyboard media keys. | M4 |
 | `REQ-USB-002` | Standalone controls via Pano push button (`R7`) and RGB LEDs MUST support auto-play on FAT32 mount and local play/pause/next/prev/mode control without Ethernet or VGA. | M4 |
-| `REQ-MOD-001` | Runtime ELF module loader (`*.pmod`) MUST dynamically load, link against the kernel export table, verify ABI/CRC, and unload/override codecs (with registered file extensions & FourCCs) and protocols in LPDDR from USB storage OR Web UI upload without recompiling base firmware. | M4–M5, M11–M13 |
+| `REQ-MOD-001` | Runtime ELF module loader (`*.pmod`) MUST dynamically load, link against the kernel export table, verify ABI/CRC, and unload/override codecs (`Codec`), image artwork decoders (`Artwork`, via `pmod_image_ops_t` `decode_begin`/`decode_step`), and protocols (`Speaker`/`Stream`) in LPDDR from USB storage OR Web UI upload without recompiling base firmware. | M4–M5, M11–M13 |
 | `REQ-MOD-002` | Boot/USB `*.pmod` manager MUST store enabled modules in `/pmods` and disabled modules in `/pmods-disabled`, with Web UI Android/iOS-style Enable/Disable toggles (unload + move) and a separate single stateful `Load`/`Unload` button (temporary runtime action without moving files). | M15 |
 | `REQ-MOD-003` | Firmware MUST enforce a single active streaming speaker protocol across `{slimproto, snapcast, sendspin, mpd, rtp_udp}` (while `icecast` HTTP and local playback remain always available); enabling another speaker protocol disables and unloads the current one, whereas temporarily loading a disabled speaker protocol unloads the other without disabling it. | M15 |
 | `REQ-PL-001` | Local playlist manager MUST support creating, editing, saving, deleting, and playing FAT32-stored Extended M3U playlists (`/playlists/*.m3u` via `fw/kernel/playlist.c` and `GET`/`POST /api/playlists*`) containing local file paths and/or HTTP URLs, with multi-select checkboxes next to recognized audio file types in Web UI `/files` and `/playlists` manager. | M14 |
@@ -88,8 +88,8 @@ Measured post-MAP/PAR utilization for current SoC gateware (M0–M7 + M9–M11):
 | Offset Range | Size | Contents |
 | :--- | ---: | :--- |
 | `0x000000 – 0x0BFFFF` | 768 KB | XC3S1600E Bitstream (~746 KB uncompressed) |
-| `0x0C0000 – 0x0EFFFF` | 192 KB | LZ4-compressed core firmware + gzipped Web UI (`136,786 B` `net_app.ptfw` with `flac.pmod`, `mp3.pmod`, `opus.pmod`, & `vorbis.pmod` external; only WAV/PCM internal) |
-| `0x0F0000 – 0x0FFFFF` | 64 KB | Persistent configuration sector (`PTCF` 32 B V1 network/MAC + backwards-compatible `PTX2` `/lightshow` LED presets to `92 B` + `PTX3` `device_name`/`hostname` tail to `180 B` + `PTX4` `vga_vu_mode` [`0..2` incl. Disabled] / `vga_led_theme` tail to `192 B` + `PTX5` VU style/theme/hue/LED-sync tail to `208 B` + `PTX6` `vga_ui_theme` tail to `220 B`) |
+| `0x0C0000 – 0x0EFFFF` | 192 KB | LZ4-compressed core firmware + gzipped Web UI (`net_app.ptfw` with `flac.pmod`, `mp3.pmod`, `opus.pmod`, & `vorbis.pmod` external codecs and `jpeg.pmod`/`png.pmod` external artwork decoders; only WAV/PCM internal) |
+| `0x0F0000 – 0x0FFFFF` | 64 KB | Persistent configuration sector (`PTCF` 32 B V1 network/MAC + backwards-compatible `PTX2` `/lightshow` LED presets to `92 B` + `PTX3` `device_name`/`hostname` tail to `180 B` + `PTX4` `vga_vu_mode` [`0..2` incl. Disabled] / `vga_led_theme` tail to `192 B` + `PTX5` VU style/theme/hue/LED-sync tail to `208 B` + `PTX6` `vga_ui_theme` [`0..3`: Default, Cable Music, Green Phosphor, Gas Plasma] tail to `220 B`) |
 
 ### MT46H8M32LFB5-6 Mobile LPDDR (32 MB at `0x4000_0000`, uncached `0x6000_0000`)
 | Address Range | Size | Purpose |
@@ -98,13 +98,19 @@ Measured post-MAP/PAR utilization for current SoC gateware (M0–M7 + M9–M11):
 | `0x4010_0000 – 0x402F_FFFF` | 2 MB | Dynamically loaded `*.pmod` modules (USB or WebSocket upload) |
 | `0x4030_0000 – 0x4037_7FFF` | 480 KB | Bare-metal TCP RX/TX socket rings (`10 × 48 KB`: `32 KB` RX + `16 KB` TX per socket) |
 | `0x4038_0000 – 0x403B_FFFF` | 256 KB | HTTP / WebSocket `.pmod` upload staging buffer |
-| `0x4040_0000 – 0x4043_FFFF` | 256 KB | Compressed streaming input ring (`stream_engine`) |
+| `0x4040_0000 – 0x4043_FFFF` | 256 KB | Power-of-2 compressed streaming input ring (`stream_engine`) |
+| `0x4044_0000 – 0x4044_7FFF` | 32 KB | Streaming ring wrap-tail mirror zone (`stream_engine` contiguous decoder view across ring wrap, eliminating `memmove` compaction) |
 | `0x4048_0000 – 0x40C7_FFFF` | 8 MB | Dynamic codec scratchpad & decoded sample/state arena (`codec_scratch`) |
-| `0x40C8_0000 – 0x40E7_FFFF` | 2 MB | Dedicated image artwork decoder scratchpad (`img_scratch` for `jpeg.pmod` / `png.pmod`, isolated from audio `codec_scratch`) |
+| `0x40C8_0000 – 0x40E7_FFFF` | 2 MB | Dedicated image artwork partition: `128 KB` full-color master RGB565 (`ART_OUT_ADDR`), `256 KB` staged JPEG/PNG (`ART_STAGE_ADDR`), and `1.625 MB` incremental decoder scratchpad (`ART_WORK_ADDR`, isolated from audio `codec_scratch`) |
 | `0x40F8_0000 – 0x40F8_7FFF` | 32 KB | Optional VGA `80×30` 4096-color double-buffered text framebuffer (`0x60F8_0000` uncached) |
 | `0x40FA_0000 – 0x40FB_FFFF` | 128 KB | Optional VGA `256×256` / `128×128` 2×2 RGB565 album art sprite buffer (`0x60FA_0000` uncached) |
 | `0x4100_0000 – 0x4100_FFFF` | 64 KB | Audio I2S DMA circular PCM buffer (uncached alias `0x6100_0000`) |
 | `0x41FF_C000 – 0x41FF_FFFF` | 16 KB | Netboot RX/TX scratch (`0x61FF_C000`) & `boot_info_t` handoff (`0x61FF_F000`) |
+
+### Firmware Performance & Scheduling Rules
+- **Ring-Buffer-First Policy**: All streaming/networking RX and protocol framing buffers (`stream_engine`, `sendspin.pmod`, `slimproto.pmod`, `http_server` WebSocket RX, `net_stack` TCP RX/TX) use O(1) power-of-2 ring buffers (with wrap-tail mirror or 2-slice transfers) rather than `memmove` buffer shifting/compaction.
+- **32-Bit Aligned Write-Through LPDDR Stores**: Because Hazard3 uses an 8 KB write-through D-cache (`dcache.v`) over LPDDR, every byte store (`sb`) incurs a full LPDDR write transaction; hot copy and WebSocket unmask loops must align destinations to 4 bytes and issue 32-bit `sw` word stores (via shift-combine on unaligned sources).
+- **Audio-Highest-Priority Cooperative Loop**: `app_main()` prioritizes audio decoding strictly highest (pumping until the DMA ring is full or input is exhausted, re-pumping immediately after protocol/USB feeders), serves HTTP/HID/VGA/LED next, and runs artwork decode/blit (`art_service_pump()`) at lowest priority when Ethernet RX is quiet, deduplicated by CRC32 (`~0` CPU when unchanged) and throttled to `<= 33%` decode duty cycle during playback.
 
 ### AHB-Lite SoC Address Map
 | Base Address | Size | Target |

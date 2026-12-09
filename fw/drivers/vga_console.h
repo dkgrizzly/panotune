@@ -36,7 +36,9 @@
 
 #define VGA_UI_THEME_DEFAULT              0
 #define VGA_UI_THEME_CABLE_MUSIC          1
-#define VGA_UI_THEME_COUNT                2
+#define VGA_UI_THEME_GREEN_PHOSPHOR       2
+#define VGA_UI_THEME_GAS_PLASMA           3
+#define VGA_UI_THEME_COUNT                4
 
 #define VGA_COLS 80u
 #define VGA_ROWS 30u
@@ -102,6 +104,7 @@ void     vga_set_ui_theme(int theme);
 int      vga_get_ui_theme(void);
 const char *vga_ui_theme_name(int theme);
 int      vga_ui_theme_from_name(const char *name);
+int      vga_ui_theme_tints_art(int theme);
 int      vga_has_hw_pal(void);
 uint32_t vga_rotate_rgb888(uint32_t rgb888, uint16_t hue_shift);
 uint16_t vga_rotate_rgb444(uint16_t rgb444, uint16_t hue_shift);
@@ -111,6 +114,9 @@ int  vga_is_ddc_detected(void);
 const char *vga_mode_name(int mode);
 void vga_render_default_art(void);
 int  vga_set_art_rgb565(const uint8_t *data, uint32_t len);
+void vga_write_art_words(uint32_t word_off, const uint32_t *src_words, uint32_t word_count);
+void vga_commit_art_rgb565(int spr_2x);
+void vga_reblit_art_sync(void);
 void vga_set_spr_2x(int en2x);
 int  vga_is_spr_enabled(void);
 int  vga_is_spr_2x(void);

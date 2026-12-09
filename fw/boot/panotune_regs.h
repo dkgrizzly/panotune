@@ -280,7 +280,7 @@ typedef struct __attribute__((packed)) {
     uint8_t         ext5_rsv[4];
     uint32_t        ext5_crc32;
     uint32_t        ext6_magic;
-    uint8_t         vga_ui_theme; /* 0 = PanoTune Default, 1 = Cable Music */
+    uint8_t         vga_ui_theme; /* 0 = PanoTune Default, 1 = Cable Music, 2 = Green Phosphor, 3 = Gas Plasma */
     uint8_t         ext6_rsv[3];
     uint32_t        ext6_crc32;
 } panotune_cfg_t;

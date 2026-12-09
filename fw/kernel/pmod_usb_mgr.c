@@ -291,7 +291,7 @@ static uint8_t classify_mod_kind(const pmod_mgr_t *mgr, int slot_idx, const char
         }
         for (int im = 0; im < (int)PMOD_MAX_IMAGES; im++) {
             if (mgr->images[im].active && (int)mgr->images[im].slot_idx == slot_idx)
-                return PMOD_KIND_CODEC;
+                return PMOD_KIND_ARTWORK;
         }
         for (int p = 0; p < (int)PMOD_MAX_PROTOS; p++) {
             if (mgr->protos[p].active && (int)mgr->protos[p].slot_idx == slot_idx)
@@ -304,9 +304,11 @@ static uint8_t classify_mod_kind(const pmod_mgr_t *mgr, int slot_idx, const char
     if (u_eq_ci(base, "icecast"))
         return PMOD_KIND_STREAM;
     if (u_eq_ci(base, "flac") || u_eq_ci(base, "mp3") || u_eq_ci(base, "opus") ||
-        u_eq_ci(base, "vorbis") || u_eq_ci(base, "maxmod") || u_eq_ci(base, "sample_codec") ||
-        u_eq_ci(base, "jpeg") || u_eq_ci(base, "png"))
+        u_eq_ci(base, "vorbis") || u_eq_ci(base, "maxmod") || u_eq_ci(base, "sample_codec"))
         return PMOD_KIND_CODEC;
+    if (u_eq_ci(base, "jpeg") || u_eq_ci(base, "jpg") || u_eq_ci(base, "png") ||
+        u_eq_ci(base, "webp") || u_eq_ci(base, "gif") || u_eq_ci(base, "bmp") || u_eq_ci(base, "qoi"))
+        return PMOD_KIND_ARTWORK;
     return PMOD_KIND_OTHER;
 }
 

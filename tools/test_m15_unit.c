@@ -144,6 +144,13 @@ static pmod_codec_ops_t g_mock_codec_ops = {
 
 static void mock_exit_fn(void) {}
 
+static int mock_img_probe(const uint8_t *d, uint32_t l) { (void)d; (void)l; return 0; }
+static const pmod_image_ops_t g_mock_img_ops = {
+    .name = "mockimg",
+    .exts = "mock",
+    .probe = mock_img_probe,
+};
+
 static int str_eq_ci_local(const char *a, const char *b)
 {
     while (*a && *b) {
@@ -227,6 +234,15 @@ static int mock_pmod_load(pmod_mgr_t *mgr, const char *name, const uint8_t *img,
                 mgr->codecs[i].active   = 1u;
                 mgr->codecs[i].slot_idx = (uint8_t)slot_idx;
                 mgr->codecs[i].ops      = &g_mock_codec_ops;
+                break;
+            }
+        }
+    } else if (str_eq_ci_local(base, "jpeg") || str_eq_ci_local(base, "future_img")) {
+        for (uint32_t i = 0; i < PMOD_MAX_IMAGES; i++) {
+            if (!mgr->images[i].active) {
+                mgr->images[i].active   = 1u;
+                mgr->images[i].slot_idx = (uint8_t)slot_idx;
+                mgr->images[i].ops      = &g_mock_img_ops;
                 break;
             }
         }
@@ -467,6 +483,17 @@ int main(void)
     pmod_mgr_init(&mgr, NULL);
     pmod_usb_autoload(&ctx);
     assert(count_loaded_speakers(&mgr) == 1);
+
+    /* 9. Artwork image decoders (loaded arbitrary image module + unloaded jpeg/png) classify as PMOD_KIND_ARTWORK */
+    size_t fimg_len = make_fake_pmod(mod_buf, sizeof(mod_buf), "future_img", 1500u);
+    assert(pmod_usb_handle_upload(&ctx, "future_img.pmod", mod_buf, (uint32_t)fimg_len) >= 0);
+    size_t png_len = make_fake_pmod(mod_buf, sizeof(mod_buf), "png", 1500u);
+    assert(write_fat_file(&fs, "/pmods-disabled/png.pmod", mod_buf, (uint32_t)png_len) == 0);
+    cnt = pmod_usb_list(&ctx, items, PMOD_USB_MAX_LIST);
+    const pmod_usb_item_t *it_fimg = find_item(items, cnt, "future_img.pmod");
+    const pmod_usb_item_t *it_png  = find_item(items, cnt, "png.pmod");
+    assert(it_fimg && it_fimg->loaded == 1u && it_fimg->kind == PMOD_KIND_ARTWORK);
+    assert(it_png  && it_png->loaded == 0u  && it_png->kind == PMOD_KIND_ARTWORK);
 
     free(disk.img);
     printf("PASS test_m15_unit: FAT32 /pmods storage, toggles, temp load/unload, and single speaker proto verified!\n");

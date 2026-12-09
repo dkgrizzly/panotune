@@ -11,6 +11,8 @@
 
 #define STREAM_IN_ADDR        0x40400000u
 #define STREAM_IN_SIZE        (256u * 1024u)
+#define STREAM_IN_MASK        (STREAM_IN_SIZE - 1u)
+#define STREAM_IN_WRAP_BYTES  32768u
 #define STREAM_DMA_PHYS       0x41000000u
 #define STREAM_DMA_UNCACHED   ((volatile uint32_t *)0x61000000u)
 #define STREAM_DMA_BYTES      65536u
@@ -26,8 +28,8 @@
 typedef uint32_t __attribute__((may_alias)) u32_alias_t;
 
 static uint8_t *const g_in_buf = (uint8_t *)STREAM_IN_ADDR;
-static uint32_t       g_in_fill = 0u;
-static uint32_t       g_in_pos  = 0u;
+static uint32_t       g_in_head = 0u;
+static uint32_t       g_in_len  = 0u;
 static uint32_t       g_skip_bytes = 0u;
 
 static uint32_t       g_pcm_tmp[STREAM_PCM_TMP_FRAMES];
@@ -90,77 +92,111 @@ static void str_copy_safe(char *dst, uint32_t max_len, const char *src)
     dst[i] = 0;
 }
 
-static void compact_in_buf(void)
+static void se_copy_fast(uint8_t *dst, const uint8_t *src, uint32_t n)
 {
-    if (g_in_pos == 0u)
-        return;
-    if (g_in_pos >= g_in_fill) {
-        g_in_fill = 0u;
-        g_in_pos  = 0u;
-        return;
-    }
-    uint32_t rem = g_in_fill - g_in_pos;
-    uint32_t pos = g_in_pos;
-    uint32_t off = 0u;
-
-    if ((pos & 3u) == 0u) {
-        u32_alias_t *dw       = (u32_alias_t *)g_in_buf;
-        const u32_alias_t *sw = (const u32_alias_t *)(g_in_buf + pos);
-        uint32_t nw = rem >> 2;
-        for (uint32_t k = 0u; k < nw; k++)
-            dw[k] = sw[k];
-        off = nw << 2;
-    } else if (rem >= 16u) {
-        uint32_t sbits = (pos & 3u) * 8u;
-        u32_alias_t *dw       = (u32_alias_t *)g_in_buf;
-        const u32_alias_t *sw = (const u32_alias_t *)(g_in_buf + (pos & ~3u));
-        uint32_t nw = (rem - 4u) >> 2;
-        uint32_t w0 = sw[0];
-        for (uint32_t k = 0u; k < nw; k++) {
-            uint32_t w1 = sw[k + 1u];
-            dw[k] = (w0 >> sbits) | (w1 << (32u - sbits));
-            w0 = w1;
+    if (n >= 16u) {
+        while (((uintptr_t)dst & 3u) != 0u) {
+            *dst++ = *src++;
+            n--;
         }
-        off = nw << 2;
+        u32_alias_t *dw = (u32_alias_t *)dst;
+        uint32_t s_off = (uint32_t)((uintptr_t)src & 3u);
+        if (s_off == 0u) {
+            const u32_alias_t *sw = (const u32_alias_t *)src;
+            while (n >= 4u) {
+                *dw++ = *sw++;
+                n -= 4u;
+            }
+            src = (const uint8_t *)sw;
+        } else {
+            uint32_t lead = 4u - s_off;
+            uint32_t w0 = 0u;
+            for (uint32_t k = 0u; k < lead; k++)
+                w0 |= ((uint32_t)src[k]) << ((s_off + k) * 8u);
+            const u32_alias_t *sw = (const u32_alias_t *)(src + lead);
+            uint32_t sbits = s_off * 8u;
+            uint32_t lbits = 32u - sbits;
+            while (n >= 8u) {
+                uint32_t w1 = *sw++;
+                *dw++ = (w0 >> sbits) | (w1 << lbits);
+                w0 = w1;
+                src += 4u;
+                n -= 4u;
+            }
+        }
+        dst = (uint8_t *)dw;
     }
+    while (n > 0u) {
+        *dst++ = *src++;
+        n--;
+    }
+}
 
-    for (uint32_t i = off; i < rem; i++)
-        g_in_buf[i] = g_in_buf[pos + i];
+static inline uint8_t in_peek(uint32_t off)
+{
+    return g_in_buf[(g_in_head + off) & STREAM_IN_MASK];
+}
 
-    g_in_fill = rem;
-    g_in_pos  = 0u;
+static void in_consume(uint32_t n)
+{
+    if (n >= g_in_len) {
+        g_in_head = 0u;
+        g_in_len  = 0u;
+        return;
+    }
+    g_in_head = (g_in_head + n) & STREAM_IN_MASK;
+    g_in_len -= n;
+}
+
+static const uint8_t *in_linear_view(uint32_t max_bytes, uint32_t *avail_out)
+{
+    uint32_t av = g_in_len;
+    if (av == 0u) {
+        *avail_out = 0u;
+        return g_in_buf;
+    }
+    uint32_t contig = STREAM_IN_SIZE - g_in_head;
+    if (av <= contig) {
+        *avail_out = av;
+        return g_in_buf + g_in_head;
+    }
+    if (max_bytes > STREAM_IN_WRAP_BYTES)
+        max_bytes = STREAM_IN_WRAP_BYTES;
+    if (contig >= max_bytes) {
+        *avail_out = contig;
+        return g_in_buf + g_in_head;
+    }
+    uint32_t want   = (av < max_bytes) ? av : max_bytes;
+    uint32_t mirror = want - contig;
+    se_copy_fast(g_in_buf + STREAM_IN_SIZE, g_in_buf, mirror);
+    *avail_out = want;
+    return g_in_buf + g_in_head;
 }
 
 static void consume_or_skip(uint32_t n)
 {
-    uint32_t av = (g_in_fill > g_in_pos) ? (g_in_fill - g_in_pos) : 0u;
-    if (n <= av) {
-        g_in_pos += n;
+    if (n <= g_in_len) {
+        in_consume(n);
     } else {
-        g_in_pos      = 0u;
-        g_in_fill     = 0u;
-        g_skip_bytes += (n - av);
-    }
-    if (g_in_pos >= g_in_fill) {
-        g_in_pos  = 0u;
-        g_in_fill = 0u;
+        g_skip_bytes += (n - g_in_len);
+        g_in_head     = 0u;
+        g_in_len      = 0u;
     }
 }
 
 static void skip_id3v2_tags(void)
 {
-    while ((g_in_fill - g_in_pos) >= 10u) {
-        const uint8_t *p = g_in_buf + g_in_pos;
-        if (p[0] != 'I' || p[1] != 'D' || p[2] != '3')
+    while (g_in_len >= 10u) {
+        if (in_peek(0u) != 'I' || in_peek(1u) != 'D' || in_peek(2u) != '3')
             break;
-        if (p[3] == 0xFFu || p[4] == 0xFFu || ((p[6] | p[7] | p[8] | p[9]) & 0x80u) != 0u)
+        uint8_t p3 = in_peek(3u), p4 = in_peek(4u), p5 = in_peek(5u);
+        uint8_t p6 = in_peek(6u), p7 = in_peek(7u), p8 = in_peek(8u), p9 = in_peek(9u);
+        if (p3 == 0xFFu || p4 == 0xFFu || ((p6 | p7 | p8 | p9) & 0x80u) != 0u)
             break;
-        uint32_t sz = ((uint32_t)(p[6] & 0x7Fu) << 21) | ((uint32_t)(p[7] & 0x7Fu) << 14) |
-                      ((uint32_t)(p[8] & 0x7Fu) << 7)  |  (uint32_t)(p[9] & 0x7Fu);
-        uint32_t footer = (p[5] & 0x10u) ? 10u : 0u;
+        uint32_t sz = ((uint32_t)(p6 & 0x7Fu) << 21) | ((uint32_t)(p7 & 0x7Fu) << 14) |
+                      ((uint32_t)(p8 & 0x7Fu) << 7)  |  (uint32_t)(p9 & 0x7Fu);
+        uint32_t footer = (p5 & 0x10u) ? 10u : 0u;
         consume_or_skip(10u + sz + footer);
-        if (g_in_pos >= g_in_fill)
-            break;
     }
 }
 
@@ -261,8 +297,8 @@ void stream_reset(const char *proto_name, const char *url)
     for (uint32_t i = 0u; i < STREAM_DMA_FRAMES; i++)
         STREAM_DMA_UNCACHED[i] = 0u;
 
-    g_in_fill       = 0u;
-    g_in_pos        = 0u;
+    g_in_head       = 0u;
+    g_in_len        = 0u;
     g_skip_bytes    = 0u;
     g_codec         = STREAM_CODEC_AUTO;
     g_sr            = 48000u;
@@ -398,18 +434,12 @@ void stream_set_hint_name(const char *codec_or_fourcc, uint32_t sample_rate,
 
 uint32_t stream_in_free(void)
 {
-    if (g_in_pos >= g_in_fill) {
-        g_in_pos  = 0u;
-        g_in_fill = 0u;
-    } else if (g_in_pos >= ((STREAM_IN_SIZE * 3u) / 4u)) {
-        compact_in_buf();
-    }
-    return (STREAM_IN_SIZE > g_in_fill) ? (STREAM_IN_SIZE - g_in_fill) : 0u;
+    return (STREAM_IN_SIZE > g_in_len) ? (STREAM_IN_SIZE - g_in_len) : 0u;
 }
 
 uint32_t stream_in_avail(void)
 {
-    return (g_in_fill > g_in_pos) ? (g_in_fill - g_in_pos) : 0u;
+    return g_in_len;
 }
 
 uint32_t stream_push_bytes(const uint8_t *data, uint32_t len)
@@ -430,16 +460,16 @@ uint32_t stream_push_bytes(const uint8_t *data, uint32_t len)
             return pushed;
     }
 
-    uint32_t sp = stream_in_free();
-    if (sp < len && g_in_pos > 0u) {
-        compact_in_buf();
-        sp = (STREAM_IN_SIZE > g_in_fill) ? (STREAM_IN_SIZE - g_in_fill) : 0u;
-    }
-    uint32_t take = (len < sp) ? len : sp;
-    uint8_t *dst = g_in_buf + g_in_fill;
-    for (uint32_t i = 0u; i < take; i++)
-        dst[i] = data[i];
-    g_in_fill  += take;
+    uint32_t sp     = stream_in_free();
+    uint32_t take   = (len < sp) ? len : sp;
+    uint32_t wr_pos = (g_in_head + g_in_len) & STREAM_IN_MASK;
+    uint32_t first  = STREAM_IN_SIZE - wr_pos;
+    if (first > take)
+        first = take;
+    se_copy_fast(g_in_buf + wr_pos, data, first);
+    if (take > first)
+        se_copy_fast(g_in_buf, data + first, take - first);
+    g_in_len   += take;
     g_bytes_in += take;
     if (g_state == STREAM_IDLE)
         g_state = STREAM_BUFFERING;
@@ -449,25 +479,24 @@ uint32_t stream_push_bytes(const uint8_t *data, uint32_t len)
 static int try_probe_codec(void)
 {
     skip_id3v2_tags();
-    uint32_t av = stream_in_avail();
+    uint32_t av = g_in_len;
     if (av < 4u)
         return 0;
-    const uint8_t *p = g_in_buf + g_in_pos;
+    uint32_t view_av = 0u;
+    const uint8_t *p = in_linear_view(16384u, &view_av);
 
     if (p[0] == 'R' && p[1] == 'I' && p[2] == 'F' && p[3] == 'F') {
-        if (av < 44u && !g_eos)
+        if (view_av < 44u && !g_eos)
             return 0;
         wav_dec_t wd;
-        if (wav_init(&wd, p, av) == 0) {
+        if (wav_init(&wd, p, view_av) == 0) {
             g_codec    = STREAM_CODEC_PCM;
             g_sr       = wd.sample_rate;
             g_pcm_bits = (uint8_t)wd.bits_per_sample;
             g_pcm_ch   = (uint8_t)wd.channels;
             g_pcm_be   = 0u;
             stream_sync_hw_mono();
-            g_in_pos  += wd.data_pos;
-            if (g_in_pos >= g_in_fill)
-                g_in_pos = g_in_fill = 0u;
+            in_consume(wd.data_pos);
             return 1;
         }
     }
@@ -476,7 +505,8 @@ static int try_probe_codec(void)
         const pmod_codec_ops_t *ext_hint = pmod_codec_find_by_ext(g_pmod_mgr, g_url);
         if (ext_hint && av < ext_hint->min_probe && !g_eos)
             return 0;
-        const pmod_codec_ops_t *dyn = pmod_codec_probe(g_pmod_mgr, p, av, g_eos);
+        int pass_eos = (g_eos && view_av == av) ? 1 : 0;
+        const pmod_codec_ops_t *dyn = pmod_codec_probe(g_pmod_mgr, p, view_av, pass_eos);
         if (dyn) {
             g_codec       = STREAM_CODEC_DYNAMIC;
             g_dyn_codec   = dyn;
@@ -487,49 +517,62 @@ static int try_probe_codec(void)
         }
     }
 
-    if (av >= 8192u && !g_eos) {
-        g_in_pos += av - 3u;
-        if (g_in_pos >= g_in_fill)
-            g_in_pos = g_in_fill = 0u;
-    }
+    if (view_av >= 8192u && !g_eos)
+        in_consume(view_av - 3u);
     return 0;
+}
+
+static uint32_t pcm_pack_sample(const uint8_t *s)
+{
+    int16_t l = 0, r = 0;
+    if (g_pcm_bits == 16u && !g_pcm_be) {
+        l = (int16_t)((uint16_t)s[0] | ((uint16_t)s[1] << 8));
+        r = (g_pcm_ch >= 2u) ? (int16_t)((uint16_t)s[2] | ((uint16_t)s[3] << 8)) : l;
+    } else if (g_pcm_bits == 16u && g_pcm_be) {
+        l = (int16_t)(((uint16_t)s[0] << 8) | s[1]);
+        r = (g_pcm_ch >= 2u) ? (int16_t)(((uint16_t)s[2] << 8) | s[3]) : l;
+    } else if (g_pcm_bits == 24u && !g_pcm_be) {
+        l = (int16_t)((uint16_t)s[1] | ((uint16_t)s[2] << 8));
+        r = (g_pcm_ch >= 2u) ? (int16_t)((uint16_t)s[4] | ((uint16_t)s[5] << 8)) : l;
+    } else if (g_pcm_bits == 24u && g_pcm_be) {
+        l = (int16_t)(((uint16_t)s[0] << 8) | s[1]);
+        r = (g_pcm_ch >= 2u) ? (int16_t)(((uint16_t)s[3] << 8) | s[4]) : l;
+    }
+    return ((uint32_t)(uint16_t)r << 16) | (uint16_t)l;
 }
 
 static uint32_t decode_pcm_chunk(uint32_t max_frames)
 {
     uint32_t bps = (g_pcm_bits == 24u) ? 3u : 2u;
     uint32_t bpf = bps * (g_pcm_ch ? g_pcm_ch : 2u);
-    uint32_t av  = stream_in_avail();
-    uint32_t n   = av / bpf;
-    if (n > max_frames) n = max_frames;
-    if (n == 0u)
+    if (g_in_len < bpf)
         return 0u;
 
-    const uint8_t *s = g_in_buf + g_in_pos;
-    for (uint32_t i = 0u; i < n; i++) {
-        int16_t l = 0, r = 0;
-        if (g_pcm_bits == 16u && !g_pcm_be) {
-            l = (int16_t)((uint16_t)s[0] | ((uint16_t)s[1] << 8));
-            r = (g_pcm_ch >= 2u) ? (int16_t)((uint16_t)s[2] | ((uint16_t)s[3] << 8)) : l;
-        } else if (g_pcm_bits == 16u && g_pcm_be) {
-            l = (int16_t)(((uint16_t)s[0] << 8) | s[1]);
-            r = (g_pcm_ch >= 2u) ? (int16_t)(((uint16_t)s[2] << 8) | s[3]) : l;
-        } else if (g_pcm_bits == 24u && !g_pcm_be) {
-            l = (int16_t)((uint16_t)s[1] | ((uint16_t)s[2] << 8));
-            r = (g_pcm_ch >= 2u) ? (int16_t)((uint16_t)s[4] | ((uint16_t)s[5] << 8)) : l;
-        } else if (g_pcm_bits == 24u && g_pcm_be) {
-            l = (int16_t)(((uint16_t)s[0] << 8) | s[1]);
-            r = (g_pcm_ch >= 2u) ? (int16_t)(((uint16_t)s[3] << 8) | s[4]) : l;
+    uint32_t contig = STREAM_IN_SIZE - g_in_head;
+    uint32_t c_av   = (g_in_len < contig) ? g_in_len : contig;
+    uint32_t n      = c_av / bpf;
+    if (n > 0u) {
+        if (n > max_frames) n = max_frames;
+        const uint8_t *s = g_in_buf + g_in_head;
+        if (g_pcm_bits == 16u && g_pcm_ch == 2u && !g_pcm_be) {
+            se_copy_fast((uint8_t *)g_pcm_tmp, s, n * 4u);
+        } else {
+            for (uint32_t i = 0u; i < n; i++) {
+                g_pcm_tmp[i] = pcm_pack_sample(s);
+                s += bpf;
+            }
         }
-        g_pcm_tmp[i] = ((uint32_t)(uint16_t)r << 16) | (uint16_t)l;
-        s += bpf;
+        in_consume(n * bpf);
+        return n;
     }
-    g_in_pos += n * bpf;
-    if (g_in_pos >= g_in_fill) {
-        g_in_pos  = 0u;
-        g_in_fill = 0u;
-    }
-    return n;
+
+    /* Single PCM frame straddles end-of-ring seam */
+    uint8_t wrap_samp[8];
+    for (uint32_t k = 0u; k < bpf; k++)
+        wrap_samp[k] = in_peek(k);
+    g_pcm_tmp[0] = pcm_pack_sample(wrap_samp);
+    in_consume(bpf);
+    return 1u;
 }
 
 void stream_pump(void)
@@ -537,9 +580,8 @@ void stream_pump(void)
     if (g_state == STREAM_IDLE || g_state == STREAM_PAUSED)
         return;
 
-    // Decode into circular DMA ring, batching up to 2048 small dynamic frames before yielding
-    uint32_t dyn_frames_this_pump = 0u;
-    for (int iter = 0; iter < 4; iter++) {
+    /* Run at highest priority until DMA output ring is full or more input data is needed */
+    for (uint32_t iter = 0u; iter < 64u; iter++) {
         uint32_t q = dma_sync_queued();
         uint32_t max_blk_bytes = 8192u;
         if (g_codec == STREAM_CODEC_DYNAMIC) {
@@ -591,19 +633,16 @@ void stream_pump(void)
                 out_buf    = (uint32_t *)(uintptr_t)(0x61000000u + g_dma_wr_off);
                 out_cap    = contig;
             }
-            const uint8_t *cur = av ? (g_in_buf + g_in_pos) : 0;
-            int n = g_dyn_codec->decode(cur, av, g_eos, out_buf, out_cap, &cinfo);
+            uint32_t view_av = 0u;
+            const uint8_t *cur = av ? in_linear_view(STREAM_IN_WRAP_BYTES, &view_av) : 0;
+            int pass_eos = (g_eos && view_av == av) ? 1 : 0;
+            int n = g_dyn_codec->decode(cur, view_av, pass_eos, out_buf, out_cap, &cinfo);
             uint32_t cons = cinfo.consumed;
-            if (cons > av)
-                cons = av;
+            if (cons > view_av)
+                cons = view_av;
             dyn_cons = cons;
-            if (cons > 0u) {
-                g_in_pos += cons;
-                if (g_in_pos >= g_in_fill) {
-                    g_in_pos  = 0u;
-                    g_in_fill = 0u;
-                }
-            }
+            if (cons > 0u)
+                in_consume(cons);
             if (cinfo.sample_rate)    g_sr          = cinfo.sample_rate;
             if (cinfo.channels)       g_pcm_ch      = cinfo.channels;
             if (cinfo.bits)           g_pcm_bits    = cinfo.bits;
@@ -626,24 +665,17 @@ void stream_pump(void)
             break;
         }
         if (direct_dma) {
-            if (produced >= 2048u)
-                net_poll_rx();
             g_dma_wr_off  = ((wr_idx + produced) & (STREAM_DMA_FRAMES - 1u)) << 2;
             g_frames_dec += produced;
             g_dma_queued += produced << 2;
             if (g_dma_queued > STREAM_DMA_BYTES)
                 g_dma_queued = STREAM_DMA_BYTES;
         } else {
-            if (produced >= 2048u)
-                net_poll_rx();
             write_dma_frames(g_pcm_tmp, produced);
         }
-        if (g_codec == STREAM_CODEC_DYNAMIC) {
-            dyn_frames_this_pump += produced;
-            if (dyn_frames_this_pump >= 2048u)
-                break;
-            net_poll_rx();
-        }
+        if (!g_dma_started && dma_sync_queued() >= STREAM_PREBUF_BYTES)
+            start_audio_hw(g_sr);
+        net_poll_rx();
     }
 
     if (g_eos && stream_in_avail() == 0u && g_skip_bytes > 0u)

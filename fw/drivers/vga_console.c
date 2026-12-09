@@ -76,6 +76,48 @@ static const uint32_t g_pal_ui_base[16] = {
     0xDDDDDDu  /* PAL_MAC_TEXT */
 };
 
+static const uint32_t g_pal_ui_green[16] = {
+    0x031006u, /* PAL_BG: subtle dark phosphor glow */
+    0x0B3818u, /* PAL_HDR_BG: brighter banner bar */
+    0xB8FFD0u, /* PAL_HDR_FG */
+    0x55EE88u, /* PAL_HDR_LBL */
+    0x16682Eu, /* PAL_BORDER */
+    0x28CC58u, /* PAL_LABEL */
+    0x78FF9Eu, /* PAL_VALUE */
+    0xC8FFD8u, /* PAL_TITLE */
+    0x60F48Cu, /* PAL_ARTIST */
+    0x1C883Cu, /* PAL_DIM */
+    0x33FF66u, /* PAL_GREEN */
+    0x88FFAAu, /* PAL_PAUSE */
+    0x0C2E18u, /* PAL_TRACK */
+    0x98FFB0u, /* PAL_VU_T */
+    0x22EE55u, /* PAL_VU_B */
+    0x80FFA4u  /* PAL_MAC_TEXT */
+};
+
+static const uint32_t g_pal_ui_plasma[16] = {
+    0x120500u, /* PAL_BG: subtle dark neon-orange glow */
+    0x461500u, /* PAL_HDR_BG: brighter banner bar */
+    0xFFE0A0u, /* PAL_HDR_FG */
+    0xFF8C28u, /* PAL_HDR_LBL */
+    0x7A2600u, /* PAL_BORDER */
+    0xE85200u, /* PAL_LABEL */
+    0xFF9438u, /* PAL_VALUE */
+    0xFFE8B0u, /* PAL_TITLE */
+    0xFF7C18u, /* PAL_ARTIST */
+    0x993408u, /* PAL_DIM */
+    0xFF6600u, /* PAL_GREEN */
+    0xFFB84Cu, /* PAL_PAUSE */
+    0x321406u, /* PAL_TRACK */
+    0xFFC048u, /* PAL_VU_T */
+    0xFF5A00u, /* PAL_VU_B */
+    0xFFA048u  /* PAL_MAC_TEXT */
+};
+
+#define VGA_ART_MASTER_ADDR 0x40C80000u
+static uint16_t g_art_tint_lut[256];
+static int      g_art_tint_lut_theme = -1;
+
 static int      g_vga_mode         = VGA_MODE_AUTO;
 static int      g_vga_vu_mode      = VGA_VU_MODE_FULL;
 static int      g_vga_vu_style     = VGA_VU_STYLE_SOLID;
@@ -378,14 +420,31 @@ static void vga_build_vu_base_palette(uint32_t out32[32], uint16_t *anchor_hue_o
 static void vga_apply_ui_palette(uint16_t hue_shift)
 {
     volatile uint32_t *pal = (volatile uint32_t *)VGA_PAL_BASE;
+    const uint32_t *src = g_pal_ui_base;
+    if (g_vga_ui_theme == VGA_UI_THEME_GREEN_PHOSPHOR)
+        src = g_pal_ui_green;
+    else if (g_vga_ui_theme == VGA_UI_THEME_GAS_PLASMA)
+        src = g_pal_ui_plasma;
+
     for (uint32_t i = 0u; i < 16u; i++) {
-        uint32_t base = g_pal_ui_base[i];
+        uint32_t base = src[i];
         if (g_vga_ui_theme == VGA_UI_THEME_CABLE_MUSIC && (i == PAL_BG || i == PAL_BORDER))
             base = 0x000000u;
         pal[i] = vga_rotate_rgb888(base, hue_shift);
     }
     for (uint32_t i = 16u; i < 32u; i++)
         pal[i] = 0u;
+
+    if (g_vga_ui_theme == VGA_UI_THEME_GREEN_PHOSPHOR) {
+        pal[PAL_USB_OK] = vga_rotate_rgb888(0x66FF90u, hue_shift);
+        pal[PAL_USB_NO] = vga_rotate_rgb888(0x1E7A38u, hue_shift);
+    } else if (g_vga_ui_theme == VGA_UI_THEME_GAS_PLASMA) {
+        pal[PAL_USB_OK] = vga_rotate_rgb888(0xFF9430u, hue_shift);
+        pal[PAL_USB_NO] = vga_rotate_rgb888(0x8A2C06u, hue_shift);
+    } else {
+        pal[PAL_USB_OK] = 0x44FF77u;
+        pal[PAL_USB_NO] = 0xFF4444u;
+    }
     g_last_ui_hue = hue_shift;
 }
 
@@ -432,9 +491,49 @@ static inline uint16_t vga_pack_rgb565(uint32_t r8, uint32_t g8, uint32_t b8)
     return (uint16_t)(((r8 & 0xF8u) << 8) | ((g8 & 0xFCu) << 3) | (b8 >> 3));
 }
 
+static void vga_ensure_art_tint_lut(int theme)
+{
+    if (g_art_tint_lut_theme == theme)
+        return;
+    uint32_t c_lo = (theme == VGA_UI_THEME_GAS_PLASMA) ? 0x120500u : 0x031006u;
+    uint32_t c_md = (theme == VGA_UI_THEME_GAS_PLASMA) ? 0xFF5A00u : 0x22EE55u;
+    uint32_t c_hi = (theme == VGA_UI_THEME_GAS_PLASMA) ? 0xFFE4A0u : 0xC8FFD8u;
+    for (uint32_t l = 0u; l < 256u; l++) {
+        uint32_t rgb = (l <= 180u) ? lerp_rgb888(c_lo, c_md, l, 180u)
+                                   : lerp_rgb888(c_md, c_hi, l - 180u, 75u);
+        g_art_tint_lut[l] = vga_pack_rgb565((rgb >> 16) & 0xFFu, (rgb >> 8) & 0xFFu, rgb & 0xFFu);
+    }
+    g_art_tint_lut_theme = theme;
+}
+
+static inline uint16_t vga_tint_pixel565(uint16_t px)
+{
+    uint32_t r8   = ((uint32_t)(px >> 11) & 0x1Fu) << 3;
+    uint32_t g8   = ((uint32_t)(px >> 5)  & 0x3Fu) << 2;
+    uint32_t b8   = ((uint32_t)px & 0x1Fu) << 3;
+    uint32_t luma = (r8 * 77u + g8 * 150u + b8 * 29u) >> 8;
+    return g_art_tint_lut[luma];
+}
+
+static inline uint32_t vga_tint_word565(uint32_t w)
+{
+    uint16_t p0 = vga_tint_pixel565((uint16_t)(w & 0xFFFFu));
+    uint16_t p1 = vga_tint_pixel565((uint16_t)(w >> 16));
+    return (uint32_t)p0 | ((uint32_t)p1 << 16);
+}
+
+int vga_ui_theme_tints_art(int theme)
+{
+    return (theme == VGA_UI_THEME_GREEN_PHOSPHOR || theme == VGA_UI_THEME_GAS_PLASMA) ? 1 : 0;
+}
+
 void vga_render_default_art(void)
 {
-    volatile uint32_t *dst = VGA_SPR_UNCACHED;
+    volatile uint32_t *dst    = VGA_SPR_UNCACHED;
+    volatile uint32_t *master = (volatile uint32_t *)VGA_ART_MASTER_ADDR;
+    int tint = vga_ui_theme_tints_art(g_vga_ui_theme);
+    if (tint)
+        vga_ensure_art_tint_lut(g_vga_ui_theme);
     g_vga_spr_en = 1;
     g_vga_spr_2x = 1;
     for (uint32_t y = 0u; y < 128u; y++) {
@@ -486,11 +585,46 @@ void vga_render_default_art(void)
                 }
                 px[k] = vga_pack_rgb565(r8, g8, b8);
             }
-            dst[y * 64u + (x >> 1)] = (uint32_t)px[0] | ((uint32_t)px[1] << 16);
+            uint32_t w   = (uint32_t)px[0] | ((uint32_t)px[1] << 16);
+            uint32_t idx = y * 64u + (x >> 1);
+            master[idx] = w;
+            dst[idx]    = tint ? vga_tint_word565(w) : w;
         }
     }
     g_vga_art_rev++;
     vga_apply_ctrl();
+}
+
+void vga_write_art_words(uint32_t word_off, const uint32_t *src_words, uint32_t word_count)
+{
+    if (!src_words || word_off >= 32768u || word_count == 0u)
+        return;
+    uint32_t rem = 32768u - word_off;
+    if (word_count > rem)
+        word_count = rem;
+    volatile uint32_t *dst = VGA_SPR_UNCACHED + word_off;
+    if (vga_ui_theme_tints_art(g_vga_ui_theme)) {
+        vga_ensure_art_tint_lut(g_vga_ui_theme);
+        for (uint32_t i = 0u; i < word_count; i++)
+            dst[i] = vga_tint_word565(src_words[i]);
+    } else {
+        for (uint32_t i = 0u; i < word_count; i++)
+            dst[i] = src_words[i];
+    }
+}
+
+void vga_commit_art_rgb565(int spr_2x)
+{
+    g_vga_spr_en = 1;
+    g_vga_spr_2x = spr_2x ? 1 : 0;
+    g_vga_art_rev++;
+    vga_apply_ctrl();
+}
+
+void vga_reblit_art_sync(void)
+{
+    uint32_t words = g_vga_spr_2x ? 8192u : 32768u;
+    vga_write_art_words(0u, (const uint32_t *)VGA_ART_MASTER_ADDR, words);
 }
 
 int vga_set_art_rgb565(const uint8_t *data, uint32_t len)
@@ -501,15 +635,25 @@ int vga_set_art_rgb565(const uint8_t *data, uint32_t len)
     }
     if (!data || (len != 131072u && len != 32768u))
         return -1;
-    volatile uint32_t *dst = VGA_SPR_UNCACHED;
+    volatile uint32_t *master = (volatile uint32_t *)VGA_ART_MASTER_ADDR;
     uint32_t words = len >> 2;
-    for (uint32_t i = 0u; i < words; i++) {
-        uint32_t b = i << 2;
-        dst[i] = (uint32_t)data[b + 0u] |
-                 ((uint32_t)data[b + 1u] << 8) |
-                 ((uint32_t)data[b + 2u] << 16) |
-                 ((uint32_t)data[b + 3u] << 24);
+    if ((uintptr_t)data != (uintptr_t)VGA_ART_MASTER_ADDR) {
+        if ((((uintptr_t)data) & 3u) == 0u) {
+            typedef uint32_t __attribute__((may_alias)) vga_u32_a_t;
+            const vga_u32_a_t *sw = (const vga_u32_a_t *)data;
+            for (uint32_t i = 0u; i < words; i++)
+                master[i] = sw[i];
+        } else {
+            for (uint32_t i = 0u; i < words; i++) {
+                uint32_t b = i << 2;
+                master[i] = (uint32_t)data[b + 0u] |
+                            ((uint32_t)data[b + 1u] << 8) |
+                            ((uint32_t)data[b + 2u] << 16) |
+                            ((uint32_t)data[b + 3u] << 24);
+            }
+        }
     }
+    vga_write_art_words(0u, (const uint32_t *)VGA_ART_MASTER_ADDR, words);
     g_vga_spr_en = 1;
     g_vga_spr_2x = (len == 32768u) ? 1 : 0;
     g_vga_art_rev++;
@@ -544,7 +688,7 @@ const uint8_t *vga_get_art_buf(uint32_t *len_out, uint16_t *dim_out)
         *dim_out = g_vga_spr_2x ? 128u : 256u;
     if (len_out)
         *len_out = g_vga_spr_2x ? 32768u : 131072u;
-    return (const uint8_t *)VGA_SPR_UNCACHED;
+    return (const uint8_t *)VGA_ART_MASTER_ADDR;
 }
 
 void vga_init(void)
@@ -750,7 +894,12 @@ int vga_get_ui_theme(void)
 
 const char *vga_ui_theme_name(int theme)
 {
-    return (theme == VGA_UI_THEME_CABLE_MUSIC) ? "cable_music" : "default";
+    switch (theme) {
+    case VGA_UI_THEME_CABLE_MUSIC:    return "cable_music";
+    case VGA_UI_THEME_GREEN_PHOSPHOR: return "green_phosphor";
+    case VGA_UI_THEME_GAS_PLASMA:     return "gas_plasma";
+    default:                          return "default";
+    }
 }
 
 int vga_ui_theme_from_name(const char *name)
@@ -761,6 +910,10 @@ int vga_ui_theme_from_name(const char *name)
         return VGA_UI_THEME_DEFAULT;
     if (vga_str_eq_ci(name, "cable_music"))
         return VGA_UI_THEME_CABLE_MUSIC;
+    if (vga_str_eq_ci(name, "green_phosphor"))
+        return VGA_UI_THEME_GREEN_PHOSPHOR;
+    if (vga_str_eq_ci(name, "gas_plasma"))
+        return VGA_UI_THEME_GAS_PLASMA;
     return -1;
 }
 
@@ -774,9 +927,15 @@ void vga_sync_led_palette(uint16_t led_hue, uint8_t led_hue_valid)
     if (!g_vga_hw_pal || !g_vga_enabled || g_vga_mode == VGA_MODE_BARS)
         return;
 
+    uint16_t ui_anchor = 875u;
+    if (g_vga_ui_theme == VGA_UI_THEME_GREEN_PHOSPHOR)
+        ui_anchor = 512u;
+    else if (g_vga_ui_theme == VGA_UI_THEME_GAS_PLASMA)
+        ui_anchor = 107u;
+
     uint16_t ui_hue_shift = 0u;
     if (g_vga_led_theme && led_hue_valid)
-        ui_hue_shift = (uint16_t)(((uint32_t)led_hue + 1536u - 875u) % 1536u);
+        ui_hue_shift = (uint16_t)(((uint32_t)led_hue + 1536u - (uint32_t)ui_anchor) % 1536u);
     if (ui_hue_shift != g_last_ui_hue)
         vga_apply_ui_palette(ui_hue_shift);
 

@@ -96,6 +96,7 @@ nav a.act{color:var(--fg);background:#1e293b;border-color:var(--bd)}
 .bdg-spk{color:#7dd3fc;border-color:#0369a1;background:#0c293a}
 .bdg-str{color:#86efac;border-color:#15803d;background:#0d2a1b}
 .bdg-cod{color:#fde047;border-color:#a16207;background:#2b2109}
+.bdg-art{color:#d8b4fe;border-color:#7e22ce;background:#2a123f}
 .modctl{display:flex;align-items:center;gap:8px;flex-shrink:0}
 .modbtn{min-width:74px;text-align:center}
 .usbchk{width:auto;margin:0;accent-color:var(--acc);cursor:pointer;flex-shrink:0}
@@ -369,6 +370,8 @@ nav a.act{color:var(--fg);background:#1e293b;border-color:var(--bd)}
       <select id="vgauitheme" onchange="setVgaUiTheme(this.value)">
         <option value="default">PanoTune Default</option>
         <option value="cable_music">Cable Music</option>
+        <option value="green_phosphor">Green Phosphor</option>
+        <option value="gas_plasma">Gas Plasma</option>
       </select>
     </label>
     <label style="margin-top:8px">VU Meter Mode
@@ -744,9 +747,9 @@ function setVgaVuHue(h,save){
   post('/api/vga',{vu_hue:h,save:save?1:0});
 }
 const MOD_LBL={slimproto:'SlimProto',snapcast:'Snapcast',sendspin:'Sendspin',mpd:'MPD',rtp_udp:'RTP/UDP',icecast:'Icecast',flac:'FLAC',mp3:'MP3',opus:'Opus',vorbis:'Vorbis',maxmod:'Maxmod',jpeg:'JPEG',png:'PNG'};
-const KIND_RANK={speaker:0,stream:1,codec:2,other:3};
-const KIND_LBL={speaker:'Speaker',stream:'Stream',codec:'Codec'};
-const KIND_CLS={speaker:'bdg bdg-spk',stream:'bdg bdg-str',codec:'bdg bdg-cod',other:'bdg'};
+const KIND_RANK={speaker:0,stream:1,codec:2,artwork:3,other:4};
+const KIND_LBL={speaker:'Speaker',stream:'Stream',codec:'Codec',artwork:'Artwork'};
+const KIND_CLS={speaker:'bdg bdg-spk',stream:'bdg bdg-str',codec:'bdg bdg-cod',artwork:'bdg bdg-art',other:'bdg'};
 function modLabel(n){
   const s=n.toLowerCase().endsWith('.pmod')?n.slice(0,-5):n;
   return MOD_LBL[s.toLowerCase()]||s;
@@ -775,7 +778,7 @@ async function loadMods(){
   const items=(d.items&&d.items.length)?d.items.slice():(d.modules||[]).map(n=>({name:n,loaded:true,enabled:true,on_usb:false,speaker_proto:false,kind:'other'}));
   if(!items.length){ul.innerHTML='<li>None present</li>';return;}
   items.forEach(it=>{if(!it.kind)it.kind=it.speaker_proto?'speaker':'other';});
-  items.sort((a,b)=>(KIND_RANK[a.kind]??3)-(KIND_RANK[b.kind]??3)||modLabel(a.name).localeCompare(modLabel(b.name)));
+  items.sort((a,b)=>(KIND_RANK[a.kind]??4)-(KIND_RANK[b.kind]??4)||modLabel(a.name).localeCompare(modLabel(b.name)));
   for(const m of items){
     const li=document.createElement('li');
     const nm=document.createElement('span');

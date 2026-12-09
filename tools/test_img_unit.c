@@ -79,6 +79,29 @@ static void check_4quads(const uint16_t *fb, int tol, const char *label)
     check_quadrant_color(fb, 192, 192, 255, 255,   0, tol, label);
 }
 
+static void check_step_equivalence(const pmod_image_ops_t *ops, const uint8_t *raw, uint32_t flen,
+                                   const uint16_t *expected_fb, uint32_t scratch_sz, const char *label)
+{
+    assert(ops->ops_size >= sizeof(pmod_image_ops_t));
+    assert(ops->decode_begin != 0 && ops->decode_step != 0);
+    void *scratch2 = malloc(scratch_sz);
+    uint16_t *fb2  = (uint16_t *)malloc(256u * 256u * 2u);
+    assert(scratch2 != 0 && fb2 != 0);
+    assert(ops->decode_begin(raw, flen, fb2, 256u, 256u, scratch2, scratch_sz) == 0);
+    int steps = 0;
+    int rc;
+    while ((rc = ops->decode_step(scratch2)) > 0)
+        steps++;
+    assert(rc == 0);
+    assert(steps > 1);
+    if (memcmp(expected_fb, fb2, 256u * 256u * 2u) != 0) {
+        fprintf(stderr, "FAIL %s: incremental decode_step output differed from decode_rgb565\n", label);
+        abort();
+    }
+    free(fb2);
+    free(scratch2);
+}
+
 static void run_cmd(const char *cmd)
 {
     int rc = system(cmd);
@@ -138,6 +161,7 @@ int main(void)
         assert(png->probe(raw, flen) == 0);
         int rc = jpg->decode_rgb565(raw, flen, fb, 256u, 256u, scratch, scratch_sz);
         assert(rc == 0);
+        check_step_equivalence(jpg, raw, flen, fb, scratch_sz, jcases[i].name);
         if (!jcases[i].gray) {
             check_4quads(fb, 20, jcases[i].name);
         } else {
@@ -179,6 +203,7 @@ int main(void)
         assert(png->probe(raw, flen) == 1);
         assert(jpg->probe(raw, flen) == 0);
         assert(png->decode_rgb565(raw, flen, fb, 256u, 256u, scratch, scratch_sz) == 0);
+        check_step_equivalence(png, raw, flen, fb, scratch_sz, pcases[i][1]);
         check_4quads(fb, 10, pcases[i][1]);
         free(raw);
     }

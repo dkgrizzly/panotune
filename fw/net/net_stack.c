@@ -82,8 +82,8 @@ static tcp_listener_t g_listeners[NET_MAX_LISTENERS];
 static udp_bind_t     g_udp_binds[NET_MAX_UDP_BINDS];
 static tcp_sock_t     g_socks[NET_MAX_TCP_SOCKS];
 
-static uint8_t  g_rx_pkt[1600];
-static uint8_t  g_tx_pkt[1600];
+static uint8_t __attribute__((aligned(4))) g_rx_pkt[1600];
+static uint8_t __attribute__((aligned(4))) g_tx_pkt[1600];
 static uint16_t g_next_ephem = 49152u;
 static uint16_t g_ip_id      = 1u;
 static uint32_t g_isn_seed   = 0x2468ACE1u;
@@ -187,8 +187,71 @@ static void mem_cpy(void *dst, const void *src, uint32_t n)
 {
     uint8_t *d = (uint8_t *)dst;
     const uint8_t *s = (const uint8_t *)src;
-    for (uint32_t i = 0u; i < n; i++)
-        d[i] = s[i];
+    if (n >= 16u) {
+        while (((uintptr_t)d & 3u) != 0u) {
+            *d++ = *s++;
+            n--;
+        }
+        typedef uint32_t __attribute__((may_alias)) u32_a_t;
+        u32_a_t *dw = (u32_a_t *)d;
+        uint32_t s_off = (uint32_t)((uintptr_t)s & 3u);
+        if (s_off == 0u) {
+            const u32_a_t *sw = (const u32_a_t *)s;
+            while (n >= 4u) {
+                *dw++ = *sw++;
+                n -= 4u;
+            }
+            s = (const uint8_t *)sw;
+        } else {
+            uint32_t lead = 4u - s_off;
+            uint32_t w0 = 0u;
+            for (uint32_t k = 0u; k < lead; k++)
+                w0 |= ((uint32_t)s[k]) << ((s_off + k) * 8u);
+            const u32_a_t *sw = (const u32_a_t *)(s + lead);
+            uint32_t sbits = s_off * 8u;
+            uint32_t lbits = 32u - sbits;
+            while (n >= 8u) {
+                uint32_t w1 = *sw++;
+                *dw++ = (w0 >> sbits) | (w1 << lbits);
+                w0 = w1;
+                s += 4u;
+                n -= 4u;
+            }
+        }
+        d = (uint8_t *)dw;
+    }
+    while (n > 0u) {
+        *d++ = *s++;
+        n--;
+    }
+}
+
+static void ring_write_p2(uint8_t *ring, uint32_t size, uint32_t pos, const uint8_t *src, uint32_t n)
+{
+    if (n == 0u)
+        return;
+    uint32_t mask = size - 1u;
+    uint32_t off  = pos & mask;
+    uint32_t first = size - off;
+    if (first > n)
+        first = n;
+    mem_cpy(ring + off, src, first);
+    if (n > first)
+        mem_cpy(ring, src + first, n - first);
+}
+
+static void ring_read_p2(const uint8_t *ring, uint32_t size, uint32_t pos, uint8_t *dst, uint32_t n)
+{
+    if (n == 0u)
+        return;
+    uint32_t mask = size - 1u;
+    uint32_t off  = pos & mask;
+    uint32_t first = size - off;
+    if (first > n)
+        first = n;
+    mem_cpy(dst, ring + off, first);
+    if (n > first)
+        mem_cpy(dst + first, ring, n - first);
 }
 
 static void mem_set(void *dst, uint8_t v, uint32_t n)
@@ -218,6 +281,25 @@ uint32_t net_now_ms(void)
 
 static uint32_t csum_add(uint32_t sum, const uint8_t *buf, uint32_t len)
 {
+    if (((uintptr_t)buf & 1u) == 0u && len >= 8u) {
+        if (((uintptr_t)buf & 2u) != 0u) {
+            sum += rd16be(buf);
+            buf += 2u;
+            len -= 2u;
+        }
+        typedef uint32_t __attribute__((may_alias)) u32_a_t;
+        const u32_a_t *sw = (const u32_a_t *)buf;
+        uint32_t le_sum = 0u;
+        while (len >= 4u) {
+            uint32_t w = *sw++;
+            le_sum += (w & 0xFFFFu) + (w >> 16);
+            len -= 4u;
+        }
+        buf = (const uint8_t *)sw;
+        le_sum = (le_sum & 0xFFFFu) + (le_sum >> 16);
+        le_sum = (le_sum & 0xFFFFu) + (le_sum >> 16);
+        sum += ((le_sum & 0xFFu) << 8) | ((le_sum >> 8) & 0xFFu);
+    }
     uint32_t i = 0u;
     while (i + 1u < len) {
         sum += rd16be(buf + i);
@@ -270,8 +352,15 @@ static void ll_tx(const uint8_t *frame, uint32_t len)
     }
     uint32_t words = (len + 3u) >> 2;
     volatile uint32_t *dst = ETH_BUF_PTR;
-    for (uint32_t i = 0u; i < words; i++)
-        dst[i] = rd32le(frame + i * 4u);
+    if (((uintptr_t)frame & 3u) == 0u) {
+        typedef uint32_t __attribute__((may_alias)) u32_a_t;
+        const u32_a_t *sf = (const u32_a_t *)frame;
+        for (uint32_t i = 0u; i < words; i++)
+            dst[i] = sf[i];
+    } else {
+        for (uint32_t i = 0u; i < words; i++)
+            dst[i] = rd32le(frame + i * 4u);
+    }
     REG_ETH_TX_PUSH = len;
 #endif
 }
@@ -297,8 +386,15 @@ static int ll_rx(uint8_t *out, uint32_t *len_out)
     }
     volatile uint32_t *src = ETH_BUF_PTR;
     uint32_t words = (len + 3u) >> 2;
-    for (uint32_t i = 0u; i < words; i++)
-        wr32le(out + i * 4u, src[i]);
+    if (((uintptr_t)out & 3u) == 0u) {
+        typedef uint32_t __attribute__((may_alias)) u32_a_t;
+        u32_a_t *dout = (u32_a_t *)out;
+        for (uint32_t i = 0u; i < words; i++)
+            dout[i] = src[i];
+    } else {
+        for (uint32_t i = 0u; i < words; i++)
+            wr32le(out + i * 4u, src[i]);
+    }
     REG_ETH_RX_POP = 1u;
     *len_out = len;
     g_rx_cnt++;
@@ -1134,8 +1230,7 @@ static void tcp_flush_tx(tcp_sock_t *s)
         uint32_t avail = max_send - s->tx_sent;
         uint32_t chunk = (avail > TCP_MSS) ? TCP_MSS : avail;
         uint8_t tmp[TCP_MSS];
-        for (uint32_t i = 0u; i < chunk; i++)
-            tmp[i] = s->tx_buf[(s->tx_una + s->tx_sent + i) % NET_TCP_TX_SIZE];
+        ring_read_p2(s->tx_buf, NET_TCP_TX_SIZE, s->tx_una + s->tx_sent, tmp, chunk);
 
         uint32_t seq   = s->snd_una + s->tx_sent;
         uint8_t  flags = TCP_ACK | ((s->tx_sent + chunk == s->tx_len) ? TCP_PSH : 0u);
@@ -1307,7 +1402,7 @@ static void tcp_rx(uint32_t src_ip, const uint8_t *seg, uint32_t len)
         if (adv > 0 && (uint32_t)adv <= s->tx_len) {
             uint32_t uadv = (uint32_t)adv;
             s->snd_una   += uadv;
-            s->tx_una     = (s->tx_una + uadv) % NET_TCP_TX_SIZE;
+            s->tx_una     = (s->tx_una + uadv) & (NET_TCP_TX_SIZE - 1u);
             s->tx_len    -= uadv;
             s->tx_sent    = (s->tx_sent > uadv) ? (s->tx_sent - uadv) : 0u;
             s->retries    = 0u;
@@ -1335,8 +1430,7 @@ static void tcp_rx(uint32_t src_ip, const uint8_t *seg, uint32_t len)
             uint32_t n2       = pay_len - skip;
             uint32_t rfree    = NET_TCP_RX_SIZE - s->rx_len;
             uint32_t take     = (n2 < rfree) ? n2 : rfree;
-            for (uint32_t i = 0u; i < take; i++)
-                s->rx_buf[(s->rx_head + s->rx_len + i) % NET_TCP_RX_SIZE] = p2[i];
+            ring_write_p2(s->rx_buf, NET_TCP_RX_SIZE, s->rx_head + s->rx_len, p2, take);
             s->rx_len  += take;
             s->rcv_nxt += take;
             need_ack    = 1;
@@ -1405,8 +1499,7 @@ static void tcp_timers(void)
             } else if (s->tx_len > 0u) {
                 uint32_t chunk = (s->tx_len > TCP_MSS) ? TCP_MSS : s->tx_len;
                 uint8_t tmp[TCP_MSS];
-                for (uint32_t j = 0u; j < chunk; j++)
-                    tmp[j] = s->tx_buf[(s->tx_una + j) % NET_TCP_TX_SIZE];
+                ring_read_p2(s->tx_buf, NET_TCP_TX_SIZE, s->tx_una, tmp, chunk);
                 tcp_send_seg(s, TCP_ACK | TCP_PSH, s->snd_una, tmp, chunk);
             } else if (s->fin_sent) {
                 tcp_send_seg(s, TCP_FIN | TCP_ACK, s->snd_nxt - 1u, 0, 0u);
@@ -1709,8 +1802,7 @@ int net_tcp_send(int sock_id, const void *data, uint32_t len)
     uint32_t free_sp = NET_TCP_TX_SIZE - s->tx_len;
     uint32_t take    = (len < free_sp) ? len : free_sp;
     const uint8_t *src = (const uint8_t *)data;
-    for (uint32_t i = 0u; i < take; i++)
-        s->tx_buf[(s->tx_una + s->tx_len + i) % NET_TCP_TX_SIZE] = src[i];
+    ring_write_p2(s->tx_buf, NET_TCP_TX_SIZE, s->tx_una + s->tx_len, src, take);
     s->tx_len += take;
     tcp_flush_tx(s);
     return (int)take;
@@ -1723,9 +1815,8 @@ int net_tcp_recv(int sock_id, void *out, uint32_t max_len)
         return 0;
     uint32_t take = (s->rx_len < max_len) ? s->rx_len : max_len;
     uint8_t *dst  = (uint8_t *)out;
-    for (uint32_t i = 0u; i < take; i++)
-        dst[i] = s->rx_buf[(s->rx_head + i) % NET_TCP_RX_SIZE];
-    s->rx_head = (s->rx_head + take) % NET_TCP_RX_SIZE;
+    ring_read_p2(s->rx_buf, NET_TCP_RX_SIZE, s->rx_head, dst, take);
+    s->rx_head = (s->rx_head + take) & (NET_TCP_RX_SIZE - 1u);
     s->rx_len -= take;
     uint16_t new_wnd = tcp_adv_wnd(s);
     if (s->state == TCP_ESTABLISHED &&
@@ -1743,8 +1834,7 @@ int net_tcp_peek(int sock_id, void *out, uint32_t max_len)
         return 0;
     uint32_t take = (s->rx_len < max_len) ? s->rx_len : max_len;
     uint8_t *dst  = (uint8_t *)out;
-    for (uint32_t i = 0u; i < take; i++)
-        dst[i] = s->rx_buf[(s->rx_head + i) % NET_TCP_RX_SIZE];
+    ring_read_p2(s->rx_buf, NET_TCP_RX_SIZE, s->rx_head, dst, take);
     return (int)take;
 }
 

@@ -32,10 +32,14 @@ typedef enum {
 static const pmod_kernel_api_t *g_api = 0;
 
 static slim_state_t     g_sstate    = SLIM_IDLE;
+#define SLIM_RX_SIZE 2048u
+#define SLIM_RX_MASK (SLIM_RX_SIZE - 1u)
+
 static int              g_ctrl_sock = -1;
 static uint32_t         g_ctrl_ip   = 0u;
 static uint16_t         g_ctrl_port = 3483u;
-static uint8_t          g_rx_buf[2048];
+static uint8_t          g_rx_buf[SLIM_RX_SIZE];
+static uint32_t         g_rx_head   = 0u;
 static uint32_t         g_rx_len    = 0u;
 static uint32_t         g_next_stmt = 0u;
 
@@ -337,6 +341,8 @@ static void slim_stop(void)
     }
     g_sstate    = SLIM_IDLE;
     g_str_state = SSTR_NONE;
+    g_rx_head   = 0u;
+    g_rx_len    = 0u;
 }
 
 static int slim_start(const char *arg)
@@ -370,6 +376,7 @@ static int slim_start(const char *arg)
         return -3;
     g_ctrl_ip   = ip;
     g_ctrl_port = port;
+    g_rx_head   = 0u;
     g_rx_len    = 0u;
     g_ctrl_sock = g_api->net_tcp_connect(ip, g_ctrl_port);
     if (g_ctrl_sock < 0)
@@ -453,6 +460,22 @@ static void poll_stream_sock(void)
     }
 }
 
+static inline uint8_t slim_rx_peek(uint32_t off)
+{
+    return g_rx_buf[(g_rx_head + off) & SLIM_RX_MASK];
+}
+
+static void slim_rx_consume(uint32_t n)
+{
+    if (n >= g_rx_len) {
+        g_rx_head = 0u;
+        g_rx_len  = 0u;
+        return;
+    }
+    g_rx_head = (g_rx_head + n) & SLIM_RX_MASK;
+    g_rx_len -= n;
+}
+
 static void slim_poll(void)
 {
     if (!g_api || g_sstate == SLIM_IDLE || g_ctrl_sock < 0)
@@ -477,29 +500,37 @@ static void slim_poll(void)
         return;
     }
 
-    while (g_rx_len < sizeof(g_rx_buf) && g_api->net_tcp_avail(g_ctrl_sock) > 0u) {
-        int n = g_api->net_tcp_recv(g_ctrl_sock, g_rx_buf + g_rx_len, sizeof(g_rx_buf) - g_rx_len);
+    while (g_rx_len < SLIM_RX_SIZE && g_api->net_tcp_avail(g_ctrl_sock) > 0u) {
+        uint32_t wr_pos = (g_rx_head + g_rx_len) & SLIM_RX_MASK;
+        uint32_t free_sp = SLIM_RX_SIZE - g_rx_len;
+        uint32_t contig  = SLIM_RX_SIZE - wr_pos;
+        uint32_t want    = (free_sp < contig) ? free_sp : contig;
+        int n = g_api->net_tcp_recv(g_ctrl_sock, g_rx_buf + wr_pos, want);
         if (n <= 0) break;
         g_rx_len += (uint32_t)n;
     }
 
-    uint32_t pos = 0u;
-    while (pos + 6u <= g_rx_len) {
-        uint16_t flen = rd16be(g_rx_buf + pos);
-        if (flen < 4u || flen > sizeof(g_rx_buf) - 2u) {
-            pos = g_rx_len;
+    while (g_rx_len >= 6u) {
+        uint16_t flen = ((uint16_t)slim_rx_peek(0u) << 8) | slim_rx_peek(1u);
+        if (flen < 4u || flen > SLIM_RX_SIZE - 2u) {
+            slim_rx_consume(g_rx_len);
             break;
         }
-        if (pos + 2u + flen > g_rx_len)
+        if (2u + (uint32_t)flen > g_rx_len)
             break;
-        handle_ctrl_frame(g_rx_buf + pos + 2u, g_rx_buf + pos + 6u, flen - 4u);
-        pos += 2u + flen;
-    }
-    if (pos > 0u) {
-        uint32_t rem = g_rx_len - pos;
-        for (uint32_t i = 0u; i < rem; i++)
-            g_rx_buf[i] = g_rx_buf[pos + i];
-        g_rx_len = rem;
+        uint32_t f_off = (g_rx_head + 2u) & SLIM_RX_MASK;
+        if (f_off + flen <= SLIM_RX_SIZE) {
+            handle_ctrl_frame(g_rx_buf + f_off, g_rx_buf + f_off + 4u, (uint32_t)flen - 4u);
+        } else {
+            uint8_t tmp[SLIM_RX_SIZE];
+            uint32_t first = SLIM_RX_SIZE - f_off;
+            for (uint32_t i = 0u; i < first; i++)
+                tmp[i] = g_rx_buf[f_off + i];
+            for (uint32_t i = 0u; i < (uint32_t)flen - first; i++)
+                tmp[first + i] = g_rx_buf[i];
+            handle_ctrl_frame(tmp, tmp + 4u, (uint32_t)flen - 4u);
+        }
+        slim_rx_consume(2u + (uint32_t)flen);
     }
 
     poll_stream_sock();

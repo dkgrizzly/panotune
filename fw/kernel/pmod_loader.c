@@ -1070,18 +1070,74 @@ int pmod_image_has(const pmod_mgr_t *mgr, const char *name)
     return 0;
 }
 
+const pmod_image_ops_t *pmod_image_find(const pmod_mgr_t *mgr, const uint8_t *data, uint32_t len)
+{
+    if (!mgr || !data || len == 0u)
+        return 0;
+    for (int i = 0; i < (int)PMOD_MAX_IMAGES; i++) {
+        const pmod_image_entry_t *ie = &mgr->images[i];
+        if (!ie->active || !ie->ops || !ie->ops->probe)
+            continue;
+        if (ie->ops->probe(data, len))
+            return ie->ops;
+    }
+    return 0;
+}
+
+int pmod_image_ops_valid(const pmod_mgr_t *mgr, const pmod_image_ops_t *ops)
+{
+    if (!mgr || !ops)
+        return 0;
+    for (int i = 0; i < (int)PMOD_MAX_IMAGES; i++) {
+        const pmod_image_entry_t *ie = &mgr->images[i];
+        if (ie->active && ie->ops == ops)
+            return 1;
+    }
+    return 0;
+}
+
 int pmod_image_decode(const pmod_mgr_t *mgr, const uint8_t *data, uint32_t len,
                       uint16_t *out_rgb565, uint32_t target_w, uint32_t target_h,
                       void *scratch, uint32_t scratch_size)
 {
     if (!mgr || !data || len == 0u || !out_rgb565 || target_w == 0u || target_h == 0u)
         return -1;
-    for (int i = 0; i < (int)PMOD_MAX_IMAGES; i++) {
-        const pmod_image_entry_t *ie = &mgr->images[i];
-        if (!ie->active || !ie->ops || !ie->ops->probe || !ie->ops->decode_rgb565)
-            continue;
-        if (ie->ops->probe(data, len))
-            return ie->ops->decode_rgb565(data, len, out_rgb565, target_w, target_h, scratch, scratch_size);
+    const pmod_image_ops_t *ops = pmod_image_find(mgr, data, len);
+    if (!ops || !ops->decode_rgb565)
+        return -2;
+    return ops->decode_rgb565(data, len, out_rgb565, target_w, target_h, scratch, scratch_size);
+}
+
+int pmod_image_begin(const pmod_mgr_t *mgr, const uint8_t *data, uint32_t len,
+                     uint16_t *out_rgb565, uint32_t target_w, uint32_t target_h,
+                     void *scratch, uint32_t scratch_size,
+                     const pmod_image_ops_t **ops_out)
+{
+    if (ops_out)
+        *ops_out = 0;
+    if (!mgr || !data || len == 0u || !out_rgb565 || target_w == 0u || target_h == 0u)
+        return -1;
+    const pmod_image_ops_t *ops = pmod_image_find(mgr, data, len);
+    if (!ops)
+        return -2;
+    if (ops->ops_size >= (uint32_t)sizeof(pmod_image_ops_t) && ops->decode_begin && ops->decode_step) {
+        int rc = ops->decode_begin(data, len, out_rgb565, target_w, target_h, scratch, scratch_size);
+        if (rc != 0)
+            return (rc < 0) ? rc : -3;
+        if (ops_out)
+            *ops_out = ops;
+        return 1;
     }
-    return -2;
+    if (!ops->decode_rgb565)
+        return -2;
+    return ops->decode_rgb565(data, len, out_rgb565, target_w, target_h, scratch, scratch_size);
+}
+
+int pmod_image_step(const pmod_mgr_t *mgr, const pmod_image_ops_t *ops, void *scratch)
+{
+    if (!mgr || !scratch || !pmod_image_ops_valid(mgr, ops))
+        return -3;
+    if (ops->ops_size < (uint32_t)sizeof(pmod_image_ops_t) || !ops->decode_step)
+        return -4;
+    return ops->decode_step(scratch);
 }

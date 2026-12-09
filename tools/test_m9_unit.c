@@ -169,7 +169,7 @@ static void test_kalman_convergence(void)
 // Mock Kernel API for sendspin_pmod End-to-End Test
 // -----------------------------------------------------------------------------
 static const pmod_proto_ops_t *m_proto = 0;
-static uint8_t  m_rx_buf[32768];
+static uint8_t  m_rx_buf[524288];
 static uint32_t m_rx_len = 0u;
 static uint8_t  m_tx_buf[32768];
 static uint32_t m_tx_len = 0u;
@@ -188,6 +188,7 @@ static int      m_art_calls = 0;
 static int      m_art_clears = 0;
 static uint8_t  m_art_last[512];
 static uint32_t m_art_len = 0u;
+static uint32_t m_art_full_len = 0u;
 
 static void mock_log(const char *s) { (void)s; }
 static uint32_t mock_time_us(void) { return (uint32_t)m_time_us; }
@@ -276,8 +277,10 @@ static int mock_art_decode(const uint8_t *data, uint32_t len)
     if (!data || len == 0u) {
         m_art_clears++;
         m_art_len = 0u;
+        m_art_full_len = 0u;
         return 0;
     }
+    m_art_full_len = len;
     m_art_len = (len < sizeof(m_art_last)) ? len : (uint32_t)sizeof(m_art_last);
     memcpy(m_art_last, data, m_art_len);
     return 0;
@@ -552,6 +555,35 @@ static void test_sendspin_plaintext_music_assistant(void)
     push_ws_frame_to_rx(0x02u, clr, sizeof(clr));
     m_proto->poll();
     assert(m_art_clears == 1);
+
+    /* Burst test: start stream, queue 60x4096B PCM frames + 40KB artwork frame to exercise RX cursor wrap/compact */
+    const char *ss = "{\"type\":\"stream/start\",\"payload\":{\"player\":{\"codec\":\"pcm\",\"sample_rate\":44100,\"channels\":2,\"bit_depth\":16}}}";
+    push_ws_frame_to_rx(0x01u, (const uint8_t *)ss, (uint32_t)strlen(ss));
+    m_proto->poll();
+
+    m_pushed_len = 0u;
+    static uint8_t a_frm[9u + 4096u];
+    memset(a_frm, 0, sizeof(a_frm));
+    a_frm[0] = 0x04u;
+    for (int i = 0; i < 60; i++) {
+        a_frm[9] = (uint8_t)i;
+        push_ws_frame_to_rx(0x02u, a_frm, sizeof(a_frm));
+    }
+    static uint8_t big_art[9u + 40960u];
+    memset(big_art, 0x5Au, sizeof(big_art));
+    big_art[0] = 0x08u;
+    big_art[9] = 0xFFu; big_art[10] = 0xD8u; big_art[11] = 0xFFu;
+    push_ws_frame_to_rx(0x02u, big_art, sizeof(big_art));
+
+    int spins = 0;
+    while (m_rx_len > 0u && spins < 200) {
+        m_proto->poll();
+        spins++;
+    }
+    assert(m_rx_len == 0u);
+    assert(m_pushed_len == 60u * 4096u);
+    assert(m_art_calls == 3 && m_art_full_len == 40960u);
+    assert(m_art_last[0] == 0xFFu && m_art_last[1] == 0xD8u && m_art_last[2] == 0xFFu);
 
     sendspin_pmod_exit();
 

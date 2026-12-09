@@ -70,6 +70,12 @@ typedef struct {
     int (*decode_rgb565)(const uint8_t *data, uint32_t len,
                          uint16_t *out_rgb565, uint32_t target_w, uint32_t target_h,
                          void *scratch, uint32_t scratch_size);
+    uint32_t ops_size;
+    int (*decode_begin)(const uint8_t *data, uint32_t len,
+                        uint16_t *out_rgb565, uint32_t target_w, uint32_t target_h,
+                        void *scratch, uint32_t scratch_size);
+    /* Returns 1 if more steps remain, 0 on completion, <0 on error */
+    int (*decode_step)(void *scratch);
 } pmod_image_ops_t;
 
 typedef struct {
@@ -239,8 +245,15 @@ const pmod_codec_ops_t *pmod_codec_probe(const pmod_mgr_t *mgr, const uint8_t *h
 int  pmod_has_codec(const pmod_mgr_t *mgr, const char *name_or_fourcc);
 uint32_t pmod_codec_list_exts(const pmod_mgr_t *mgr, char *out, uint32_t max_len);
 int  pmod_image_has(const pmod_mgr_t *mgr, const char *name);
+const pmod_image_ops_t *pmod_image_find(const pmod_mgr_t *mgr, const uint8_t *data, uint32_t len);
+int  pmod_image_ops_valid(const pmod_mgr_t *mgr, const pmod_image_ops_t *ops);
 int  pmod_image_decode(const pmod_mgr_t *mgr, const uint8_t *data, uint32_t len,
                        uint16_t *out_rgb565, uint32_t target_w, uint32_t target_h,
                        void *scratch, uint32_t scratch_size);
+int  pmod_image_begin(const pmod_mgr_t *mgr, const uint8_t *data, uint32_t len,
+                      uint16_t *out_rgb565, uint32_t target_w, uint32_t target_h,
+                      void *scratch, uint32_t scratch_size,
+                      const pmod_image_ops_t **ops_out);
+int  pmod_image_step(const pmod_mgr_t *mgr, const pmod_image_ops_t *ops, void *scratch);
 
 #endif
