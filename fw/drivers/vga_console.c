@@ -32,9 +32,67 @@ static const uint8_t g_rbar_glyphs[7] = {
     0x0Du, 0x0Eu, 0x0Fu, 0x1Au, 0x1Bu, 0x1Cu, 0x1Du
 };
 
+enum {
+    PAL_BG       = 0u,
+    PAL_HDR_BG   = 1u,
+    PAL_HDR_FG   = 2u,
+    PAL_HDR_LBL  = 3u,
+    PAL_BORDER   = 4u,
+    PAL_LABEL    = 5u,
+    PAL_VALUE    = 6u,
+    PAL_TITLE    = 7u,
+    PAL_ARTIST   = 8u,
+    PAL_DIM      = 9u,
+    PAL_GREEN    = 10u,
+    PAL_PAUSE    = 11u,
+    PAL_TRACK    = 12u,
+    PAL_VU_T     = 13u,
+    PAL_VU_B     = 14u,
+    PAL_MAC_TEXT = 15u,
+    PAL_USB_OK   = 16u,
+    PAL_USB_NO   = 17u,
+    PAL_VU_GREEN = 18u,
+    PAL_VU_AMBER = 19u,
+    PAL_VU_RED   = 20u,
+    PAL_VU_PEAK  = 21u,
+    PAL_BASE_CNT = 22u
+};
+
+static const uint32_t g_pal_base_rgb888[PAL_BASE_CNT] = {
+    0x001122u, /* PAL_BG */
+    0x003355u, /* PAL_HDR_BG */
+    0xFFFFFFu, /* PAL_HDR_FG */
+    0x77CCFFu, /* PAL_HDR_LBL */
+    0x335577u, /* PAL_BORDER */
+    0x55CCFFu, /* PAL_LABEL */
+    0xEEEEFFu, /* PAL_VALUE */
+    0xFFD24Cu, /* PAL_TITLE */
+    0xBBFFFFu, /* PAL_ARTIST */
+    0x7788AAu, /* PAL_DIM */
+    0x33EE77u, /* PAL_GREEN */
+    0xFFBB22u, /* PAL_PAUSE */
+    0x223355u, /* PAL_TRACK */
+    0xFFD24Cu, /* PAL_VU_T */
+    0x66BBFFu, /* PAL_VU_B */
+    0xDDDDDDu, /* PAL_MAC_TEXT */
+    0x44FF77u, /* PAL_USB_OK */
+    0xFF4444u, /* PAL_USB_NO */
+    0x22EE66u, /* PAL_VU_GREEN */
+    0xFFBB22u, /* PAL_VU_AMBER */
+    0xFF4444u, /* PAL_VU_RED */
+    0xFFFFFFu  /* PAL_VU_PEAK */
+};
+
+static const uint8_t g_pal_theme_slots[13] = {
+    PAL_BG, PAL_HDR_BG, PAL_HDR_LBL, PAL_BORDER, PAL_LABEL,
+    PAL_TITLE, PAL_ARTIST, PAL_DIM, PAL_GREEN, PAL_PAUSE,
+    PAL_TRACK, PAL_VU_T, PAL_VU_B
+};
+
 static int      g_vga_mode         = VGA_MODE_AUTO;
 static int      g_vga_vu_mode      = VGA_VU_MODE_FULL;
 static int      g_vga_led_theme    = 0;
+static int      g_vga_hw_pal       = 0;
 static int      g_vga_ddc_ok       = 0;
 static int      g_vga_enabled      = 0;
 static int      g_vga_spr_en       = 1;
@@ -43,6 +101,7 @@ static int      g_vga_meta_dirty   = 1;
 static uint32_t g_vga_meta_hash    = 0u;
 static uint32_t g_vga_art_rev      = 0u;
 static uint32_t g_vga_page         = 0u;
+static uint16_t g_last_pal_hue     = 0xFFFFu;
 static uint16_t g_peak_hold_l      = 0u;
 static uint16_t g_peak_hold_r      = 0u;
 static uint8_t  g_peak_decay_l     = 0u;
@@ -166,12 +225,47 @@ static void vga_apply_ctrl(void)
     } else if (g_vga_mode == VGA_MODE_ON || (g_vga_mode == VGA_MODE_AUTO && g_vga_ddc_ok)) {
         g_vga_enabled    = 1;
         REG_VGA_SPR_CTRL = g_vga_spr_en ? (VGA_SPR_EN | (g_vga_spr_2x ? VGA_SPR_2X : 0u)) : 0u;
-        REG_VGA_CTRL     = VGA_CTRL_EN;
+        REG_VGA_CTRL     = VGA_CTRL_EN | (g_vga_hw_pal ? VGA_CTRL_PAL_EN : 0u);
     } else {
         g_vga_enabled    = 0;
         REG_VGA_SPR_CTRL = 0u;
         REG_VGA_CTRL     = 0u;
     }
+}
+
+static void vga_init_palette(void)
+{
+    volatile uint32_t *pal = (volatile uint32_t *)VGA_PAL_BASE;
+    for (uint32_t i = 0u; i < PAL_BASE_CNT; i++)
+        pal[i] = g_pal_base_rgb888[i];
+    for (uint32_t i = PAL_BASE_CNT; i < 32u; i++)
+        pal[i] = 0u;
+    uint32_t idx = 32u;
+    for (uint32_t r = 0u; r < 6u; r++) {
+        uint32_t r8 = r * 51u;
+        for (uint32_t g = 0u; g < 6u; g++) {
+            uint32_t g8 = g * 51u;
+            for (uint32_t b = 0u; b < 6u; b++) {
+                uint32_t b8 = b * 51u;
+                pal[idx++] = (r8 << 16) | (g8 << 8) | b8;
+            }
+        }
+    }
+    for (uint32_t i = 0u; i < 8u; i++) {
+        uint32_t v = (i == 7u) ? 255u : (16u + i * 34u);
+        pal[248u + i] = (v << 16) | (v << 8) | v;
+    }
+    g_last_pal_hue = 0u;
+}
+
+static void vga_apply_theme_palette(uint16_t hue_shift)
+{
+    volatile uint32_t *pal = (volatile uint32_t *)VGA_PAL_BASE;
+    for (uint32_t i = 0u; i < (uint32_t)sizeof(g_pal_theme_slots); i++) {
+        uint8_t slot = g_pal_theme_slots[i];
+        pal[slot] = vga_rotate_rgb888(g_pal_base_rgb888[slot], hue_shift);
+    }
+    g_last_pal_hue = hue_shift;
 }
 
 static inline uint16_t vga_pack_rgb565(uint32_t r8, uint32_t g8, uint32_t b8)
@@ -308,9 +402,19 @@ void vga_init(void)
     g_vga_page       = 0u;
     g_vga_meta_dirty = 1;
 
+    REG_VGA_CTRL     = VGA_CTRL_PAL_EN;
+    g_vga_hw_pal     = (REG_VGA_CTRL & VGA_CTRL_PAL_EN) ? 1 : 0;
+    REG_VGA_CTRL     = 0u;
+
     vga_upload_font();
-    vga_clear_page(VGA_FB_PAGE0_UNCACHED, 0xCCDu, 0x012u);
-    vga_clear_page(VGA_FB_PAGE1_UNCACHED, 0xCCDu, 0x012u);
+    if (g_vga_hw_pal) {
+        vga_init_palette();
+        vga_clear_page(VGA_FB_PAGE0_UNCACHED, PAL_VALUE, PAL_BG);
+        vga_clear_page(VGA_FB_PAGE1_UNCACHED, PAL_VALUE, PAL_BG);
+    } else {
+        vga_clear_page(VGA_FB_PAGE0_UNCACHED, 0xCCDu, 0x012u);
+        vga_clear_page(VGA_FB_PAGE1_UNCACHED, 0xCCDu, 0x012u);
+    }
     vga_render_default_art();
 
     g_vga_mode = VGA_MODE_AUTO;
@@ -352,8 +456,11 @@ void vga_set_led_theme(int en)
 {
     int nv = en ? 1 : 0;
     if (g_vga_led_theme != nv) {
-        g_vga_led_theme  = nv;
-        g_vga_meta_dirty = 1;
+        g_vga_led_theme = nv;
+        if (g_vga_hw_pal)
+            g_last_pal_hue = 0xFFFFu;
+        else
+            g_vga_meta_dirty = 1;
     }
 }
 
@@ -362,28 +469,45 @@ int vga_get_led_theme(void)
     return g_vga_led_theme;
 }
 
-uint16_t vga_rotate_rgb444(uint16_t rgb444, uint16_t hue_shift)
+int vga_has_hw_pal(void)
 {
+    return g_vga_hw_pal;
+}
+
+void vga_sync_led_palette(uint16_t led_hue, uint8_t led_hue_valid)
+{
+    if (!g_vga_hw_pal || !g_vga_enabled || g_vga_mode == VGA_MODE_BARS)
+        return;
+    uint16_t hue_shift = 0u;
+    if (g_vga_led_theme && led_hue_valid)
+        hue_shift = (uint16_t)(((uint32_t)led_hue + 1536u - 875u) % 1536u);
+    if (hue_shift != g_last_pal_hue)
+        vga_apply_theme_palette(hue_shift);
+}
+
+uint32_t vga_rotate_rgb888(uint32_t rgb888, uint16_t hue_shift)
+{
+    uint32_t base = rgb888 & 0xFFFFFFu;
     hue_shift = (uint16_t)(hue_shift % 1536u);
     if (hue_shift == 0u)
-        return rgb444;
+        return base;
 
-    uint32_t r = ((rgb444 >> 8) & 0xFu) * 17u;
-    uint32_t g = ((rgb444 >> 4) & 0xFu) * 17u;
-    uint32_t b = (rgb444 & 0xFu) * 17u;
+    uint32_t r = (base >> 16) & 0xFFu;
+    uint32_t g = (base >> 8) & 0xFFu;
+    uint32_t b = base & 0xFFu;
 
     uint32_t cmax  = (r > g) ? ((r > b) ? r : b) : ((g > b) ? g : b);
     uint32_t cmin  = (r < g) ? ((r < b) ? r : b) : ((g < b) ? g : b);
     uint32_t delta = cmax - cmin;
     if (delta == 0u)
-        return rgb444;
+        return base;
 
     uint32_t sum   = cmax + cmin;
     uint32_t l     = sum >> 1;
     uint32_t denom = (sum <= 255u) ? sum : (510u - sum);
     uint32_t s     = denom ? ((delta * 255u + (denom >> 1)) / denom) : 0u;
     if (s > 255u) s = 255u;
-    if (s == 0u) return rgb444;
+    if (s == 0u) return base;
 
     int32_t h;
     if (cmax == r)
@@ -418,9 +542,18 @@ uint16_t vga_rotate_rgb444(uint16_t rgb444, uint16_t hue_shift)
     if (go < 0) go = 0; else if (go > 255) go = 255;
     if (bo < 0) bo = 0; else if (bo > 255) bo = 255;
 
-    uint32_t r4 = ((uint32_t)ro + 8u) / 17u;
-    uint32_t g4 = ((uint32_t)go + 8u) / 17u;
-    uint32_t b4 = ((uint32_t)bo + 8u) / 17u;
+    return ((uint32_t)ro << 16) | ((uint32_t)go << 8) | (uint32_t)bo;
+}
+
+uint16_t vga_rotate_rgb444(uint16_t rgb444, uint16_t hue_shift)
+{
+    uint32_t r8 = ((rgb444 >> 8) & 0xFu) * 17u;
+    uint32_t g8 = ((rgb444 >> 4) & 0xFu) * 17u;
+    uint32_t b8 = (rgb444 & 0xFu) * 17u;
+    uint32_t rot = vga_rotate_rgb888((r8 << 16) | (g8 << 8) | b8, hue_shift);
+    uint32_t r4 = (((rot >> 16) & 0xFFu) + 8u) / 17u;
+    uint32_t g4 = (((rot >> 8) & 0xFFu) + 8u) / 17u;
+    uint32_t b4 = ((rot & 0xFFu) + 8u) / 17u;
     if (r4 > 15u) r4 = 15u;
     if (g4 > 15u) g4 = 15u;
     if (b4 > 15u) b4 = 15u;
@@ -634,14 +767,19 @@ static void fb_draw_vu_bar_common(volatile uint32_t *fb, uint32_t row, uint32_t 
     if (hold_col >= width_cols)
         hold_col = width_cols - 1u;
 
+    const uint16_t vu_green = g_vga_hw_pal ? (uint16_t)PAL_VU_GREEN : 0x2E6u;
+    const uint16_t vu_amber = g_vga_hw_pal ? (uint16_t)PAL_VU_AMBER : 0xFB2u;
+    const uint16_t vu_red   = g_vga_hw_pal ? (uint16_t)PAL_VU_RED   : 0xF44u;
+    const uint16_t vu_peak  = g_vga_hw_pal ? (uint16_t)PAL_VU_PEAK  : 0xFFFu;
+
     for (uint32_t i = 0u; i < width_cols; i++) {
         uint16_t col_fg;
         if (i < (width_cols * 65u) / 100u)
-            col_fg = 0x2E6u; /* Emerald green */
+            col_fg = vu_green; /* Emerald green */
         else if (i < (width_cols * 85u) / 100u)
-            col_fg = 0xFB2u; /* Amber */
+            col_fg = vu_amber; /* Amber */
         else
-            col_fg = 0xF44u; /* Red */
+            col_fg = vu_red;   /* Red */
 
         uint32_t x = rev ? (col + (width_cols - 1u - i)) : (col + i);
         uint32_t rem = (scaled > (i * 8u)) ? (scaled - (i * 8u)) : 0u;
@@ -651,7 +789,7 @@ static void fb_draw_vu_bar_common(volatile uint32_t *fb, uint32_t row, uint32_t 
             uint8_t gl = rev ? g_rbar_glyphs[rem - 1u] : (uint8_t)(VGA_GLYPH_BAR1 + rem - 1u);
             fb[row * VGA_COLS + x] = vga_cell(col_fg, bg, 0u, gl);
         } else if (hold_peak > 400u && i == hold_col) {
-            fb[row * VGA_COLS + x] = vga_cell(0xFFFu, bg, 0u, VGA_GLYPH_PEAK);
+            fb[row * VGA_COLS + x] = vga_cell(vu_peak, bg, 0u, VGA_GLYPH_PEAK);
         } else {
             fb[row * VGA_COLS + x] = vga_cell(track_fg, bg, 0u, VGA_GLYPH_TRACK);
         }
@@ -712,27 +850,32 @@ void vga_render_ui(const vga_ui_state_t *st)
         return;
 
     uint16_t hue_shift = 0u;
-    if (g_vga_led_theme && st->led_hue_valid) {
+    if (g_vga_hw_pal) {
+        vga_sync_led_palette(st->led_hue, st->led_hue_valid);
+    } else if (g_vga_led_theme && st->led_hue_valid) {
         uint32_t raw  = ((uint32_t)st->led_hue + 1536u - 875u) % 1536u;
         uint32_t step = ((raw + 8u) / 16u) % 96u;
         hue_shift = (uint16_t)(step * 16u);
     }
 
-    const uint16_t C_BG       = vga_rotate_rgb444(0x012u, hue_shift); /* Deep midnight navy base */
-    const uint16_t C_HDR_BG   = vga_rotate_rgb444(0x035u, hue_shift); /* Slate teal header base */
-    const uint16_t C_HDR_FG   = 0xFFFu;
-    const uint16_t C_HDR_LBL  = vga_rotate_rgb444(0x7CFu, hue_shift);
-    const uint16_t C_BORDER   = vga_rotate_rgb444(0x357u, hue_shift);
-    const uint16_t C_LABEL    = vga_rotate_rgb444(0x5CFu, hue_shift); /* Cyan label base */
-    const uint16_t C_VALUE    = 0xEEFu;
-    const uint16_t C_TITLE    = vga_rotate_rgb444(0xFD4u, hue_shift); /* Warm gold base */
-    const uint16_t C_ARTIST   = vga_rotate_rgb444(0xBFFu, hue_shift);
-    const uint16_t C_DIM      = vga_rotate_rgb444(0x78Au, hue_shift);
-    const uint16_t C_GREEN    = vga_rotate_rgb444(0x3E7u, hue_shift);
-    const uint16_t C_PAUSE    = vga_rotate_rgb444(0xFB2u, hue_shift);
-    const uint16_t C_TRACK    = vga_rotate_rgb444(0x235u, hue_shift);
-    const uint16_t C_VU_T     = vga_rotate_rgb444(0xFD4u, hue_shift);
-    const uint16_t C_VU_B     = vga_rotate_rgb444(0x6BFu, hue_shift);
+    const uint16_t C_BG       = g_vga_hw_pal ? (uint16_t)PAL_BG       : vga_rotate_rgb444(0x012u, hue_shift);
+    const uint16_t C_HDR_BG   = g_vga_hw_pal ? (uint16_t)PAL_HDR_BG   : vga_rotate_rgb444(0x035u, hue_shift);
+    const uint16_t C_HDR_FG   = g_vga_hw_pal ? (uint16_t)PAL_HDR_FG   : 0xFFFu;
+    const uint16_t C_HDR_LBL  = g_vga_hw_pal ? (uint16_t)PAL_HDR_LBL  : vga_rotate_rgb444(0x7CFu, hue_shift);
+    const uint16_t C_BORDER   = g_vga_hw_pal ? (uint16_t)PAL_BORDER   : vga_rotate_rgb444(0x357u, hue_shift);
+    const uint16_t C_LABEL    = g_vga_hw_pal ? (uint16_t)PAL_LABEL    : vga_rotate_rgb444(0x5CFu, hue_shift);
+    const uint16_t C_VALUE    = g_vga_hw_pal ? (uint16_t)PAL_VALUE    : 0xEEFu;
+    const uint16_t C_TITLE    = g_vga_hw_pal ? (uint16_t)PAL_TITLE    : vga_rotate_rgb444(0xFD4u, hue_shift);
+    const uint16_t C_ARTIST   = g_vga_hw_pal ? (uint16_t)PAL_ARTIST   : vga_rotate_rgb444(0xBFFu, hue_shift);
+    const uint16_t C_DIM      = g_vga_hw_pal ? (uint16_t)PAL_DIM      : vga_rotate_rgb444(0x78Au, hue_shift);
+    const uint16_t C_GREEN    = g_vga_hw_pal ? (uint16_t)PAL_GREEN    : vga_rotate_rgb444(0x3E7u, hue_shift);
+    const uint16_t C_PAUSE    = g_vga_hw_pal ? (uint16_t)PAL_PAUSE    : vga_rotate_rgb444(0xFB2u, hue_shift);
+    const uint16_t C_TRACK    = g_vga_hw_pal ? (uint16_t)PAL_TRACK    : vga_rotate_rgb444(0x235u, hue_shift);
+    const uint16_t C_VU_T     = g_vga_hw_pal ? (uint16_t)PAL_VU_T     : vga_rotate_rgb444(0xFD4u, hue_shift);
+    const uint16_t C_VU_B     = g_vga_hw_pal ? (uint16_t)PAL_VU_B     : vga_rotate_rgb444(0x6BFu, hue_shift);
+    const uint16_t C_MAC_TEXT = g_vga_hw_pal ? (uint16_t)PAL_MAC_TEXT : 0xDDDu;
+    const uint16_t C_USB_OK   = g_vga_hw_pal ? (uint16_t)PAL_USB_OK   : 0x4F7u;
+    const uint16_t C_USB_NO   = g_vga_hw_pal ? (uint16_t)PAL_USB_NO   : 0xF44u;
 
     /* Update peak hold indicators */
     vu_update_hold(st->peak_l,      &g_peak_hold_l,  &g_peak_decay_l);
@@ -804,13 +947,13 @@ void vga_render_ui(const vga_ui_state_t *st)
             fb[r * VGA_COLS + c] = hdr_fill;
     }
     fb[4u * VGA_COLS + 3u] = vga_cell(C_TITLE, C_HDR_BG, 0u, VGA_GLYPH_NOTE);
-    fb_puts_fixed(fb, 4u, 5u,  "PanoTune", 0xFFFu, C_HDR_BG, 8u);
+    fb_puts_fixed(fb, 4u, 5u,  "PanoTune", C_HDR_FG, C_HDR_BG, 8u);
     fb_puts_fixed(fb, 4u, 18u, "IP:", C_HDR_LBL, C_HDR_BG, 3u);
-    fb_puts_fixed(fb, 4u, 21u, st->ip_str ? st->ip_str : "-", 0xFFFu, C_HDR_BG, 15u);
+    fb_puts_fixed(fb, 4u, 21u, st->ip_str ? st->ip_str : "-", C_HDR_FG, C_HDR_BG, 15u);
     fb_puts_fixed(fb, 4u, 39u, "MAC:", C_HDR_LBL, C_HDR_BG, 4u);
-    fb_puts_fixed(fb, 4u, 43u, st->mac_str ? st->mac_str : "-", 0xDDDu, C_HDR_BG, 17u);
+    fb_puts_fixed(fb, 4u, 43u, st->mac_str ? st->mac_str : "-", C_MAC_TEXT, C_HDR_BG, 17u);
     fb_puts_fixed(fb, 4u, 68u, "USB:", C_HDR_LBL, C_HDR_BG, 4u);
-    fb[4u * VGA_COLS + 72u] = vga_cell(st->usb_mounted ? 0x4F7u : 0xF44u,
+    fb[4u * VGA_COLS + 72u] = vga_cell(st->usb_mounted ? C_USB_OK : C_USB_NO,
                                        C_HDR_BG, 0u,
                                        st->usb_mounted ? VGA_GLYPH_CHECK : VGA_GLYPH_CROSS);
 

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// PanoTune Optional 640x480@60Hz 4096-Color Text + 256x256 RGB565 Sprite VGA Controller (TI THS8135)
+// PanoTune Optional 640x480@60Hz 4096/256xRGB888-Color Text + 256x256 RGB565 Sprite VGA Controller (TI THS8135)
 // Uses 2x RAMB16 total: 1x dp_bram_512x32_cdc (ping-pong 80-cell text row + 128-word sprite line)
 //                     + 1x dp_bram_8x32 (writable 128x16 8x16 font ROM)
+//                     + distributed LUT-RAM 256x24 RGB888 text palette (0 extra RAMB16)
 // Reads 80x30 32-bit text cells and optional 256x256 RGB565 sprite from LPDDR via burst DMA.
 
 `timescale 1ns / 1ps
@@ -72,6 +73,8 @@ module vga_text_ctrl (
     reg        cfg_blank        = 1'b0;
     reg        cfg_test_pat     = 1'b0;
     reg        cfg_vsync_irq_en = 1'b0;
+    reg        cfg_pal_en       = 1'b0;
+    reg        active_pal_en    = 1'b0;
 
     reg [24:4] cfg_fb_base      = 21'h0F_8000; // 0x00F8_0000 (LPDDR offset)
     reg [24:4] active_fb_base   = 21'h0F_8000;
@@ -129,6 +132,7 @@ module vga_text_ctrl (
     reg        dph_act       = 1'b0;
     reg        dph_wr        = 1'b0;
     reg        dph_font      = 1'b0;
+    reg        dph_pal       = 1'b0;
     reg [12:2] dph_addr      = 11'd0;
     reg        font_rd_valid = 1'b0;
 
@@ -281,6 +285,20 @@ module vga_text_ctrl (
     wire pix_bit    = pix_sh[7] ^ cur_inv ^ cur_hit;
     wire [11:0] cell_rgb444 = pix_bit ? cur_fg : cur_bg;
 
+    (* ram_style = "distributed" *) reg [23:0] pal_ram [0:255];
+    always @(posedge clk) begin
+        if (dph_act && dph_pal && dph_wr)
+            pal_ram[dph_addr[9:2]] <= hwdata[23:0];
+    end
+    wire [23:0] pal_ahb_rdata = pal_ram[dph_addr[9:2]];
+    wire [7:0]  cell_pal_idx  = pix_bit ? cur_fg[7:0] : cur_bg[7:0];
+    wire [23:0] cell_pal_rgb  = pal_ram[cell_pal_idx];
+    wire [23:0] cell_rgb888   = active_pal_en
+                                ? cell_pal_rgb
+                                : {cell_rgb444[11:8], cell_rgb444[11:8],
+                                   cell_rgb444[7:4],  cell_rgb444[7:4],
+                                   cell_rgb444[3:0],  cell_rgb444[3:0]};
+
     wire        spr_h_act   = active_spr_en && !cfg_blank && !cfg_test_pat &&
                               (v_cnt < V_ACTIVE) && (h_cnt < H_ACTIVE) &&
                               (v_cnt >= active_spr_y) && (v_cnt < (active_spr_y + 10'd256)) &&
@@ -312,16 +330,21 @@ module vga_text_ctrl (
         end
     end
 
-    wire [11:0] out_rgb444 = cfg_test_pat ? pat_rgb444 : cell_rgb444;
+    wire [23:0] pat_rgb888 = {pat_rgb444[11:8], pat_rgb444[11:8],
+                              pat_rgb444[7:4],  pat_rgb444[7:4],
+                              pat_rgb444[3:0],  pat_rgb444[3:0]};
+    wire [23:0] out_rgb888 = cfg_test_pat ? pat_rgb888 : cell_rgb888;
 
     // AHB Register Read Mux
     wire in_vblank = !cfg_en || (v_cnt >= V_ACTIVE);
     always @(*) begin
         if (dph_font) begin
             hrdata = font_b_dout;
+        end else if (dph_pal) begin
+            hrdata = {8'd0, pal_ahb_rdata};
         end else begin
             case (dph_addr[5:2])
-                4'h0: hrdata = {28'd0, cfg_vsync_irq_en, cfg_test_pat, cfg_blank, cfg_en};
+                4'h0: hrdata = {27'd0, cfg_pal_en, cfg_vsync_irq_en, cfg_test_pat, cfg_blank, cfg_en};
                 4'h1: hrdata = {frame_cnt, 8'd30, 8'd80, 4'd0, dma_overrun, dma_busy, in_vblank, irq_vblank};
                 4'h2: hrdata = {7'd0, cfg_fb_base, 4'd0};
                 4'h3: hrdata = {15'd0, cursor_en, 3'd0, cursor_row, 1'b0, cursor_col};
@@ -344,6 +367,8 @@ module vga_text_ctrl (
             cfg_blank        <= 1'b0;
             cfg_test_pat     <= 1'b0;
             cfg_vsync_irq_en <= 1'b0;
+            cfg_pal_en       <= 1'b0;
+            active_pal_en    <= 1'b0;
             cfg_fb_base      <= 21'h0F_8000;
             active_fb_base   <= 21'h0F_8000;
             cfg_spr_en       <= 1'b0;
@@ -373,6 +398,7 @@ module vga_text_ctrl (
             dph_act          <= 1'b0;
             dph_wr           <= 1'b0;
             dph_font         <= 1'b0;
+            dph_pal          <= 1'b0;
             dph_addr         <= 11'd0;
             font_rd_valid    <= 1'b0;
 
@@ -426,13 +452,14 @@ module vga_text_ctrl (
             if (dph_act && dph_font && !dph_wr && !font_rd_valid)
                 font_rd_valid <= 1'b1;
 
-            if (dph_act && !dph_font && dph_wr) begin
+            if (dph_act && !dph_font && !dph_pal && dph_wr) begin
                 case (dph_addr[5:2])
                     4'h0: begin
                         cfg_en           <= hwdata[0];
                         cfg_blank        <= hwdata[1];
                         cfg_test_pat     <= hwdata[2];
                         cfg_vsync_irq_en <= hwdata[3];
+                        cfg_pal_en       <= hwdata[4];
                     end
                     4'h1: begin
                         if (hwdata[0]) irq_vblank  <= 1'b0;
@@ -465,6 +492,7 @@ module vga_text_ctrl (
                 dph_act       <= hsel && htrans[1];
                 dph_wr        <= hwrite;
                 dph_font      <= haddr[12];
+                dph_pal       <= !haddr[12] && (haddr[11:10] == 2'b01);
                 dph_addr      <= haddr[12:2];
                 font_rd_valid <= 1'b0;
             end
@@ -479,6 +507,7 @@ module vga_text_ctrl (
                 active_spr_x    <= cfg_spr_x;
                 active_spr_y    <= cfg_spr_y;
                 active_spr_base <= cfg_spr_base;
+                active_pal_en   <= cfg_pal_en;
                 bar_sub_cnt     <= 6'd0;
                 bar_step        <= 4'd0;
                 spr_rd_d1       <= 1'b0;
@@ -516,6 +545,7 @@ module vga_text_ctrl (
                     active_spr_x    <= cfg_spr_x;
                     active_spr_y    <= cfg_spr_y;
                     active_spr_base <= cfg_spr_base;
+                    active_pal_en   <= cfg_pal_en;
                 end
 
                 // Ramp counter for color bar mode (40 pixels per step = 16 steps)
@@ -569,9 +599,9 @@ module vga_text_ctrl (
                         vga_g <= spr_g8;
                         vga_b <= spr_b8;
                     end else begin
-                        vga_r <= {out_rgb444[11:8], out_rgb444[11:8]};
-                        vga_g <= {out_rgb444[7:4],  out_rgb444[7:4]};
-                        vga_b <= {out_rgb444[3:0],  out_rgb444[3:0]};
+                        vga_r <= out_rgb888[23:16];
+                        vga_g <= out_rgb888[15:8];
+                        vga_b <= out_rgb888[7:0];
                     end
                 end else begin
                     vga_r <= 8'd0;

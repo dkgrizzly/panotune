@@ -149,7 +149,7 @@
 #define UHUB_I2C_SCL_OE_N     (1u << 0)
 #define UHUB_I2C_SDA_OE_N     (1u << 1)
 
-// Optional Text-Only 640x480 4096-Color VGA Controller (0x1000_6000)
+// Optional Text-Only 640x480 4096/256xRGB888-Color VGA Controller (0x1000_6000)
 #define VGA_BASE              0x10006000u
 #define REG_VGA_CTRL          REG32(VGA_BASE + 0x00u)
 #define REG_VGA_STATUS        REG32(VGA_BASE + 0x04u)
@@ -160,12 +160,14 @@
 #define REG_VGA_SPR_CTRL      REG32(VGA_BASE + 0x18u)
 #define REG_VGA_SPR_POS       REG32(VGA_BASE + 0x1Cu)
 #define REG_VGA_SPR_BASE      REG32(VGA_BASE + 0x20u)
+#define VGA_PAL_BASE          0x10006400u
 #define VGA_FONT_BASE         0x10007000u
 
 #define VGA_CTRL_EN           (1u << 0)
 #define VGA_CTRL_BLANK        (1u << 1)
 #define VGA_CTRL_TEST_PAT     (1u << 2)
 #define VGA_CTRL_VSYNC_IRQ_EN (1u << 3)
+#define VGA_CTRL_PAL_EN       (1u << 4)
 
 #define VGA_SPR_EN            (1u << 0)
 #define VGA_SPR_2X            (1u << 1)

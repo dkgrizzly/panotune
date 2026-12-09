@@ -75,10 +75,10 @@ Measured post-MAP/PAR utilization for current SoC gateware (M0–M7 + M9–M11):
 | 10/100 MII Ethernet MAC (`u_eth_mac`) | — | — | 6 | — | — | `4 × 2 KB` RX ring + `2 × 2 KB` TX ring (`RAMB16_S9_S36`) |
 | Boot SRAM (`u_boot_sram`, 8 KB) | — | — | 4 | — | — | `PORTB_SHARED_RW=1` (saves `4 RAMB16` vs dual-port read duplication) |
 | `Audio I2S TX + DMA CDC FIFO (`u_audio_i2s`)` | — | — | 2 | 3 | — | `1024 × 32` (`4 KB`) async CDC BRAM (`2 × RAMB16_S18_S18`) + 2× `MULT18X18` Bass/Treble VU DSP + 1× `MULT18X18` equal-power `0.7071*(L+R)` hw mono downmixer |
-| Optional VGA Text+Sprite (`u_vga`, `640×480` 4096-color + RGB565 sprite) | — | — | 2 | — | — | `1` shared ping-pong row/sprite BRAM (`dp_bram_512x32_cdc`) + `1` writable `8×16` font BRAM (`dp_bram_8x32`) |
+| Optional VGA Text+Sprite (`u_vga`, `640×480` 4096/256×RGB888 text + RGB565 sprite) | — | — | 2 | — | — | `1` shared ping-pong row/sprite BRAM (`dp_bram_512x32_cdc`) + `1` writable `8×16` font BRAM (`dp_bram_8x32`) + `256×24` distributed LUT-RAM palette |
 | LPDDR Controller/PHY + Clocks (`u_clk_rst`) + Bridge/GPIO/UART/SPI | — | — | 0 | — | 2 | `u_dcm_sys` (100/50/25 MHz) + `u_dcm_usb` (24 MHz) |
-| **Total Actual Used (M0–M7 + M9–M13, M15+VU DSP)** | **6,466 (21%)** | **14,388 (48%)** | **36 (100%)** | **7 (19%)** | **2 (25%)** | **9,182 occupied slices (62%)**, **0 timing errors (`Score: 0`, 28.152 MHz max @ 25 MHz)** |
-| **Available Margin** | **23,038** | **15,116** | **0** | **29** | **6** | — |
+| **Total Actual Used (M0–M7 + M9–M13, M15+VU DSP+PAL256)** | **6,468 (21%)** | **15,854 (53%)** | **36 (100%)** | **7 (19%)** | **2 (25%)** | **10,066 occupied slices (68%)** (`16,720` total LUT4 w/ route-thrus), **0 timing errors (`Score: 0`, 28.603 MHz max @ 25 MHz)** |
+| **Available Margin** | **23,036** | **13,650** | **0** | **29** | **6** | — |
 
 ---
 
@@ -88,7 +88,7 @@ Measured post-MAP/PAR utilization for current SoC gateware (M0–M7 + M9–M11):
 | Offset Range | Size | Contents |
 | :--- | ---: | :--- |
 | `0x000000 – 0x0BFFFF` | 768 KB | XC3S1600E Bitstream (~746 KB uncompressed) |
-| `0x0C0000 – 0x0EFFFF` | 192 KB | LZ4-compressed core firmware + gzipped Web UI (`114,682 B` `net_app.ptfw` with `flac.pmod`, `mp3.pmod`, `opus.pmod`, & `vorbis.pmod` external; only WAV/PCM internal) |
+| `0x0C0000 – 0x0EFFFF` | 192 KB | LZ4-compressed core firmware + gzipped Web UI (`115,826 B` `net_app.ptfw` with `flac.pmod`, `mp3.pmod`, `opus.pmod`, & `vorbis.pmod` external; only WAV/PCM internal) |
 | `0x0F0000 – 0x0FFFFF` | 64 KB | Persistent configuration sector (`PTCF` 32 B V1 network/MAC + backwards-compatible `PTX2` `/lightshow` LED presets to `92 B` + `PTX3` `device_name`/`hostname` tail to `180 B` + `PTX4` `vga_vu_mode` tail to `192 B`) |
 
 ### MT46H8M32LFB5-6 Mobile LPDDR (32 MB at `0x4000_0000`, uncached `0x6000_0000`)

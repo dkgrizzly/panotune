@@ -422,6 +422,57 @@ module tb_vga_text;
             $finish(1);
         end
 
+        // 6d. Test 256-entry RGB888 hardware palette (PAL_EN = 1)
+        ahb_write(32'h1000_6400 + 8'h00 * 4, 32'h0005172B);
+        ahb_write(32'h1000_6400 + 8'h01 * 4, 32'h00FFD24C);
+        ahb_write(32'h1000_6400 + 8'h80 * 4, 32'h003A9BD5);
+        ahb_write(32'h1000_6400 + 8'hFF * 4, 32'h00E14789);
+        ahb_read(32'h1000_6400 + 8'h00 * 4, rd_val);
+        if (rd_val !== 32'h0005172B) begin $display("FAIL: pal[0] got %08x", rd_val); $finish(1); end
+        ahb_read(32'h1000_6400 + 8'h01 * 4, rd_val);
+        if (rd_val !== 32'h00FFD24C) begin $display("FAIL: pal[1] got %08x", rd_val); $finish(1); end
+        ahb_read(32'h1000_6400 + 8'h80 * 4, rd_val);
+        if (rd_val !== 32'h003A9BD5) begin $display("FAIL: pal[128] got %08x", rd_val); $finish(1); end
+        ahb_read(32'h1000_6400 + 8'hFF * 4, rd_val);
+        if (rd_val !== 32'h00E14789) begin $display("FAIL: pal[255] got %08x", rd_val); $finish(1); end
+
+        dram[0]       = make_cell(12'h000, 12'h001, 1'b0, 7'h01); // fg=1 -> #FFD24C
+        dram[79]      = make_cell(12'h000, 12'h080, 1'b0, 7'h02); // fg=128 -> #3A9BD5
+        dram[29 * 80] = make_cell(12'h001, 12'h000, 1'b0, 7'h02); // fg=0 -> #05172B
+        dram[2399]    = make_cell(12'h0FF, 12'h001, 1'b1, 7'h02); // inv=1 -> bg=255 -> #E14789
+
+        ahb_write(32'h1000_6000, 32'h0000_0000);
+        ahb_write(32'h1000_6018, 32'h0000_0000); // spr_en=0
+        ahb_write(32'h1000_6000, 32'h0000_0011); // EN=1 | PAL_EN=1
+
+        x_px = 0; y_px = 0; prev_blank = 1'b0;
+        corner00 = 24'd0; corner79_0 = 24'd0; corner0_29 = 24'd0; corner79_29 = 24'd0;
+        while (y_px < 480) begin
+            @(posedge clk);
+            if (vga_blank_n) begin
+                if (x_px == 0   && y_px == 0)   corner00    = {vga_r, vga_g, vga_b};
+                if (x_px == 632 && y_px == 0)   corner79_0  = {vga_r, vga_g, vga_b};
+                if (x_px == 0   && y_px == 464) corner0_29  = {vga_r, vga_g, vga_b};
+                if (x_px == 632 && y_px == 464) corner79_29 = {vga_r, vga_g, vga_b};
+                x_px = x_px + 1;
+            end else if (prev_blank) begin
+                x_px = 0;
+                y_px = y_px + 1;
+            end
+            prev_blank = vga_blank_n;
+        end
+        ahb_read(32'h1000_6004, rd_val);
+        $display("[TB_VGA] RGB888 pal256 corners c00=%06x c79_0=%06x c0_29=%06x c79_29=%06x status=0x%08x",
+                 corner00, corner79_0, corner0_29, corner79_29, rd_val);
+        if (corner00    !== 24'hFFD24C ||
+            corner79_0  !== 24'h3A9BD5 ||
+            corner0_29  !== 24'h05172B ||
+            corner79_29 !== 24'hE14789 ||
+            rd_val[3]   !== 1'b0) begin
+            $display("FAIL: RGB888 palette corners or overrun mismatch!");
+            $finish(1);
+        end
+
         // 7. Disable back to headless sleep and verify zero outputs
         ahb_write(32'h1000_6000, 32'h0000_0000);
         repeat (4) @(posedge clk);

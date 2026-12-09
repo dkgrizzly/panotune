@@ -819,6 +819,8 @@ static int get_vga_json(char *out, uint32_t max_len)
     p = ji32(out, p, max_len, (int32_t)((st >> 24) & 0xFFu));
     p = jstr(out, p, max_len, ",\"art_rev\":");
     p = ji32(out, p, max_len, (int32_t)vga_get_art_rev());
+    p = jstr(out, p, max_len, ",\"pal256\":");
+    p = jstr(out, p, max_len, vga_has_hw_pal() ? "true" : "false");
     p = jstr(out, p, max_len, ",\"vu_mode\":\"");
     p = jstr(out, p, max_len, vga_get_vu_mode() ? "bass_treble" : "full");
     return (int)jstr(out, p, max_len, "\"}");
@@ -1673,6 +1675,11 @@ static int handle_api(const char *method, const char *path, const char *query,
             saved = 1;
         }
         led_fx_tick(net_now_ms(), get_cur_led_state(), (g_vu_l > g_vu_r) ? g_vu_l : g_vu_r);
+        {
+            uint16_t lh = 0u;
+            int lh_ok = led_fx_get_cur_hue(&lh);
+            vga_sync_led_palette(lh, (uint8_t)(lh_ok ? 1u : 0u));
+        }
         update_vga_display(net_now_ms());
         return get_lightshow_json(json_out, max_json, saved);
     }
@@ -2247,6 +2254,11 @@ void app_main(void)
         if ((int32_t)(ms_now - next_led_ms) >= 0) {
             t0 = REG_TIME_US_LO;
             led_fx_tick(ms_now, get_cur_led_state(), (g_vu_l > g_vu_r) ? g_vu_l : g_vu_r);
+            {
+                uint16_t lh = 0u;
+                int lh_ok = led_fx_get_cur_hue(&lh);
+                vga_sync_led_palette(lh, (uint8_t)(lh_ok ? 1u : 0u));
+            }
             cpu_busy_us += (REG_TIME_US_LO - t0);
             next_led_ms = ms_now + 30u;
         }
