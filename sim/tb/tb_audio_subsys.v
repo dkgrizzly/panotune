@@ -327,10 +327,13 @@ module tb_audio_subsys;
     // Main Test Sequence
     // -------------------------------------------------------------------------
     reg [31:0] rdata;
+    reg [31:0] bass_peak, treb_peak;
     integer k;
     integer dup_found;
     integer drop_found;
     reg [15:0] l16, r16;
+    real pi_v, amp_l, amp_r;
+    reg signed [15:0] bass_l_p, bass_r_p, treb_l_p, treb_r_p;
 
     initial begin
         rst_n = 1'b0;
@@ -562,7 +565,104 @@ module tb_audio_subsys;
             end
         end
 
-        $display("PASS: tb_audio_subsys verified IDT ICS307M, MCLK counter, WM8750 I2C, 16/24b I2S DMA, 128fs/256fs, Peak VU, +/-1 micro-slip, underrun, and 1024x32 FIFO.");
+        // 7. Hardware Bass/Treble VU DSP Frequency Separation (~150 Hz on L, ~8 kHz on R @ 48 kHz)
+        enable_cap = 1'b0;
+        ahb_write(1'b1, 32'h1000_4000, 32'h0000_0020); // stop + fifo_clr
+        ahb_write(1'b1, 32'h1000_4020, 32'h1); // clear full-range peaks
+        ahb_write(1'b1, 32'h1000_402C, 32'h1); // clear bass peaks
+        ahb_write(1'b1, 32'h1000_4030, 32'h1); // clear treb peaks
+        repeat (16) @(posedge clk_25);
+
+        pi_v = 3.14159265358979323846;
+        // 320 frames = 1 full cycle of 150 Hz @ 48 kHz; fits inside 1024-word FIFO!
+        for (k = 0; k < 480; k = k + 1) begin
+            amp_l = 16000.0 * $sin(2.0 * pi_v * 150.0 * k / 48000.0);
+            amp_r = 16000.0 * $sin(2.0 * pi_v * 8000.0 * k / 48000.0);
+            l16 = $rtoi(amp_l);
+            r16 = $rtoi(amp_r);
+            ahb_write(1'b1, 32'h1000_4034, {r16, l16});
+        end
+        // Discard transient on first ~80 frames by letting them run, then clear peaks and let steady state run
+        ahb_write(1'b1, 32'h1000_4000, 32'h0000_0001); // tx_en
+        repeat (521 * 120) @(posedge clk_25); // ~120 frames played (~2.5 ms)
+        ahb_write(1'b1, 32'h1000_402C, 32'h1); // clear bass peaks after step transient
+        ahb_write(1'b1, 32'h1000_4030, 32'h1); // clear treb peaks after step transient
+        repeat (521 * 320) @(posedge clk_25); // ~320 more frames played (150 Hz full cycle)
+
+        ahb_read(1'b1, 32'h1000_402C, bass_peak);
+        ahb_read(1'b1, 32'h1000_4030, treb_peak);
+        bass_l_p = bass_peak[15:0];
+        bass_r_p = bass_peak[31:16];
+        treb_l_p = treb_peak[15:0];
+        treb_r_p = treb_peak[31:16];
+        $display("VU DSP peaks @150Hz(L)/8kHz(R): Bass=(L:%0d, R:%0d) Treb=(L:%0d, R:%0d)",
+                 bass_l_p, bass_r_p, treb_l_p, treb_r_p);
+        if (bass_l_p < 16'd12000 || treb_l_p > 16'd2000 ||
+            treb_r_p < 16'd12000 || bass_r_p > 16'd2000) begin
+            $display("FAIL: Bass/Treble VU separation failed!");
+            $fatal;
+        end
+        ahb_write(1'b1, 32'h1000_402C, 32'h1);
+        ahb_write(1'b1, 32'h1000_4030, 32'h1);
+        ahb_read(1'b1, 32'h1000_402C, rdata);
+        if (rdata !== 32'd0) begin $display("FAIL: Bass peak W1C did not clear: 0x%08X", rdata); $fatal; end
+        ahb_read(1'b1, 32'h1000_4030, rdata);
+        if (rdata !== 32'd0) begin $display("FAIL: Treb peak W1C did not clear: 0x%08X", rdata); $fatal; end
+
+        // 8. Hardware Equal-Power Mono Downmixer + Saturation + Pre-Mono Stereo VU Tap
+        enable_cap = 1'b0;
+        ahb_write(1'b1, 32'h1000_4000, 32'h0000_0020); // stop + fifo_clr
+        ahb_write(1'b1, 32'h1000_4020, 32'h1);
+        repeat (16) @(posedge clk_25);
+        // Frame 0: L=+16000, R=0 -> 0.7071 * 16000 = +11313 -> {0x2C31, 0x00}..{0x2C31, 0x80}
+        u_ram.mem[256] = {16'sd0,     16'sd16000};
+        // Frame 1: L=+30000, R=+30000 -> saturates to 24'h7FFFFF
+        u_ram.mem[257] = {16'sd30000, 16'sd30000};
+        // Frame 2: L=-32768, R=-32768 -> saturates to 24'h800000
+        u_ram.mem[258] = {16'h8000,   16'h8000};
+        // Frame 3: L=+8000, R=-8000 -> exact cancellation to 0
+        u_ram.mem[259] = {-16'sd8000, 16'sd8000};
+        for (k = 4; k < 16; k = k + 1)
+            u_ram.mem[256 + k] = 32'd0;
+
+        cap_cnt      = 0;
+        i2s_started  = 1'b0;
+        i2s_slot     = 6'd0;
+        i2s_prev_lrc = 1'b0;
+        bclk_per_l   = 0;
+        bclk_per_r   = 0;
+        @(posedge clk_25);
+        enable_cap = 1'b1;
+        ahb_write(1'b1, 32'h1000_4008, 32'h0000_0400); // DMA_BASE = 1024 (word 256)
+        ahb_write(1'b1, 32'h1000_400C, 32'h0000_0040); // DMA_LEN = 64 B (16 frames)
+        ahb_write(1'b1, 32'h1000_4000, 32'h0000_0203); // tx_en | dma_en | mono_en
+
+        while (cap_cnt < 5) @(posedge clk_25);
+        if (cap_l[0] !== cap_r[0] || cap_l[0][23:8] < 16'd11310 || cap_l[0][23:8] > 16'd11316) begin
+            $display("FAIL: Mono downmix 16000+0 got L=%06X R=%06X (L16=%0d)",
+                     cap_l[0], cap_r[0], $signed(cap_l[0][23:8]));
+            $fatal;
+        end
+        if (cap_l[1] !== 24'h7FFFFF || cap_r[1] !== 24'h7FFFFF) begin
+            $display("FAIL: Mono downmix +sat got L=%06X R=%06X", cap_l[1], cap_r[1]);
+            $fatal;
+        end
+        if (cap_l[2] !== 24'h800000 || cap_r[2] !== 24'h800000) begin
+            $display("FAIL: Mono downmix -sat got L=%06X R=%06X", cap_l[2], cap_r[2]);
+            $fatal;
+        end
+        if (cap_l[3] !== 24'd0 || cap_r[3] !== 24'd0) begin
+            $display("FAIL: Mono downmix phase cancel got L=%06X R=%06X", cap_l[3], cap_r[3]);
+            $fatal;
+        end
+
+        ahb_read(1'b1, 32'h1000_4020, rdata); // pre-mono VU peaks
+        if (rdata[15:0] !== 16'd32768 || rdata[31:16] !== 16'd32768) begin
+            $display("FAIL: Pre-mono stereo VU peak mismatch: 0x%08X", rdata);
+            $fatal;
+        end
+
+        $display("PASS: tb_audio_subsys verified IDT ICS307M, MCLK counter, WM8750 I2C, 16/24b I2S DMA, 128fs/256fs, Peak VU, Bass/Treble DSP, Mono Downmix, +/-1 micro-slip, underrun, and 1024x32 FIFO.");
         $finish;
     end
 

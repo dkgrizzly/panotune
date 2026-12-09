@@ -53,6 +53,7 @@ module audio_i2s_dma (
     reg        cfg_irq_half_en   = 1'b0;
     reg        cfg_irq_wrap_en   = 1'b0;
     reg        cfg_irq_und_en    = 1'b0;
+    reg        cfg_mono_en       = 1'b0;
 
     reg [24:4] dma_base          = 21'd0;
     reg [24:4] dma_len           = 21'd0;
@@ -70,6 +71,10 @@ module audio_i2s_dma (
     reg [31:0] underrun_cnt      = 32'd0;
     reg [15:0] peak_l            = 16'd0;
     reg [15:0] peak_r            = 16'd0;
+    reg [15:0] peak_bass_l       = 16'd0;
+    reg [15:0] peak_bass_r       = 16'd0;
+    reg [15:0] peak_treb_l       = 16'd0;
+    reg [15:0] peak_treb_r       = 16'd0;
     reg [15:0] slip_drop_cnt     = 16'd0;
     reg [15:0] slip_dup_cnt      = 16'd0;
 
@@ -159,6 +164,7 @@ module audio_i2s_dma (
     (* ASYNC_REG = "TRUE" *) reg [1:0] fmt_24b_sync = 2'b00;
     (* ASYNC_REG = "TRUE" *) reg [1:0] rate_2x_sync = 2'b00;
     (* ASYNC_REG = "TRUE" *) reg [1:0] mute_sync    = 2'b00;
+    (* ASYNC_REG = "TRUE" *) reg [1:0] mono_en_sync = 2'b00;
 
     reg        slip_req_tgl = 1'b0;
     reg        slip_dir_q   = 1'b0;
@@ -185,6 +191,63 @@ module audio_i2s_dma (
     wire [15:0] abs_l16 = cur_l16[15] ? (~cur_l16 + 16'd1) : cur_l16;
     wire [15:0] abs_r16 = cur_r16[15] ? (~cur_r16 + 16'd1) : cur_r16;
 
+    // -------------------------------------------------------------------------
+    // Stereo Bass (~300 Hz LP) / Treble (~3 kHz HP) VU DSP (clk domain, 2x MULT18X18SIO)
+    // -------------------------------------------------------------------------
+    localparam [2:0]
+        DSP_IDLE    = 3'd0,
+        DSP_LP_MUL  = 3'd1,
+        DSP_LP_UPD  = 3'd2,
+        DSP_HP1_MUL = 3'd3,
+        DSP_HP1_UPD = 3'd4,
+        DSP_HP2_MUL = 3'd5,
+        DSP_HP2_UPD = 3'd6;
+
+    reg [2:0]          dsp_st    = DSP_IDLE;
+    reg signed [15:0]  dsp_x_l   = 16'sd0;
+    reg signed [15:0]  dsp_x_r   = 16'sd0;
+    reg signed [15:0]  prev_x_l  = 16'sd0;
+    reg signed [15:0]  prev_x_r  = 16'sd0;
+    reg signed [23:0]  lp_l_q8   = 24'sd0;
+    reg signed [23:0]  lp_r_q8   = 24'sd0;
+    reg signed [24:0]  hp_l_q8   = 25'sd0;
+    reg signed [24:0]  hp_r_q8   = 25'sd0;
+    reg signed [24:0]  hp_acc_l  = 25'sd0;
+    reg signed [24:0]  hp_acc_r  = 25'sd0;
+
+    reg signed [17:0]  mul_a_l   = 18'sd0;
+    reg signed [17:0]  mul_b_l   = 18'sd0;
+    reg signed [35:0]  mul_p_l   = 36'sd0;
+    reg signed [17:0]  mul_a_r   = 18'sd0;
+    reg signed [17:0]  mul_b_r   = 18'sd0;
+    reg signed [35:0]  mul_p_r   = 36'sd0;
+
+    wire signed [17:0] coef_lp_alpha = cfg_rate_2x ? 18'sd637   : 18'sd1262;
+    wire signed [17:0] coef_hp_a1    = cfg_rate_2x ? 18'sd26892 : 18'sd21895;
+    wire signed [17:0] coef_hp_g     = cfg_rate_2x ? 18'sd29830 : 18'sd27331;
+
+    function [15:0] sat_abs17;
+        input signed [16:0] val;
+        reg [16:0] mag;
+        begin
+            mag = val[16] ? (~val + 17'd1) : val;
+            sat_abs17 = (mag > 17'd32767) ? 16'h7FFF : mag[15:0];
+        end
+    endfunction
+
+    wire signed [25:0] lp_diff_l_w = $signed({{2{cur_l16[15]}}, cur_l16, 8'd0}) - $signed({{2{lp_l_q8[23]}}, lp_l_q8});
+    wire signed [25:0] lp_diff_r_w = $signed({{2{cur_r16[15]}}, cur_r16, 8'd0}) - $signed({{2{lp_r_q8[23]}}, lp_r_q8});
+    wire signed [23:0] lp_next_l_w = lp_l_q8 + $signed(mul_p_l[30:7]);
+    wire signed [23:0] lp_next_r_w = lp_r_q8 + $signed(mul_p_r[30:7]);
+    wire signed [16:0] dx_hp_l_w   = $signed({dsp_x_l[15], dsp_x_l}) - $signed({prev_x_l[15], prev_x_l});
+    wire signed [16:0] dx_hp_r_w   = $signed({dsp_x_r[15], dsp_x_r}) - $signed({prev_x_r[15], prev_x_r});
+    wire signed [24:0] hp_next_l_w = hp_acc_l + $signed(mul_p_l[31:7]);
+    wire signed [24:0] hp_next_r_w = hp_acc_r + $signed(mul_p_r[31:7]);
+    wire [15:0]        abs_bass_l_w = sat_abs17({lp_next_l_w[23], lp_next_l_w[23:8]});
+    wire [15:0]        abs_bass_r_w = sat_abs17({lp_next_r_w[23], lp_next_r_w[23:8]});
+    wire [15:0]        abs_treb_l_w = sat_abs17(hp_next_l_w[24:8]);
+    wire [15:0]        abs_treb_r_w = sat_abs17(hp_next_r_w[24:8]);
+
     assign hreadyout = 1'b1;
     assign hresp     = 1'b0;
 
@@ -197,7 +260,7 @@ module audio_i2s_dma (
 
     always @(*) begin
         case (dph_addr)
-            4'h0: hrdata = {23'd0, cfg_irq_und_en, cfg_irq_wrap_en, cfg_irq_half_en,
+            4'h0: hrdata = {22'd0, cfg_mono_en, cfg_irq_und_en, cfg_irq_wrap_en, cfg_irq_half_en,
                             1'b0, cfg_mute, cfg_rate_2x, cfg_fmt_24b, cfg_dma_en, cfg_tx_en};
             4'h1: hrdata = {17'd0, irq_underrun, dma_busy, fifo_full, fifo_empty, fifo_level};
             4'h2: hrdata = {7'd0, dma_base, 4'd0};
@@ -209,6 +272,8 @@ module audio_i2s_dma (
             4'h8: hrdata = {peak_r, peak_l};
             4'h9: hrdata = {30'd0, slip_dir_q, slip_busy};
             4'hA: hrdata = {slip_dup_cnt, slip_drop_cnt};
+            4'hB: hrdata = {peak_bass_r, peak_bass_l};
+            4'hC: hrdata = {peak_treb_r, peak_treb_l};
             default: hrdata = 32'd0;
         endcase
     end
@@ -230,6 +295,7 @@ module audio_i2s_dma (
             cfg_irq_half_en  <= 1'b0;
             cfg_irq_wrap_en  <= 1'b0;
             cfg_irq_und_en   <= 1'b0;
+            cfg_mono_en      <= 1'b0;
 
             dma_base         <= 21'd0;
             dma_len          <= 21'd0;
@@ -242,8 +308,30 @@ module audio_i2s_dma (
             underrun_cnt     <= 32'd0;
             peak_l           <= 16'd0;
             peak_r           <= 16'd0;
+            peak_bass_l      <= 16'd0;
+            peak_bass_r      <= 16'd0;
+            peak_treb_l      <= 16'd0;
+            peak_treb_r      <= 16'd0;
             slip_drop_cnt    <= 16'd0;
             slip_dup_cnt     <= 16'd0;
+
+            dsp_st           <= DSP_IDLE;
+            dsp_x_l          <= 16'sd0;
+            dsp_x_r          <= 16'sd0;
+            prev_x_l         <= 16'sd0;
+            prev_x_r         <= 16'sd0;
+            lp_l_q8          <= 24'sd0;
+            lp_r_q8          <= 24'sd0;
+            hp_l_q8          <= 25'sd0;
+            hp_r_q8          <= 25'sd0;
+            hp_acc_l         <= 25'sd0;
+            hp_acc_r         <= 25'sd0;
+            mul_a_l          <= 18'sd0;
+            mul_b_l          <= 18'sd0;
+            mul_p_l          <= 36'sd0;
+            mul_a_r          <= 18'sd0;
+            mul_b_r          <= 18'sd0;
+            mul_p_r          <= 36'sd0;
 
             wr_ptr           <= 11'd0;
             wr_gray_q        <= 11'd0;
@@ -282,6 +370,87 @@ module audio_i2s_dma (
                     clr_pending <= 1'b0;
             end
 
+            // Bass / Treble VU DSP Pipeline (clk_25, 2x MULT18X18SIO)
+            if (!cfg_tx_en) begin
+                dsp_st   <= DSP_IDLE;
+                prev_x_l <= 16'sd0;
+                prev_x_r <= 16'sd0;
+                lp_l_q8  <= 24'sd0;
+                lp_r_q8  <= 24'sd0;
+                hp_l_q8  <= 25'sd0;
+                hp_r_q8  <= 25'sd0;
+            end else begin
+                case (dsp_st)
+                    DSP_IDLE: begin
+                        if (frame_tgl_sync[1] != frame_tgl_prev && !cur_und_m) begin
+                            dsp_x_l <= $signed(cur_l16);
+                            dsp_x_r <= $signed(cur_r16);
+                            mul_a_l <= lp_diff_l_w[25:8];
+                            mul_b_l <= coef_lp_alpha;
+                            mul_a_r <= lp_diff_r_w[25:8];
+                            mul_b_r <= coef_lp_alpha;
+                            dsp_st  <= DSP_LP_MUL;
+                        end
+                    end
+
+                    DSP_LP_MUL: begin
+                        mul_p_l <= mul_a_l * mul_b_l;
+                        mul_p_r <= mul_a_r * mul_b_r;
+                        dsp_st  <= DSP_LP_UPD;
+                    end
+
+                    DSP_LP_UPD: begin
+                        lp_l_q8 <= lp_next_l_w;
+                        lp_r_q8 <= lp_next_r_w;
+                        if (abs_bass_l_w > peak_bass_l)
+                            peak_bass_l <= abs_bass_l_w;
+                        if (abs_bass_r_w > peak_bass_r)
+                            peak_bass_r <= abs_bass_r_w;
+                        mul_a_l <= $signed(hp_l_q8[24:7]);
+                        mul_b_l <= coef_hp_a1;
+                        mul_a_r <= $signed(hp_r_q8[24:7]);
+                        mul_b_r <= coef_hp_a1;
+                        dsp_st  <= DSP_HP1_MUL;
+                    end
+
+                    DSP_HP1_MUL: begin
+                        mul_p_l <= mul_a_l * mul_b_l;
+                        mul_p_r <= mul_a_r * mul_b_r;
+                        dsp_st  <= DSP_HP1_UPD;
+                    end
+
+                    DSP_HP1_UPD: begin
+                        hp_acc_l <= $signed(mul_p_l[32:8]);
+                        hp_acc_r <= $signed(mul_p_r[32:8]);
+                        mul_a_l  <= {dx_hp_l_w[16], dx_hp_l_w};
+                        mul_b_l  <= coef_hp_g;
+                        mul_a_r  <= {dx_hp_r_w[16], dx_hp_r_w};
+                        mul_b_r  <= coef_hp_g;
+                        dsp_st   <= DSP_HP2_MUL;
+                    end
+
+                    DSP_HP2_MUL: begin
+                        mul_p_l <= mul_a_l * mul_b_l;
+                        mul_p_r <= mul_a_r * mul_b_r;
+                        dsp_st  <= DSP_HP2_UPD;
+                    end
+
+                    DSP_HP2_UPD: begin
+                        hp_l_q8  <= hp_next_l_w;
+                        hp_r_q8  <= hp_next_r_w;
+                        prev_x_l <= dsp_x_l;
+                        prev_x_r <= dsp_x_r;
+                        if (abs_treb_l_w > peak_treb_l)
+                            peak_treb_l <= abs_treb_l_w;
+                        if (abs_treb_r_w > peak_treb_r)
+                            peak_treb_r <= abs_treb_r_w;
+                        dsp_st   <= DSP_IDLE;
+                    end
+
+                    default: dsp_st <= DSP_IDLE;
+                endcase
+            end
+
             // Frame boundary telemetry update in clk_25
             if (frame_tgl_sync[1] != frame_tgl_prev) begin
                 frames_played <= frames_played + 32'd1;
@@ -318,6 +487,7 @@ module audio_i2s_dma (
                         cfg_irq_half_en <= hwdata[6];
                         cfg_irq_wrap_en <= hwdata[7];
                         cfg_irq_und_en  <= hwdata[8];
+                        cfg_mono_en     <= hwdata[9];
                         if (hwdata[5]) begin // fifo_clr W1P
                             wr_ptr       <= 11'd0;
                             wr_gray_q    <= 11'd0;
@@ -328,6 +498,13 @@ module audio_i2s_dma (
                             irq_half     <= 1'b0;
                             irq_wrap     <= 1'b0;
                             irq_underrun <= 1'b0;
+                            dsp_st       <= DSP_IDLE;
+                            prev_x_l     <= 16'sd0;
+                            prev_x_r     <= 16'sd0;
+                            lp_l_q8      <= 24'sd0;
+                            lp_r_q8      <= 24'sd0;
+                            hp_l_q8      <= 25'sd0;
+                            hp_r_q8      <= 25'sd0;
                             if (dma_st == DMA_IDLE)
                                 aud_mem_req <= 1'b0;
                         end
@@ -349,6 +526,18 @@ module audio_i2s_dma (
                         if (hwdata[0] && !slip_busy) begin
                             slip_dir_q   <= hwdata[1];
                             slip_req_tgl <= ~slip_req_tgl;
+                        end
+                    end
+                    4'hB: begin                     // 0x2C AUD_PEAK_BASS_LR (W1C)
+                        if (hwdata != 32'd0) begin
+                            peak_bass_l <= 16'd0;
+                            peak_bass_r <= 16'd0;
+                        end
+                    end
+                    4'hC: begin                     // 0x30 AUD_PEAK_TREB_LR (W1C)
+                        if (hwdata != 32'd0) begin
+                            peak_treb_l <= 16'd0;
+                            peak_treb_r <= 16'd0;
                         end
                     end
                     4'hD: begin                     // 0x34 AUD_FIFO_PUSH
@@ -424,14 +613,21 @@ module audio_i2s_dma (
         F_CAP1  = 4'd5,
         F_DRP0  = 4'd6,
         F_DRP1  = 4'd7,
-        F_DONE  = 4'd8;
+        F_DONE  = 4'd8,
+        F_MONO0 = 4'd9,
+        F_MONO1 = 4'd10,
+        F_MONO2 = 4'd11;
 
-    reg [3:0]  f_st         = F_IDLE;
-    reg [23:0] next_l_m     = 24'd0;
-    reg [23:0] next_r_m     = 24'd0;
-    reg [23:0] last_l_m     = 24'd0;
-    reg [23:0] last_r_m     = 24'd0;
-    reg        next_und_m   = 1'b0;
+    reg [3:0]          f_st         = F_IDLE;
+    reg [23:0]         next_l_m     = 24'd0;
+    reg [23:0]         next_r_m     = 24'd0;
+    reg [23:0]         next_mono_m  = 24'd0;
+    reg [23:0]         last_l_m     = 24'd0;
+    reg [23:0]         last_r_m     = 24'd0;
+    reg signed [17:0]  mono_sum_q   = 18'sd0;
+    reg signed [35:0]  mono_prod_q  = 36'sd0;
+    wire signed [20:0] mono_scaled_w = mono_prod_q[35:15];
+    reg                next_und_m   = 1'b0;
     reg        next_sup_m   = 1'b0;
     reg        next_sdn_m   = 1'b0;
     reg        frame_ready  = 1'b0;
@@ -454,6 +650,7 @@ module audio_i2s_dma (
             fmt_24b_sync  <= 2'b00;
             rate_2x_sync  <= 2'b00;
             mute_sync     <= 2'b00;
+            mono_en_sync  <= 2'b00;
             wr_gray_s0    <= 11'd0;
             wr_gray_s1    <= 11'd0;
             clr_tgl_sync  <= 2'b00;
@@ -468,8 +665,11 @@ module audio_i2s_dma (
             f_st          <= F_IDLE;
             next_l_m      <= 24'd0;
             next_r_m      <= 24'd0;
+            next_mono_m   <= 24'd0;
             last_l_m      <= 24'd0;
             last_r_m      <= 24'd0;
+            mono_sum_q    <= 18'sd0;
+            mono_prod_q   <= 36'sd0;
             next_und_m    <= 1'b0;
             next_sup_m    <= 1'b0;
             next_sdn_m    <= 1'b0;
@@ -497,6 +697,7 @@ module audio_i2s_dma (
             fmt_24b_sync  <= {fmt_24b_sync[0], cfg_fmt_24b};
             rate_2x_sync  <= {rate_2x_sync[0], cfg_rate_2x};
             mute_sync     <= {mute_sync[0], cfg_mute};
+            mono_en_sync  <= {mono_en_sync[0], cfg_mono_en};
             wr_gray_s0    <= wr_gray_q;
             wr_gray_s1    <= wr_gray_s0;
             clr_tgl_sync  <= {clr_tgl_sync[0], clr_tgl};
@@ -532,7 +733,7 @@ module audio_i2s_dma (
                 case (f_st)
                     F_IDLE: begin
                         if ((!tx_running && (!dma_en_sync[1] || fifo_avail_m >= 11'd4)) ||
-                            (tx_running && bit_cnt == 6'd58 && !frame_ready))
+                            (tx_running && bit_cnt == 6'd52 && !frame_ready))
                             f_st <= F_START;
                     end
 
@@ -546,8 +747,7 @@ module audio_i2s_dma (
                             next_r_m    <= last_r_m;
                             next_und_m  <= 1'b0;
                             next_sup_m  <= 1'b1;
-                            frame_ready <= 1'b1;
-                            f_st        <= F_DONE;
+                            f_st        <= F_MONO0;
                         end else if (slip_pend_m && !slip_dir_q) begin
                             // -1 Drop 1 extra stereo frame before reading next frame
                             slip_ack_q  <= slip_req_sync[1];
@@ -561,6 +761,7 @@ module audio_i2s_dma (
                             end else begin
                                 next_l_m    <= 24'd0;
                                 next_r_m    <= 24'd0;
+                                next_mono_m <= 24'd0;
                                 next_und_m  <= 1'b1;
                                 frame_ready <= 1'b1;
                                 f_st        <= F_DONE;
@@ -571,6 +772,7 @@ module audio_i2s_dma (
                         end else begin
                             next_l_m    <= 24'd0;
                             next_r_m    <= 24'd0;
+                            next_mono_m <= 24'd0;
                             next_und_m  <= 1'b1;
                             frame_ready <= 1'b1;
                             f_st        <= F_DONE;
@@ -589,11 +791,10 @@ module audio_i2s_dma (
 
                     F_CAP0: begin
                         if (!fmt_24b_sync[1]) begin
-                            next_l_m    <= {fifo_rd_data_m[15:0], 8'd0};
-                            next_r_m    <= {fifo_rd_data_m[31:16], 8'd0};
-                            next_und_m  <= 1'b0;
-                            frame_ready <= 1'b1;
-                            f_st        <= F_DONE;
+                            next_l_m   <= {fifo_rd_data_m[15:0], 8'd0};
+                            next_r_m   <= {fifo_rd_data_m[31:16], 8'd0};
+                            next_und_m <= 1'b0;
+                            f_st       <= F_MONO0;
                         end else begin
                             next_l_m     <= fifo_rd_data_m[23:0];
                             fifo_rd_en_m <= 1'b1;
@@ -607,8 +808,30 @@ module audio_i2s_dma (
                     end
 
                     F_CAP1: begin
-                        next_r_m    <= fifo_rd_data_m[23:0];
-                        next_und_m  <= 1'b0;
+                        next_r_m   <= fifo_rd_data_m[23:0];
+                        next_und_m <= 1'b0;
+                        f_st       <= F_MONO0;
+                    end
+
+                    // Hardware Equal-Power Mono Downmixer: 0.7071 * (L + R) via 1x MULT18X18SIO
+                    F_MONO0: begin
+                        mono_sum_q <= $signed({next_l_m[23], next_l_m[23:7]}) +
+                                      $signed({next_r_m[23], next_r_m[23:7]});
+                        f_st <= F_MONO1;
+                    end
+
+                    F_MONO1: begin
+                        mono_prod_q <= mono_sum_q * 18'sd23170;
+                        f_st        <= F_MONO2;
+                    end
+
+                    F_MONO2: begin
+                        if (mono_scaled_w > 21'sd65535)
+                            next_mono_m <= 24'h7FFFFF;
+                        else if (mono_scaled_w < -21'sd65536)
+                            next_mono_m <= 24'h800000;
+                        else
+                            next_mono_m <= {mono_scaled_w[16:0], 7'd0};
                         frame_ready <= 1'b1;
                         f_st        <= F_DONE;
                     end
@@ -633,8 +856,8 @@ module audio_i2s_dma (
 
                     cur_l_m       <= mute_sync[1] ? 24'd0 : next_l_m;
                     cur_r_m       <= mute_sync[1] ? 24'd0 : next_r_m;
-                    cur_l_sh      <= mute_sync[1] ? 24'd0 : next_l_m;
-                    cur_r_sh      <= mute_sync[1] ? 24'd0 : next_r_m;
+                    cur_l_sh      <= mute_sync[1] ? 24'd0 : (mono_en_sync[1] ? next_mono_m : next_l_m);
+                    cur_r_sh      <= mute_sync[1] ? 24'd0 : (mono_en_sync[1] ? next_mono_m : next_r_m);
                     if (!next_und_m) begin
                         last_l_m <= next_l_m;
                         last_r_m <= next_r_m;
@@ -660,8 +883,8 @@ module audio_i2s_dma (
 
                                 cur_l_m       <= mute_sync[1] ? 24'd0 : next_l_m;
                                 cur_r_m       <= mute_sync[1] ? 24'd0 : next_r_m;
-                                cur_l_sh      <= mute_sync[1] ? 24'd0 : next_l_m;
-                                cur_r_sh      <= mute_sync[1] ? 24'd0 : next_r_m;
+                                cur_l_sh      <= mute_sync[1] ? 24'd0 : (mono_en_sync[1] ? next_mono_m : next_l_m);
+                                cur_r_sh      <= mute_sync[1] ? 24'd0 : (mono_en_sync[1] ? next_mono_m : next_r_m);
                                 if (!next_und_m) begin
                                     last_l_m <= next_l_m;
                                     last_r_m <= next_r_m;

@@ -84,10 +84,12 @@
 #define REG_AUD_IRQ_STAT   REG32(AUD_BASE + 0x14u)
 #define REG_AUD_FRAMES     REG32(AUD_BASE + 0x18u)
 #define REG_AUD_UNDERRUNS  REG32(AUD_BASE + 0x1Cu)
-#define REG_AUD_PEAK_LR    REG32(AUD_BASE + 0x20u)
-#define REG_AUD_SLIP_CTRL  REG32(AUD_BASE + 0x24u)
-#define REG_AUD_SLIP_COUNT REG32(AUD_BASE + 0x28u)
-#define REG_AUD_FIFO_PUSH  REG32(AUD_BASE + 0x34u)
+#define REG_AUD_PEAK_LR      REG32(AUD_BASE + 0x20u)
+#define REG_AUD_SLIP_CTRL    REG32(AUD_BASE + 0x24u)
+#define REG_AUD_SLIP_COUNT   REG32(AUD_BASE + 0x28u)
+#define REG_AUD_PEAK_BASS_LR REG32(AUD_BASE + 0x2Cu)
+#define REG_AUD_PEAK_TREB_LR REG32(AUD_BASE + 0x30u)
+#define REG_AUD_FIFO_PUSH    REG32(AUD_BASE + 0x34u)
 
 #define AUD_CTRL_TX_EN     (1u << 0)
 #define AUD_CTRL_DMA_EN    (1u << 1)
@@ -98,6 +100,7 @@
 #define AUD_CTRL_IRQ_HALF  (1u << 6)
 #define AUD_CTRL_IRQ_WRAP  (1u << 7)
 #define AUD_CTRL_IRQ_UND   (1u << 8)
+#define AUD_CTRL_MONO_EN   (1u << 9)
 #define AUD_SLIP_REQ_DROP  (1u << 0)
 #define AUD_SLIP_REQ_DUP   ((1u << 0) | (1u << 1))
 
@@ -203,8 +206,10 @@
 #define PTCF_FLASH_OFFSET 0x000F0000u
 #define PTCF_V1_SIZE      32u
 #define PTCF_V2_SIZE      92u
+#define PTCF_V3_SIZE      180u
 #define PTCF_EXT_MAGIC    0x32585450u
 #define PTCF_EXT3_MAGIC   0x33585450u
+#define PTCF_EXT4_MAGIC   0x34585450u
 #define PTCF_EXT_F_LED    (1u << 0)
 #define LED_STATE_COUNT   6u
 #define PTCF_DEV_NAME_MAX 48u
@@ -255,6 +260,10 @@ typedef struct __attribute__((packed)) {
     char            device_name[PTCF_DEV_NAME_MAX];
     char            hostname[PTCF_HOST_NAME_MAX];
     uint32_t        ext3_crc32;
+    uint32_t        ext4_magic;
+    uint8_t         vga_vu_mode; /* 0 = full-range stereo, 1 = bass/treble stereo */
+    uint8_t         ext4_rsv[3];
+    uint32_t        ext4_crc32;
 } panotune_cfg_t;
 
 typedef struct __attribute__((packed)) {

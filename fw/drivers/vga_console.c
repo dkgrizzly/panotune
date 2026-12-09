@@ -33,6 +33,7 @@
 #define VGA_GLYPH_BULLET   0x1Fu
 
 static int      g_vga_mode         = VGA_MODE_AUTO;
+static int      g_vga_vu_mode      = VGA_VU_MODE_FULL;
 static int      g_vga_ddc_ok       = 0;
 static int      g_vga_enabled      = 0;
 static int      g_vga_spr_en       = 1;
@@ -45,6 +46,14 @@ static uint16_t g_peak_hold_l      = 0u;
 static uint16_t g_peak_hold_r      = 0u;
 static uint8_t  g_peak_decay_l     = 0u;
 static uint8_t  g_peak_decay_r     = 0u;
+static uint16_t g_peak_hold_bl     = 0u;
+static uint16_t g_peak_hold_br     = 0u;
+static uint8_t  g_peak_decay_bl    = 0u;
+static uint8_t  g_peak_decay_br    = 0u;
+static uint16_t g_peak_hold_tl     = 0u;
+static uint16_t g_peak_hold_tr     = 0u;
+static uint8_t  g_peak_decay_tl    = 0u;
+static uint8_t  g_peak_decay_tr    = 0u;
 static uint32_t g_last_scroll_tick = 0xFFFFFFFFu;
 
 static inline uint32_t vga_cell(uint16_t fg444, uint16_t bg444, uint8_t inv, uint8_t glyph)
@@ -324,6 +333,20 @@ int vga_get_mode(void)
     return g_vga_mode;
 }
 
+void vga_set_vu_mode(int vu_mode)
+{
+    int nm = (vu_mode == VGA_VU_MODE_SPLIT) ? VGA_VU_MODE_SPLIT : VGA_VU_MODE_FULL;
+    if (g_vga_vu_mode != nm) {
+        g_vga_vu_mode    = nm;
+        g_vga_meta_dirty = 1;
+    }
+}
+
+int vga_get_vu_mode(void)
+{
+    return g_vga_vu_mode;
+}
+
 int vga_is_enabled(void)
 {
     return g_vga_enabled;
@@ -553,6 +576,41 @@ static void fb_draw_vu_bar(volatile uint32_t *fb, uint32_t row, uint32_t col,
     }
 }
 
+static void vu_update_hold(uint16_t peak, uint16_t *hold, uint8_t *decay)
+{
+    if (peak >= *hold) {
+        *hold  = peak;
+        *decay = 8u;
+    } else if (*decay > 0u) {
+        (*decay)--;
+    } else {
+        *hold = (uint16_t)(((*hold) * 3u) >> 2);
+    }
+}
+
+static void fb_draw_vu_rows(volatile uint32_t *fb, const vga_ui_state_t *st, uint16_t bg)
+{
+    if (st->vu_mode == VGA_VU_MODE_SPLIT) {
+        fb_puts(fb, 20u, 42u, "BL ", 0x6BFu, bg, 3u);
+        fb_draw_vu_bar(fb, 20u, 45u, 29u, st->peak_bass_l, g_peak_hold_bl, bg);
+
+        fb_puts(fb, 21u, 42u, "BR ", 0x6BFu, bg, 3u);
+        fb_draw_vu_bar(fb, 21u, 45u, 29u, st->peak_bass_r, g_peak_hold_br, bg);
+
+        fb_puts(fb, 22u, 42u, "TL ", 0xFD4u, bg, 3u);
+        fb_draw_vu_bar(fb, 22u, 45u, 29u, st->peak_treb_l, g_peak_hold_tl, bg);
+
+        fb_puts(fb, 23u, 42u, "TR ", 0xFD4u, bg, 3u);
+        fb_draw_vu_bar(fb, 23u, 45u, 29u, st->peak_treb_r, g_peak_hold_tr, bg);
+    } else {
+        fb_puts(fb, 21u, 42u, "L ", 0x5CFu, bg, 2u);
+        fb_draw_vu_bar(fb, 21u, 44u, 30u, st->peak_l, g_peak_hold_l, bg);
+
+        fb_puts(fb, 22u, 42u, "R ", 0x5CFu, bg, 2u);
+        fb_draw_vu_bar(fb, 22u, 44u, 30u, st->peak_r, g_peak_hold_r, bg);
+    }
+}
+
 void vga_render_ui(const vga_ui_state_t *st)
 {
     if (!g_vga_enabled || g_vga_mode == VGA_MODE_BARS || !st)
@@ -569,22 +627,12 @@ void vga_render_ui(const vga_ui_state_t *st)
     const uint16_t C_GREEN    = 0x3E7u;
 
     /* Update peak hold indicators */
-    if (st->peak_l >= g_peak_hold_l) {
-        g_peak_hold_l  = st->peak_l;
-        g_peak_decay_l = 8u;
-    } else if (g_peak_decay_l > 0u) {
-        g_peak_decay_l--;
-    } else {
-        g_peak_hold_l = (uint16_t)((g_peak_hold_l * 3u) >> 2);
-    }
-    if (st->peak_r >= g_peak_hold_r) {
-        g_peak_hold_r  = st->peak_r;
-        g_peak_decay_r = 8u;
-    } else if (g_peak_decay_r > 0u) {
-        g_peak_decay_r--;
-    } else {
-        g_peak_hold_r = (uint16_t)((g_peak_hold_r * 3u) >> 2);
-    }
+    vu_update_hold(st->peak_l,      &g_peak_hold_l,  &g_peak_decay_l);
+    vu_update_hold(st->peak_r,      &g_peak_hold_r,  &g_peak_decay_r);
+    vu_update_hold(st->peak_bass_l, &g_peak_hold_bl, &g_peak_decay_bl);
+    vu_update_hold(st->peak_bass_r, &g_peak_hold_br, &g_peak_decay_br);
+    vu_update_hold(st->peak_treb_l, &g_peak_hold_tl, &g_peak_decay_tl);
+    vu_update_hold(st->peak_treb_r, &g_peak_hold_tr, &g_peak_decay_tr);
 
     uint32_t mh = 2166136261u;
     mh = fnv_str(mh, st->ip_str);
@@ -598,6 +646,7 @@ void vga_render_ui(const vga_ui_state_t *st)
     mh = fnv_str(mh, st->album_str);
     mh = fnv_str(mh, st->url_str);
     mh = fnv_u32(mh, (uint32_t)(st->usb_mounted ? 1u : 0u));
+    mh = fnv_u32(mh, (uint32_t)(st->vu_mode ? 1u : 0u));
 
     int is_idle = (!st->state_str || st->state_str[0] == 0 || st->state_str[0] == 'i');
     int is_waiting_spk = (st->state_str && st->state_str[0] == 'b' && is_speaker_proto_str(st->proto_str));
@@ -612,8 +661,7 @@ void vga_render_ui(const vga_ui_state_t *st)
     /* Fast path: update VU bars and smooth scrolling marquee fields directly in active page */
     if (!g_vga_meta_dirty && mh == g_vga_meta_hash) {
         volatile uint32_t *cur_fb = g_vga_page ? VGA_FB_PAGE1_UNCACHED : VGA_FB_PAGE0_UNCACHED;
-        fb_draw_vu_bar(cur_fb, 21u, 44u, 30u, st->peak_l, g_peak_hold_l, C_BG);
-        fb_draw_vu_bar(cur_fb, 22u, 44u, 30u, st->peak_r, g_peak_hold_r, C_BG);
+        fb_draw_vu_rows(cur_fb, st, C_BG);
         if (scroll_tick != g_last_scroll_tick) {
             g_last_scroll_tick = scroll_tick;
             if (!is_blank) {
@@ -709,11 +757,7 @@ void vga_render_ui(const vga_ui_state_t *st)
 
     /* Stereo Hardware VU Card (cols 38..77, rows 19..24, 3-col horizontal inner padding each side) */
     fb_draw_box(fb, 19u, 24u, 38u, 77u, C_BORDER, C_BG);
-    fb_puts(fb, 21u, 42u, "L ", C_LABEL, C_BG, 2u);
-    fb_draw_vu_bar(fb, 21u, 44u, 30u, st->peak_l, g_peak_hold_l, C_BG);
-
-    fb_puts(fb, 22u, 42u, "R ", C_LABEL, C_BG, 2u);
-    fb_draw_vu_bar(fb, 22u, 44u, 30u, st->peak_r, g_peak_hold_r, C_BG);
+    fb_draw_vu_rows(fb, st, C_BG);
 
     /* Flip VGA DMA base to new page (hardware latches cleanly on VBlank) */
     g_vga_page = next_page;

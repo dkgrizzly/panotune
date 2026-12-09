@@ -387,14 +387,6 @@ static void parse_opus_tags(const uint8_t *pkt, uint32_t plen)
     }
 }
 
-static int opus_want_mono(void)
-{
-    return (g_api &&
-            g_api->api_size >= (uint32_t)(__builtin_offsetof(pmod_kernel_api_t, stream_get_mono_mode) +
-                                          sizeof(g_api->stream_get_mono_mode)) &&
-            g_api->stream_get_mono_mode && g_api->stream_get_mono_mode()) ? 1 : 0;
-}
-
 static uint32_t emit_pcm_frames(uint32_t *out_lr, uint32_t max_frames,
                                 uint32_t off, uint32_t total_frames)
 {
@@ -404,14 +396,6 @@ static uint32_t emit_pcm_frames(uint32_t *out_lr, uint32_t max_frames,
         const int16_t *src = g_pcm_buf + off;
         for (uint32_t i = 0u; i < emit; i++) {
             uint16_t u = (uint16_t)src[i];
-            out_lr[i] = ((uint32_t)u << 16) | (uint32_t)u;
-        }
-    } else if (opus_want_mono()) {
-        const int16_t *src = g_pcm_buf + off * 2u;
-        for (uint32_t i = 0u; i < emit; i++) {
-            int16_t l = src[i * 2u];
-            int16_t r = src[i * 2u + 1u];
-            uint16_t u = (uint16_t)(int16_t)(((int32_t)l + (int32_t)r) >> 1);
             out_lr[i] = ((uint32_t)u << 16) | (uint32_t)u;
         }
     } else {
@@ -432,7 +416,7 @@ static void fill_codec_info(pmod_codec_info_t *info, uint32_t consumed, int is_e
     info->bits           = 16u;
     info->max_blk_frames = 2880u;
     info->is_eof         = (uint8_t)(is_eof ? 1u : 0u);
-    info->is_mono_out    = (uint8_t)((g_ch == 1u || opus_want_mono()) ? 1u : 0u);
+    info->is_mono_out    = (uint8_t)(g_ch == 1u ? 1u : 0u);
     if (g_title[0])
         op_copy_str(info->title, sizeof(info->title), g_title);
 }
@@ -615,12 +599,11 @@ static int opus_cb_decode(const uint8_t *in, uint32_t in_len, int eos,
             }
 
             if (g_ogg_stage == 2) {
-                int want_mono = opus_want_mono();
                 int is_celt_only = (plen >= 1u && (g_pkt_buf[0] >> 3) >= 16u);
                 int direct = 0;
                 opus_int16 *pcm_dst = g_pcm_buf;
                 int pcm_cap = (int)OPUS_MAX_PCM_FRAMES;
-                if (g_ch == 2u && !want_mono && g_pre_skip == 0u && g_gain_q8 == 0 && max_frames > 0u) {
+                if (g_ch == 2u && g_pre_skip == 0u && g_gain_q8 == 0 && max_frames > 0u) {
                     int pkt_ns = opus_packet_get_nb_samples(g_pkt_buf, (opus_int32)plen, 48000);
                     if (pkt_ns > 0 && (uint32_t)pkt_ns <= max_frames) {
                         direct  = 1;
@@ -697,7 +680,7 @@ static const pmod_codec_ops_t g_opus_codec = {
     .name      = "Opus",
     .probe     = opus_cb_probe,
     .ops_size  = (uint32_t)sizeof(pmod_codec_ops_t),
-    .flags     = PMOD_CODEC_F_STREAMING | PMOD_CODEC_F_MONO_OPT,
+    .flags     = PMOD_CODEC_F_STREAMING,
     .exts      = "opus",
     .fourccs   = "OpusHead,opus,Opus",
     .min_probe = 40u,

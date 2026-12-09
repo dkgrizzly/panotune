@@ -11,6 +11,9 @@
 #define VGA_MODE_OFF  2
 #define VGA_MODE_BARS 3
 
+#define VGA_VU_MODE_FULL  0
+#define VGA_VU_MODE_SPLIT 1
+
 #define VGA_COLS 80u
 #define VGA_ROWS 30u
 
@@ -33,6 +36,11 @@ typedef struct {
     const char *route_str;
     uint16_t    peak_l;
     uint16_t    peak_r;
+    uint16_t    peak_bass_l;
+    uint16_t    peak_bass_r;
+    uint16_t    peak_treb_l;
+    uint16_t    peak_treb_r;
+    uint8_t     vu_mode;
     uint32_t    frames;
     uint32_t    underruns;
     uint32_t    rx_drops;
@@ -47,6 +55,8 @@ void vga_init(void);
 int  vga_ddc_detect(void);
 void vga_set_mode(int mode);
 int  vga_get_mode(void);
+void vga_set_vu_mode(int vu_mode);
+int  vga_get_vu_mode(void);
 int  vga_is_enabled(void);
 int  vga_is_ddc_detected(void);
 const char *vga_mode_name(int mode);

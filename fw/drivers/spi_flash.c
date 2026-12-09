@@ -127,7 +127,9 @@ static int flash_wait_ready(uint32_t timeout_us)
 
 _Static_assert(offsetof(panotune_cfg_t, ext_crc32) == 88u, "panotune_cfg_t v2 crc offset mismatch");
 _Static_assert(offsetof(panotune_cfg_t, ext3_magic) == 92u, "panotune_cfg_t ext3 offset mismatch");
-_Static_assert(sizeof(panotune_cfg_t) == 180u, "panotune_cfg_t size mismatch");
+_Static_assert(offsetof(panotune_cfg_t, ext3_crc32) == 176u, "panotune_cfg_t v3 crc offset mismatch");
+_Static_assert(offsetof(panotune_cfg_t, ext4_magic) == 180u, "panotune_cfg_t ext4 offset mismatch");
+_Static_assert(sizeof(panotune_cfg_t) == 192u, "panotune_cfg_t size mismatch");
 
 int ptcf_load(panotune_cfg_t *cfg)
 {
@@ -147,20 +149,31 @@ int ptcf_load(panotune_cfg_t *cfg)
 
     uint32_t ext2_len = PTCF_V2_SIZE - PTCF_V1_SIZE - 4u;
     if (cfg->ext_magic != PTCF_EXT_MAGIC ||
-        (cfg->ext_size != (uint16_t)PTCF_V2_SIZE && cfg->ext_size != (uint16_t)sizeof(*cfg)) ||
+        (cfg->ext_size != (uint16_t)PTCF_V2_SIZE &&
+         cfg->ext_size != (uint16_t)PTCF_V3_SIZE &&
+         cfg->ext_size != (uint16_t)sizeof(*cfg)) ||
         spi_flash_crc32(bytes + PTCF_V1_SIZE, ext2_len) != cfg->ext_crc32) {
         for (uint32_t i = PTCF_V1_SIZE; i < PTCF_V2_SIZE; i++)
             bytes[i] = 0u;
     }
 
-    uint32_t ext3_len = (uint32_t)sizeof(*cfg) - PTCF_V2_SIZE - 4u;
+    uint32_t ext3_len = PTCF_V3_SIZE - PTCF_V2_SIZE - 4u;
     if (cfg->ext3_magic != PTCF_EXT3_MAGIC ||
         spi_flash_crc32(bytes + PTCF_V2_SIZE, ext3_len) != cfg->ext3_crc32) {
-        for (uint32_t i = PTCF_V2_SIZE; i < (uint32_t)sizeof(*cfg); i++)
+        for (uint32_t i = PTCF_V2_SIZE; i < PTCF_V3_SIZE; i++)
             bytes[i] = 0u;
     }
     cfg->device_name[PTCF_DEV_NAME_MAX - 1u] = 0;
     cfg->hostname[PTCF_HOST_NAME_MAX - 1u]    = 0;
+
+    uint32_t ext4_len = (uint32_t)sizeof(*cfg) - PTCF_V3_SIZE - 4u;
+    if (cfg->ext4_magic != PTCF_EXT4_MAGIC ||
+        spi_flash_crc32(bytes + PTCF_V3_SIZE, ext4_len) != cfg->ext4_crc32) {
+        for (uint32_t i = PTCF_V3_SIZE; i < (uint32_t)sizeof(*cfg); i++)
+            bytes[i] = 0u;
+    }
+    if (cfg->vga_vu_mode > 1u)
+        cfg->vga_vu_mode = 0u;
     return 0;
 }
 
@@ -187,7 +200,14 @@ int ptcf_save(const panotune_cfg_t *cfg_in, int dry_run)
     c.hostname[PTCF_HOST_NAME_MAX - 1u]    = 0;
     c.ext3_magic = PTCF_EXT3_MAGIC;
     c.ext3_crc32 = spi_flash_crc32(((const uint8_t *)&c) + PTCF_V2_SIZE,
-                                   (uint32_t)sizeof(c) - PTCF_V2_SIZE - 4u);
+                                   PTCF_V3_SIZE - PTCF_V2_SIZE - 4u);
+    c.ext4_magic = PTCF_EXT4_MAGIC;
+    c.vga_vu_mode = (c.vga_vu_mode > 1u) ? 0u : c.vga_vu_mode;
+    c.ext4_rsv[0] = 0u;
+    c.ext4_rsv[1] = 0u;
+    c.ext4_rsv[2] = 0u;
+    c.ext4_crc32 = spi_flash_crc32(((const uint8_t *)&c) + PTCF_V3_SIZE,
+                                   (uint32_t)sizeof(c) - PTCF_V3_SIZE - 4u);
 
     if (dry_run)
         return 0;

@@ -174,12 +174,8 @@ static uint32_t run_stream_decode(const pmod_codec_ops_t *ops, const uint8_t *da
         if (n > 0) {
             assert(info.sample_rate == 48000u && info.channels == exp_ch && info.bits == 16u);
             if (g_test_mono && exp_ch == 2u) {
-                assert(info.is_mono_out == 1u);
-                for (int fi = 0; fi < n; fi++) {
-                    int16_t l = (int16_t)(tmp[fi] & 0xFFFFu);
-                    int16_t r = (int16_t)(tmp[fi] >> 16);
-                    assert(l == r);
-                }
+                /* Stereo Opus leaves output stereo so audio_i2s_dma performs equal-power hw mono downmix */
+                assert(info.is_mono_out == 0u);
             }
             assert(out_n + (uint32_t)n <= cap_frames);
             memcpy(out_lr + out_n, tmp, (uint32_t)n * sizeof(uint32_t));

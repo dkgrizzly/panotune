@@ -52,7 +52,13 @@ static pmod_mgr_t             *g_pmod_mgr   = 0;
 static const pmod_codec_ops_t *g_dyn_codec  = 0;
 static int                     g_dyn_eof    = 0;
 static uint32_t                g_dyn_max_blk = 2048u;
-static int                     g_mono_mode  = 0;
+static int                     g_mono_mode       = 0;
+static int                     g_cur_is_mono_out = 0;
+
+static void stream_sync_hw_mono(void)
+{
+    audio_dma_set_hw_mono(g_mono_mode && !g_cur_is_mono_out && g_pcm_ch != 1u);
+}
 
 static char g_proto[24];
 static char g_url[160];
@@ -245,9 +251,11 @@ void stream_reset(const char *proto_name, const char *url)
 {
     if (g_codec == STREAM_CODEC_DYNAMIC && g_dyn_codec && g_dyn_codec->reset)
         g_dyn_codec->reset();
-    g_dyn_codec   = 0;
-    g_dyn_eof     = 0;
-    g_dyn_max_blk = 2048u;
+    g_dyn_codec       = 0;
+    g_dyn_eof         = 0;
+    g_dyn_max_blk     = 2048u;
+    g_cur_is_mono_out = 0;
+    stream_sync_hw_mono();
 
     audio_dma_stop();
     for (uint32_t i = 0u; i < STREAM_DMA_FRAMES; i++)
@@ -348,6 +356,7 @@ void stream_set_hint(stream_codec_t codec, uint32_t sample_rate,
     if (bits)        g_pcm_bits = bits;
     if (channels)    g_pcm_ch   = channels;
     g_pcm_be   = big_endian;
+    stream_sync_hw_mono();
 
     if (g_pmod_mgr && (codec == STREAM_CODEC_FLAC || codec == STREAM_CODEC_MP3)) {
         const char *tag = (codec == STREAM_CODEC_FLAC) ? "flac" : "mp3";
@@ -455,6 +464,7 @@ static int try_probe_codec(void)
             g_pcm_bits = (uint8_t)wd.bits_per_sample;
             g_pcm_ch   = (uint8_t)wd.channels;
             g_pcm_be   = 0u;
+            stream_sync_hw_mono();
             g_in_pos  += wd.data_pos;
             if (g_in_pos >= g_in_fill)
                 g_in_pos = g_in_fill = 0u;
@@ -510,11 +520,6 @@ static uint32_t decode_pcm_chunk(uint32_t max_frames)
         } else if (g_pcm_bits == 24u && g_pcm_be) {
             l = (int16_t)(((uint16_t)s[0] << 8) | s[1]);
             r = (g_pcm_ch >= 2u) ? (int16_t)(((uint16_t)s[3] << 8) | s[4]) : l;
-        }
-        if (g_mono_mode && g_pcm_ch >= 2u) {
-            int16_t m = (int16_t)(((int32_t)l + (int32_t)r) >> 1);
-            l = m;
-            r = m;
         }
         g_pcm_tmp[i] = ((uint32_t)(uint16_t)r << 16) | (uint16_t)l;
         s += bpf;
@@ -581,8 +586,7 @@ void stream_pump(void)
             uint32_t  contig  = STREAM_DMA_FRAMES - wr_idx;
             uint32_t *out_buf = g_pcm_tmp;
             uint32_t  out_cap = STREAM_PCM_TMP_FRAMES;
-            if (g_dec_inited && g_dyn_max_blk > 0u && g_dyn_max_blk <= 4096u && contig >= g_dyn_max_blk &&
-                (!g_mono_mode || ((g_dyn_codec->flags & PMOD_CODEC_F_MONO_OPT) != 0u))) {
+            if (g_dec_inited && g_dyn_max_blk > 0u && g_dyn_max_blk <= 4096u && contig >= g_dyn_max_blk) {
                 direct_dma = 1;
                 out_buf    = (uint32_t *)(uintptr_t)(0x61000000u + g_dma_wr_off);
                 out_cap    = contig;
@@ -609,16 +613,8 @@ void stream_pump(void)
                 g_dyn_eof = 1;
             if (n > 0) {
                 produced = (uint32_t)n;
-                if (g_mono_mode && !cinfo.is_mono_out) {
-                    for (uint32_t mi = 0u; mi < produced; mi++) {
-                        uint32_t w = out_buf[mi];
-                        int16_t l = (int16_t)(w & 0xFFFFu);
-                        int16_t r = (int16_t)(w >> 16);
-                        int16_t m = (int16_t)(((int32_t)l + (int32_t)r) >> 1);
-                        uint16_t u = (uint16_t)m;
-                        out_buf[mi] = ((uint32_t)u << 16) | (uint32_t)u;
-                    }
-                }
+                g_cur_is_mono_out = cinfo.is_mono_out ? 1 : 0;
+                stream_sync_hw_mono();
             }
         } else if (g_codec == STREAM_CODEC_PCM) {
             produced = decode_pcm_chunk(1024u);
@@ -694,6 +690,7 @@ void stream_pause(int pause_on)
     } else {
         uint32_t ctrl = AUD_CTRL_TX_EN | AUD_CTRL_DMA_EN;
         if (g_sr >= 80000u) ctrl |= AUD_CTRL_RATE_2X;
+        if (audio_dma_get_hw_mono()) ctrl |= AUD_CTRL_MONO_EN;
         REG_AUD_CTRL  = ctrl;
         g_dma_last_rd = audio_dma_get_rd_off() & (STREAM_DMA_BYTES - 1u);
         g_dma_last_us = REG_TIME_US_LO;
@@ -710,6 +707,7 @@ void stream_stop(void)
 void stream_set_mono_mode(int mono_en)
 {
     g_mono_mode = mono_en ? 1 : 0;
+    stream_sync_hw_mono();
 }
 
 int stream_get_mono_mode(void)

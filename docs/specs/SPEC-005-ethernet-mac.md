@@ -59,7 +59,7 @@
 
 ## 3. SPI Flash Config Sector (`PTCF` at `0x0F0000`) & Netboot Protocol
 
-### `PTCF` Config Sector (`panotune_cfg_t`, `32 B` V1 + `92 B` `PTX2` + `180 B` `PTX3` at `M25P80` `0x0F0000`)
+### `PTCF` Config Sector (`panotune_cfg_t`, `32 B` V1 + `92 B` `PTX2` + `180 B` `PTX3` + `192 B` `PTX4` at `M25P80` `0x0F0000`)
 | Offset | Size | Field | Description |
 | :--- | ---: | :--- | :--- |
 | `0x00` | 4 | `magic` | `0x46435450` (`"PTCF"` little-endian) |
@@ -77,9 +77,13 @@
 | `0x5C` | 4 | `ext3_magic` | `0x33585450` (`"PTX3"` little-endian) |
 | `0x60` | 48 | `device_name[48]` | NUL-terminated rich Device Name (`""` defaults to `"PanoTune"`) |
 | `0x90` | 32 | `hostname[32]` | NUL-terminated mDNS hostname (`""` auto-generates lowercase alphanumeric from `device_name`) |
-| `0xB0` | 4 | `ext3_crc32` | IEEE CRC-32 of bytes `0x5C..0xAF` (`sizeof = 180 B`, fits in single `256 B` page program) |
+| `0xB0` | 4 | `ext3_crc32` | IEEE CRC-32 of bytes `0x5C..0xAF` (`PTX3` boundary at `180 B`) |
+| `0xB4` | 4 | `ext4_magic` | `0x34585450` (`"PTX4"` little-endian) |
+| `0xB8` | 1 | `vga_vu_mode` | `0` = Full-Range Stereo (`L/R`), `1` = Bass / Treble Stereo (`BL/BR/TL/TR`) |
+| `0xB9` | 3 | `ext4_rsv[3]` | `0` |
+| `0xBC` | 4 | `ext4_crc32` | IEEE CRC-32 of bytes `0xB4..0xBB` (`sizeof = 192 B`, fits in single `256 B` page program) |
 
-*(Upgrading an older V1 `32 B` or V2 `92 B` flash sector preserves MAC and `led_states` independently while initializing `PTX3` defaults until `/api/device` or any `ptcf_save()` persists `180 B`.)*
+*(Upgrading an older V1 `32 B`, V2 `92 B`, or V3 `180 B` flash sector preserves MAC, `led_states`, and `device_name`/`hostname` independently while initializing `PTX4` defaults until `POST /api/vga` or any `ptcf_save()` persists `192 B`.)*
 
 ### `boot_info_t` Handoff Struct (`0x41FF_F000`, passed as `a0` to netbooted apps)
 Contains `magic` (`0x49425450` `"PTBI"`), `version` (`1`), `lpddr_rd_tap`, `mac[6]`, `ip_addr`, `netmask`, `gateway`, `console_ip`, and `console_port`.

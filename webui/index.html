@@ -134,6 +134,10 @@ nav a.act{color:var(--fg);background:#1e293b;border-color:var(--bd)}
     </div>
     <div class="row"><span>L</span><div class="bar"><div id="vul" class="fill"></div></div><span id="vul_v" class="meta">0</span></div>
     <div class="row"><span>R</span><div class="bar"><div id="vur" class="fill"></div></div><span id="vur_v" class="meta">0</span></div>
+    <div class="row"><span>BL</span><div class="bar"><div id="vubl" class="fill"></div></div><span id="vubl_v" class="meta">0</span></div>
+    <div class="row"><span>BR</span><div class="bar"><div id="vubr" class="fill"></div></div><span id="vubr_v" class="meta">0</span></div>
+    <div class="row"><span>TL</span><div class="bar"><div id="vutl" class="fill"></div></div><span id="vutl_v" class="meta">0</span></div>
+    <div class="row"><span>TR</span><div class="bar"><div id="vutr" class="fill"></div></div><span id="vutr_v" class="meta">0</span></div>
   </section>
 
   <section id="c-aud" class="card hd">
@@ -271,6 +275,12 @@ nav a.act{color:var(--fg);background:#1e293b;border-color:var(--bd)}
         <option value="off">Sleep</option>
       </select>
     </div>
+    <label style="margin-top:8px">VU Meter Mode
+      <select id="vgavu" onchange="setVgaVu(this.value)">
+        <option value="full">Full-Range Stereo</option>
+        <option value="bass_treble">Bass / Treble Stereo</option>
+      </select>
+    </label>
     <div id="vgastat" class="meta"></div>
   </section>
 
@@ -364,9 +374,9 @@ function applyStatus(s){
   g('d-codec').textContent=s.codec;g('d-rate').textContent=s.rate;
   g('frames').textContent=s.frames;g('underruns').textContent=s.underruns;
   g('rxdrops').textContent=s.rx_drops||0;
-  g('vul').style.width=Math.min(100,Math.round((s.peak_l||0)*100/32767))+'%';
-  g('vur').style.width=Math.min(100,Math.round((s.peak_r||0)*100/32767))+'%';
-  g('vul_v').textContent=s.peak_l||0;g('vur_v').textContent=s.peak_r||0;
+  [['vul',s.peak_l],['vur',s.peak_r],['vubl',s.peak_bass_l],['vubr',s.peak_bass_r],['vutl',s.peak_treb_l],['vutr',s.peak_treb_r]].forEach(([id,v])=>{
+    const n=v||0;g(id).style.width=Math.min(100,Math.round(n*100/32767))+'%';g(id+'_v').textContent=n;
+  });
   if(Date.now()>audHold){
     if(s.vol!==undefined){g('vol').value=s.vol;g('vol_v').textContent=s.vol;}
     if(s.bass!==undefined){g('bass').value=s.bass;g('bass_v').textContent=s.bass;}
@@ -477,6 +487,7 @@ async function loadVga(){
     const v=await (await fetch('/api/vga')).json();
     const m=v.mode||'auto';
     if(g('vgamode')&&(m==='auto'||m==='on'||m==='off'))g('vgamode').value=m;
+    if(g('vgavu')&&v.vu_mode)g('vgavu').value=v.vu_mode;
     g('vgastat').textContent='Mode: '+m+' | '+(v.enabled?'ACTIVE 640x480':'SLEEP')+' | DDC: '+(v.ddc?'Detected':'None')+(v.overrun?' | OVERRUN':'');
   }catch(_){}
 }
@@ -485,8 +496,13 @@ async function setVga(m){
   if(v&&v.ok){
     const cur=v.mode||m;
     if(g('vgamode')&&(cur==='auto'||cur==='on'||cur==='off'))g('vgamode').value=cur;
+    if(g('vgavu')&&v.vu_mode)g('vgavu').value=v.vu_mode;
     g('vgastat').textContent='Mode: '+cur+' | '+(v.enabled?'ACTIVE 640x480':'SLEEP')+' | DDC: '+(v.ddc?'Detected':'None');
   }
+}
+async function setVgaVu(vm){
+  const v=await post('/api/vga',{vu_mode:vm});
+  if(v&&v.ok&&g('vgavu')&&v.vu_mode)g('vgavu').value=v.vu_mode;
 }
 const MOD_LBL={slimproto:'SlimProto',snapcast:'Snapcast',sendspin:'Sendspin',mpd:'MPD',rtp_udp:'RTP/UDP',icecast:'Icecast',flac:'FLAC',mp3:'MP3',opus:'Opus',vorbis:'Vorbis',maxmod:'Maxmod'};
 const KIND_RANK={speaker:0,stream:1,codec:2,other:3};
