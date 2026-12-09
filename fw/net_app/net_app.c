@@ -268,12 +268,12 @@ static void usb_bringup(int full_init)
     usb_mount_storage_and_hid();
 }
 
-static void usb_stream_pump(void)
+static int usb_stream_pump(void)
 {
     if (!g_usb_playing || !g_fs.mounted)
-        return;
+        return 0;
     if (stream_in_free() < sizeof(g_usb_chunk))
-        return;
+        return 0;
     int n = fat32_read(&g_fs, &g_usb_file, g_usb_chunk, sizeof(g_usb_chunk));
     if (n > 0)
         (void)stream_push_bytes(g_usb_chunk, (uint32_t)n);
@@ -281,15 +281,16 @@ static void usb_stream_pump(void)
         g_usb_playing = 0;
         stream_set_eos();
     }
+    return 1;
 }
 
-static void usb_hid_service(void)
+static int usb_hid_service(void)
 {
     if (!g_hid.ready)
-        return;
+        return 0;
     uint32_t now = net_now_ms();
     if ((int32_t)(now - g_hid_next_ms) < 0)
-        return;
+        return 0;
     g_hid_next_ms = now + 20u;
     hid_event_t ev = usb_hid_poll(&g_hid);
     if (ev == HID_EV_PLAY_PAUSE) {
@@ -306,11 +307,20 @@ static void usb_hid_service(void)
         g_mute = !g_mute;
         (void)wm8750_set_mute(g_mute);
     }
+    return 1;
 }
 
 static uint16_t g_vu_l = 0u, g_vu_r = 0u;
 static uint16_t g_vu_bass_l = 0u, g_vu_bass_r = 0u;
 static uint16_t g_vu_treb_l = 0u, g_vu_treb_r = 0u;
+
+#define CPU_HIST_LEN 150u
+static uint8_t  g_cpu_hist_tot[CPU_HIST_LEN];
+static uint8_t  g_cpu_hist_aud[CPU_HIST_LEN];
+static uint16_t g_cpu_hist_wr  = 0u;
+static uint16_t g_cpu_hist_cnt = 0u;
+static uint8_t  g_cpu_tot_pct  = 0u;
+static uint8_t  g_cpu_aud_pct  = 0u;
 
 static void apply_device_identity(const char *raw_name, const char *raw_host, int announce_mdns)
 {
@@ -471,8 +481,33 @@ static int get_status_json(char *out, uint32_t max_len, void *ctx)
     p = jstr(out, p, max_len, ",\"art_rev\":"); p = ji32(out, p, max_len, (int32_t)vga_get_art_rev());
     p = jstr(out, p, max_len, ",\"device_name\":\""); p = jesc(out, p, max_len, g_dev_name_eff);
     p = jstr(out, p, max_len, "\",\"hostname\":\""); p = jesc(out, p, max_len, g_host_eff);
-    p = jstr(out, p, max_len, "\"}");
+    p = jstr(out, p, max_len, "\",\"cpu_pct\":"); p = ji32(out, p, max_len, g_cpu_tot_pct);
+    p = jstr(out, p, max_len, ",\"cpu_audio\":"); p = ji32(out, p, max_len, g_cpu_aud_pct);
+    p = jstr(out, p, max_len, "}");
     return (int)p;
+}
+
+static uint32_t j_cpu_arr(char *out, uint32_t p, uint32_t max_len, const uint8_t *ring,
+                          uint16_t start_idx, uint16_t cnt)
+{
+    p = jstr(out, p, max_len, "[");
+    for (uint16_t i = 0u; i < cnt; i++) {
+        if (i > 0u) p = jstr(out, p, max_len, ",");
+        uint16_t idx = (uint16_t)((start_idx + i) % CPU_HIST_LEN);
+        p = ji32(out, p, max_len, ring[idx]);
+    }
+    return jstr(out, p, max_len, "]");
+}
+
+static int get_diag_cpu_json(char *out, uint32_t max_len)
+{
+    uint16_t cnt   = g_cpu_hist_cnt;
+    uint16_t start = (cnt >= CPU_HIST_LEN) ? g_cpu_hist_wr : 0u;
+    uint32_t p = jstr(out, 0u, max_len, "{\"ok\":true,\"step_ms\":200,\"total\":");
+    p = j_cpu_arr(out, p, max_len, g_cpu_hist_tot, start, cnt);
+    p = jstr(out, p, max_len, ",\"audio\":");
+    p = j_cpu_arr(out, p, max_len, g_cpu_hist_aud, start, cnt);
+    return (int)jstr(out, p, max_len, "}");
 }
 
 static void stop_active_streams(void)
@@ -1534,6 +1569,9 @@ static int handle_api(const char *method, const char *path, const char *query,
         return (int)jstr(json_out, p, max_json, "}");
     }
 
+    if (str_eq(method, "GET") && str_eq(path, "/api/diag/cpu"))
+        return get_diag_cpu_json(json_out, max_json);
+
     if (str_eq(method, "GET") && str_eq(path, "/api/lightshow"))
         return get_lightshow_json(json_out, max_json, -1);
 
@@ -1924,20 +1962,20 @@ static void ws_on_close(int conn_id, void *ctx)
         ws_abort_cleanup();
 }
 
-static void upload_service_pump(void)
+static int upload_service_pump(void)
 {
     if (!g_up_active || (g_up_pend_len == 0u && !g_up_finishing))
-        return;
+        return 0;
 
     // Prioritize uninterrupted real-time audio playback over upload I/O
     stream_state_t st = stream_get_state();
     if (st == STREAM_BUFFERING)
-        return;
+        return 0;
     if (st == STREAM_PLAYING) {
         if (stream_get_dma_fill() < (stream_get_dma_size() / 2u))
-            return;
+            return 0;
         if (g_up_kind == 1 && g_usb_playing && stream_in_avail() < 16384u)
-            return;
+            return 0;
     }
 
     if (g_up_pend_len > 0u) {
@@ -1950,14 +1988,14 @@ static void upload_service_pump(void)
                 int conn = g_up_conn;
                 ws_abort_cleanup();
                 ws_send_err(conn, "write_failed");
-                return;
+                return 1;
             }
         } else if (g_up_kind == 2) {
             if ((g_up_written + take) > HTTP_MAX_BODY_SIZE) {
                 int conn = g_up_conn;
                 ws_abort_cleanup();
                 ws_send_err(conn, "too_large");
-                return;
+                return 1;
             }
             memcpy((uint8_t *)HTTP_STAGING_ADDR + g_up_written, g_up_buf + g_up_pend_off, take);
         }
@@ -1979,6 +2017,7 @@ static void upload_service_pump(void)
 
     if (g_up_pend_len == 0u && g_up_finishing)
         ws_finalize_upload();
+    return 1;
 }
 
 void app_trap_handler(void)
@@ -2103,8 +2142,17 @@ void app_main(void)
     int announced_ip = 0;
     uint32_t next_vu_ms = net_now_ms();
     uint32_t next_led_ms = next_vu_ms;
+    uint32_t cpu_win_t0 = REG_TIME_US_LO;
+    uint32_t cpu_busy_us = 0u;
+    uint32_t cpu_audio_us = 0u;
     for (;;) {
+        uint32_t rx0 = net_rx_count(), tx0 = net_tx_count();
+        uint32_t t0 = REG_TIME_US_LO;
         net_poll();
+        uint32_t dt = REG_TIME_US_LO - t0;
+        if (net_rx_count() != rx0 || net_tx_count() != tx0)
+            cpu_busy_us += dt;
+
         if (!announced_ip && net_is_ready()) {
             static char line[48];
             uint32_t p = jstr(line, 0u, sizeof(line), "NET READY ");
@@ -2113,27 +2161,78 @@ void app_main(void)
             app_log(line);
             announced_ip = 1;
         }
-        http_server_poll();
+        t0 = REG_TIME_US_LO;
+        if (http_server_poll())
+            cpu_busy_us += (REG_TIME_US_LO - t0);
+
         if (g_reboot_at_ms != 0u && (int32_t)(net_now_ms() - g_reboot_at_ms) >= 0) {
             REG_SOFT_RESET = 0x52535401u;
         }
+
+        uint32_t bi0 = stream_get_bytes_in();
+        rx0 = net_rx_count(); tx0 = net_tx_count();
+        t0 = REG_TIME_US_LO;
         pmod_proto_poll_all(&g_pmod);
-        usb_stream_pump();
-        usb_hid_service();
+        dt = REG_TIME_US_LO - t0;
+        if (stream_get_bytes_in() != bi0 || net_rx_count() != rx0 || net_tx_count() != tx0 || dt >= 60u)
+            cpu_busy_us += dt;
+
+        t0 = REG_TIME_US_LO;
+        if (usb_stream_pump())
+            cpu_busy_us += (REG_TIME_US_LO - t0);
+
+        t0 = REG_TIME_US_LO;
+        if (usb_hid_service())
+            cpu_busy_us += (REG_TIME_US_LO - t0);
+
+        uint32_t fr0 = stream_get_frames_decoded(), av0 = stream_in_avail();
+        t0 = REG_TIME_US_LO;
         stream_pump();
-        upload_service_pump();
+        dt = REG_TIME_US_LO - t0;
+        if (stream_get_frames_decoded() != fr0 || stream_in_avail() != av0 || dt >= 60u) {
+            cpu_audio_us += dt;
+            cpu_busy_us  += dt;
+        }
+
+        t0 = REG_TIME_US_LO;
+        if (upload_service_pump())
+            cpu_busy_us += (REG_TIME_US_LO - t0);
 
         uint32_t ms_now = net_now_ms();
         if ((int32_t)(ms_now - next_vu_ms) >= 0) {
+            t0 = REG_TIME_US_LO;
             audio_dma_get_peaks_ex(&g_vu_l, &g_vu_r,
                                    &g_vu_bass_l, &g_vu_bass_r,
                                    &g_vu_treb_l, &g_vu_treb_r, 1);
             update_vga_display(ms_now);
+            cpu_busy_us += (REG_TIME_US_LO - t0);
             next_vu_ms = ms_now + 100u;
         }
         if ((int32_t)(ms_now - next_led_ms) >= 0) {
+            t0 = REG_TIME_US_LO;
             led_fx_tick(ms_now, get_cur_led_state(), (g_vu_l > g_vu_r) ? g_vu_l : g_vu_r);
+            cpu_busy_us += (REG_TIME_US_LO - t0);
             next_led_ms = ms_now + 30u;
+        }
+
+        uint32_t win_us = REG_TIME_US_LO - cpu_win_t0;
+        if (win_us >= 200000u) {
+            uint32_t busy = (cpu_busy_us > win_us) ? win_us : cpu_busy_us;
+            uint32_t aud_u = (cpu_audio_us > busy) ? busy : cpu_audio_us;
+            uint32_t tot_p = (busy * 100u + (win_us >> 1)) / win_us;
+            uint32_t aud_p = (aud_u * 100u + (win_us >> 1)) / win_us;
+            if (tot_p > 100u) tot_p = 100u;
+            if (aud_p > tot_p) aud_p = tot_p;
+            g_cpu_tot_pct = (uint8_t)tot_p;
+            g_cpu_aud_pct = (uint8_t)aud_p;
+            g_cpu_hist_tot[g_cpu_hist_wr] = g_cpu_tot_pct;
+            g_cpu_hist_aud[g_cpu_hist_wr] = g_cpu_aud_pct;
+            g_cpu_hist_wr = (uint16_t)((g_cpu_hist_wr + 1u) % CPU_HIST_LEN);
+            if (g_cpu_hist_cnt < CPU_HIST_LEN)
+                g_cpu_hist_cnt++;
+            cpu_busy_us  = 0u;
+            cpu_audio_us = 0u;
+            cpu_win_t0   = REG_TIME_US_LO;
         }
     }
 }

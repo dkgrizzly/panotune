@@ -37,7 +37,7 @@ static http_conn_t    g_conns[HTTP_MAX_CONNS];
 static int            g_body_owner = -1;
 static uint8_t       *g_body_buf   = 0;
 static char           g_http_json[4096];
-static char           g_http_sse[1100];
+static char           g_http_sse[1280];
 static uint8_t        g_ws_rx[4608];
 static uint32_t       g_ws_rx_len  = 0u;
 static int            g_ws_owner   = -1;
@@ -519,8 +519,9 @@ void http_server_init(const http_app_ops_t *ops)
     (void)net_tcp_listen(80u, on_http_accept, 0);
 }
 
-void http_server_poll(void)
+int http_server_poll(void)
 {
+    int did_work = 0;
     uint32_t now = net_now_ms();
     for (int i = 0; i < (int)HTTP_MAX_CONNS; i++) {
         http_conn_t *c = &g_conns[i];
@@ -528,6 +529,7 @@ void http_server_poll(void)
             continue;
         tcp_state_t ts = net_tcp_state(c->sock);
         if (ts == TCP_CLOSED) {
+            did_work = 1;
             int was_ws = (c->state == HCONN_WS);
             if (g_body_owner == i) g_body_owner = -1;
             if (g_ws_owner == i) {
@@ -545,11 +547,13 @@ void http_server_poll(void)
         }
         if (c->state == HCONN_SEND_RAW) {
             if (ts == TCP_CLOSE_WAIT || (int32_t)(now - c->start_ms) > 15000) {
+                did_work = 1;
                 conn_close(i);
                 continue;
             }
             uint32_t avail = net_tcp_tx_free(c->sock);
             if (avail > 0u && c->tx_off < c->tx_len) {
+                did_work = 1;
                 uint32_t rem  = c->tx_len - c->tx_off;
                 uint32_t take = rem;
                 if (take > 4096u) take = 4096u;
@@ -561,18 +565,23 @@ void http_server_poll(void)
                 }
                 c->tx_off += (uint32_t)n;
             }
-            if (c->tx_off >= c->tx_len)
+            if (c->tx_off >= c->tx_len) {
+                did_work = 1;
                 conn_close(i);
+            }
             continue;
         }
         if (c->state == HCONN_WS) {
             uint32_t room = (uint32_t)(sizeof(g_ws_rx) - 1u) - g_ws_rx_len;
             if (room > 0u && net_tcp_avail(c->sock) > 0u) {
                 int n = net_tcp_recv(c->sock, g_ws_rx + g_ws_rx_len, room);
-                if (n > 0)
+                if (n > 0) {
+                    did_work = 1;
                     g_ws_rx_len += (uint32_t)n;
+                }
             }
             while (c->state == HCONN_WS && g_ws_rx_len >= 2u) {
+                did_work = 1;
                 uint8_t  b0     = g_ws_rx[0];
                 uint8_t  b1     = g_ws_rx[1];
                 uint8_t  op     = b0 & 0x0Fu;
@@ -621,16 +630,20 @@ void http_server_poll(void)
                     g_ws_rx[k] = g_ws_rx[fsz + k];
                 g_ws_rx_len = rem;
             }
-            if (c->state == HCONN_WS && ts == TCP_CLOSE_WAIT)
+            if (c->state == HCONN_WS && ts == TCP_CLOSE_WAIT) {
+                did_work = 1;
                 conn_close(i);
+            }
             continue;
         }
         if (c->state == HCONN_SSE) {
             if (ts == TCP_CLOSE_WAIT) {
+                did_work = 1;
                 conn_close(i);
                 continue;
             }
             if ((int32_t)(now - c->next_sse_ms) >= 0) {
+                did_work = 1;
                 c->next_sse_ms = now + 200u;
                 if (g_ops.get_status_json && net_tcp_tx_free(c->sock) > 1024u) {
                     uint32_t p = append_str(g_http_sse, 0u, sizeof(g_http_sse), "data: ");
@@ -650,12 +663,14 @@ void http_server_poll(void)
             if (room > 0u && net_tcp_avail(c->sock) > 0u) {
                 int n = net_tcp_recv(c->sock, c->hdr + c->hdr_len, room);
                 if (n > 0) {
+                    did_work = 1;
                     c->hdr_len += (uint32_t)n;
                     c->hdr[c->hdr_len] = 0;
                 }
             }
             int parsed = parse_headers(c);
             if (parsed > 0) {
+                did_work = 1;
                 if (c->content_len == 0u) {
                     dispatch_request(i, (const uint8_t *)"", 0u);
                     continue;
@@ -683,27 +698,33 @@ void http_server_poll(void)
                     }
                 }
             } else if (c->hdr_len >= HTTP_HDR_BUF_SIZE - 1u || ts == TCP_CLOSE_WAIT) {
+                did_work = 1;
                 send_http_reply(c->sock, 400, "application/json", 0, "{\"error\":\"bad_hdr\"}", 19u);
                 conn_close(i);
             } else if ((int32_t)(now - c->start_ms) > 5000) {
+                did_work = 1;
                 conn_close(i);
             }
         } else if (c->state == HCONN_RECV_BODY) {
             while (c->body_got < c->content_len && net_tcp_avail(c->sock) > 0u) {
                 int n = net_tcp_recv(c->sock, g_body_buf + c->body_got, c->content_len - c->body_got);
                 if (n <= 0) break;
+                did_work = 1;
                 c->body_got += (uint32_t)n;
             }
             if (c->body_got >= c->content_len) {
+                did_work = 1;
                 if (c->content_len < HTTP_STAGING_LIMIT)
                     g_body_buf[c->content_len] = 0;
                 dispatch_request(i, g_body_buf, c->content_len);
             } else if (ts == TCP_CLOSE_WAIT || (int32_t)(now - c->start_ms) > 15000) {
+                did_work = 1;
                 send_http_reply(c->sock, 400, "application/json", 0, "{\"error\":\"eof\"}", 15u);
                 conn_close(i);
             }
         }
     }
+    return did_work;
 }
 
 static const char *find_json_key(const char *json, const char *key)

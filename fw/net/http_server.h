@@ -28,7 +28,7 @@ typedef struct {
 } http_app_ops_t;
 
 void http_server_init(const http_app_ops_t *ops);
-void http_server_poll(void);
+int  http_server_poll(void);
 
 // RFC 6455 WebSocket helpers
 int  http_ws_send_text(int conn_id, const char *text, uint32_t len);

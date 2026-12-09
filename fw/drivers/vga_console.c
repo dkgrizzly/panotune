@@ -26,11 +26,11 @@
 #define VGA_GLYPH_PAUSE    0x17u
 #define VGA_GLYPH_STOP     0x18u
 #define VGA_GLYPH_NOTE     0x19u
-#define VGA_GLYPH_SPK      0x1Au
-#define VGA_GLYPH_SOLID    0x1Bu
-#define VGA_GLYPH_T_L      0x1Du
-#define VGA_GLYPH_T_R      0x1Eu
 #define VGA_GLYPH_BULLET   0x1Fu
+
+static const uint8_t g_rbar_glyphs[7] = {
+    0x0Du, 0x0Eu, 0x0Fu, 0x1Au, 0x1Bu, 0x1Cu, 0x1Du
+};
 
 static int      g_vga_mode         = VGA_MODE_AUTO;
 static int      g_vga_vu_mode      = VGA_VU_MODE_FULL;
@@ -539,9 +539,9 @@ static uint32_t fnv_u32(uint32_t h, uint32_t v)
     return h;
 }
 
-static void fb_draw_vu_bar(volatile uint32_t *fb, uint32_t row, uint32_t col,
-                           uint32_t width_cols, uint16_t peak, uint16_t hold_peak,
-                           uint16_t bg)
+static void fb_draw_vu_bar_common(volatile uint32_t *fb, uint32_t row, uint32_t col,
+                                  uint32_t width_cols, uint16_t peak, uint16_t hold_peak,
+                                  uint16_t bg, int rev)
 {
     /* Sub-character 8 pixels/col: scale 0..32767 linearly with light boost for low levels */
     uint32_t scaled = ((uint32_t)peak * (width_cols * 8u)) >> 15;
@@ -563,17 +563,33 @@ static void fb_draw_vu_bar(volatile uint32_t *fb, uint32_t row, uint32_t col,
         else
             col_fg = 0xF44u; /* Red */
 
+        uint32_t x = rev ? (col + (width_cols - 1u - i)) : (col + i);
         uint32_t rem = (scaled > (i * 8u)) ? (scaled - (i * 8u)) : 0u;
         if (rem >= 8u) {
-            fb[row * VGA_COLS + col + i] = vga_cell(col_fg, bg, 0u, VGA_GLYPH_BAR8);
+            fb[row * VGA_COLS + x] = vga_cell(col_fg, bg, 0u, VGA_GLYPH_BAR8);
         } else if (rem > 0u) {
-            fb[row * VGA_COLS + col + i] = vga_cell(col_fg, bg, 0u, (uint8_t)(VGA_GLYPH_BAR1 + rem - 1u));
+            uint8_t gl = rev ? g_rbar_glyphs[rem - 1u] : (uint8_t)(VGA_GLYPH_BAR1 + rem - 1u);
+            fb[row * VGA_COLS + x] = vga_cell(col_fg, bg, 0u, gl);
         } else if (hold_peak > 400u && i == hold_col) {
-            fb[row * VGA_COLS + col + i] = vga_cell(0xFFFu, bg, 0u, VGA_GLYPH_PEAK);
+            fb[row * VGA_COLS + x] = vga_cell(0xFFFu, bg, 0u, VGA_GLYPH_PEAK);
         } else {
-            fb[row * VGA_COLS + col + i] = vga_cell(0x235u, bg, 0u, VGA_GLYPH_TRACK);
+            fb[row * VGA_COLS + x] = vga_cell(0x235u, bg, 0u, VGA_GLYPH_TRACK);
         }
     }
+}
+
+static void fb_draw_vu_bar(volatile uint32_t *fb, uint32_t row, uint32_t col,
+                           uint32_t width_cols, uint16_t peak, uint16_t hold_peak,
+                           uint16_t bg)
+{
+    fb_draw_vu_bar_common(fb, row, col, width_cols, peak, hold_peak, bg, 0);
+}
+
+static void fb_draw_vu_bar_rev(volatile uint32_t *fb, uint32_t row, uint32_t col,
+                               uint32_t width_cols, uint16_t peak, uint16_t hold_peak,
+                               uint16_t bg)
+{
+    fb_draw_vu_bar_common(fb, row, col, width_cols, peak, hold_peak, bg, 1);
 }
 
 static void vu_update_hold(uint16_t peak, uint16_t *hold, uint8_t *decay)
@@ -591,17 +607,14 @@ static void vu_update_hold(uint16_t peak, uint16_t *hold, uint8_t *decay)
 static void fb_draw_vu_rows(volatile uint32_t *fb, const vga_ui_state_t *st, uint16_t bg)
 {
     if (st->vu_mode == VGA_VU_MODE_SPLIT) {
-        fb_puts(fb, 20u, 42u, "BL ", 0x6BFu, bg, 3u);
-        fb_draw_vu_bar(fb, 20u, 45u, 29u, st->peak_bass_l, g_peak_hold_bl, bg);
+        /* Side-by-side center-out mirrored L/R bars with T on top (row 21) and B on bottom (row 22) */
+        fb_draw_vu_bar_rev(fb, 21u, 41u, 15u, st->peak_treb_l, g_peak_hold_tl, bg);
+        fb_puts(fb, 21u, 56u, " T ", 0xFD4u, bg, 3u);
+        fb_draw_vu_bar(fb, 21u, 59u, 15u, st->peak_treb_r, g_peak_hold_tr, bg);
 
-        fb_puts(fb, 21u, 42u, "BR ", 0x6BFu, bg, 3u);
-        fb_draw_vu_bar(fb, 21u, 45u, 29u, st->peak_bass_r, g_peak_hold_br, bg);
-
-        fb_puts(fb, 22u, 42u, "TL ", 0xFD4u, bg, 3u);
-        fb_draw_vu_bar(fb, 22u, 45u, 29u, st->peak_treb_l, g_peak_hold_tl, bg);
-
-        fb_puts(fb, 23u, 42u, "TR ", 0xFD4u, bg, 3u);
-        fb_draw_vu_bar(fb, 23u, 45u, 29u, st->peak_treb_r, g_peak_hold_tr, bg);
+        fb_draw_vu_bar_rev(fb, 22u, 41u, 15u, st->peak_bass_l, g_peak_hold_bl, bg);
+        fb_puts(fb, 22u, 56u, " B ", 0x6BFu, bg, 3u);
+        fb_draw_vu_bar(fb, 22u, 59u, 15u, st->peak_bass_r, g_peak_hold_br, bg);
     } else {
         fb_puts(fb, 21u, 42u, "L ", 0x5CFu, bg, 2u);
         fb_draw_vu_bar(fb, 21u, 44u, 30u, st->peak_l, g_peak_hold_l, bg);

@@ -27,9 +27,10 @@ body{margin:0;background:var(--bg);color:var(--fg);padding:16px}
 .wrap.pg-cfg.no-net #c-mod{grid-row:1 / span 2}
 .wrap.pg-files #c-now{grid-column:1;grid-row:1}
 .wrap.pg-files #c-usb{grid-column:2 / span 2;grid-row:1}
+.wrap.pg-diag #c-diag{grid-column:1 / -1}
 @media (max-width:899px){
-  .wrap,.wrap.pg-main,.wrap.pg-cfg,.wrap.pg-cfg.no-net,.wrap.pg-files{grid-template-columns:1fr;grid-template-rows:auto}
-  .wrap.pg-main>.card,.wrap.pg-cfg>.card,.wrap.pg-files>.card,.span2{grid-column:auto;grid-row:auto}
+  .wrap,.wrap.pg-main,.wrap.pg-cfg,.wrap.pg-cfg.no-net,.wrap.pg-files,.wrap.pg-diag{grid-template-columns:1fr;grid-template-rows:auto}
+  .wrap.pg-main>.card,.wrap.pg-cfg>.card,.wrap.pg-files>.card,.wrap.pg-diag>.card,.span2{grid-column:auto;grid-row:auto}
   .wrap.pg-main #c-art{order:1}
   .wrap.pg-main #c-now{order:2}
   .wrap.pg-main #c-aud{order:3}
@@ -46,6 +47,9 @@ h1{font-size:1.25rem;margin:0;color:var(--acc);display:flex;align-items:center;g
 h2{font-size:.95rem;margin:0 0 10px;color:var(--mut);text-transform:uppercase;letter-spacing:.05em}
 .card{background:var(--card);border:1px solid var(--bd);border-radius:10px;padding:14px;min-width:0}
 .artcv{width:100%;aspect-ratio:1/1;display:block;border-radius:6px;background:#0b1015;border:1px solid var(--bd)}
+.cpucv{width:100%;height:150px;display:block;border-radius:6px;background:#0b1015;border:1px solid var(--bd);margin-top:6px}
+.cpuleg{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px;margin-top:12px;font-size:.82rem;color:var(--mut)}
+.dot{display:inline-block;width:9px;height:9px;border-radius:2px;margin-right:4px;vertical-align:middle}
 .row{display:flex;gap:8px;align-items:center;margin:8px 0;flex-wrap:wrap}
 button{background:#23303d;color:var(--fg);border:1px solid var(--bd);border-radius:6px;padding:6px 12px;cursor:pointer}
 button:hover{border-color:var(--acc)}
@@ -138,6 +142,11 @@ nav a.act{color:var(--fg);background:#1e293b;border-color:var(--bd)}
     <div class="row"><span>BR</span><div class="bar"><div id="vubr" class="fill"></div></div><span id="vubr_v" class="meta">0</span></div>
     <div class="row"><span>TL</span><div class="bar"><div id="vutl" class="fill"></div></div><span id="vutl_v" class="meta">0</span></div>
     <div class="row"><span>TR</span><div class="bar"><div id="vutr" class="fill"></div></div><span id="vutr_v" class="meta">0</span></div>
+    <div class="cpuleg">
+      <div>CPU: <strong id="cpu-cur" style="color:var(--fg)">0</strong>% | Audio: <strong id="cpu-aud" style="color:var(--ok)">0</strong>% | Peak: <strong id="cpu-pk" style="color:var(--fg)">0</strong>%</div>
+      <div><span><i class="dot" style="background:#38bdf8"></i>Total</span> &nbsp; <span><i class="dot" style="background:#34d399"></i>Audio Decode</span> &nbsp; <span style="color:#fbbf24">-- 75% limit</span></div>
+    </div>
+    <canvas id="cpucv" width="600" height="150" class="cpucv"></canvas>
   </section>
 
   <section id="c-aud" class="card hd">
@@ -377,6 +386,12 @@ function applyStatus(s){
   [['vul',s.peak_l],['vur',s.peak_r],['vubl',s.peak_bass_l],['vubr',s.peak_bass_r],['vutl',s.peak_treb_l],['vutr',s.peak_treb_r]].forEach(([id,v])=>{
     const n=v||0;g(id).style.width=Math.min(100,Math.round(n*100/32767))+'%';g(id+'_v').textContent=n;
   });
+  if(pg==='/diag'&&s.cpu_pct!==undefined){
+    const tc=Math.max(0,Math.min(100,+s.cpu_pct||0)),ac=Math.max(0,Math.min(tc,+s.cpu_audio||0));
+    cpuTot.push(tc);cpuAud.push(ac);
+    if(cpuTot.length>CPU_MAX){cpuTot.shift();cpuAud.shift();}
+    updCpuUi(tc,ac);
+  }
   if(Date.now()>audHold){
     if(s.vol!==undefined){g('vol').value=s.vol;g('vol_v').textContent=s.vol;}
     if(s.bass!==undefined){g('bass').value=s.bass;g('bass_v').textContent=s.bass;}
@@ -723,6 +738,61 @@ async function saveDevice(){
     g('devstat').textContent='Error';
   }
 }
+const CPU_MAX=150;
+let cpuTot=[],cpuAud=[];
+function drawSeries(ctx,arr,l,t,w,h,stroke,fill){
+  if(!arr.length)return;
+  const base=CPU_MAX-arr.length;
+  if(arr.length===1){
+    const x=l+((base)/(CPU_MAX-1))*w,y=t+h-(arr[0]/100)*h;
+    ctx.fillStyle=stroke;ctx.fillRect(x-1.5,y-1.5,3,3);return;
+  }
+  ctx.beginPath();
+  for(let i=0;i<arr.length;i++){
+    const x=l+((base+i)/(CPU_MAX-1))*w,y=t+h-(arr[i]/100)*h;
+    if(i===0)ctx.moveTo(x,y);else ctx.lineTo(x,y);
+  }
+  ctx.strokeStyle=stroke;ctx.lineWidth=1.8;ctx.stroke();
+  ctx.lineTo(l+((base+arr.length-1)/(CPU_MAX-1))*w,t+h);ctx.lineTo(l+(base/(CPU_MAX-1))*w,t+h);ctx.closePath();
+  ctx.fillStyle=fill;ctx.fill();
+}
+function drawCpuGraph(){
+  const cv=g('cpucv');if(!cv)return;
+  const ctx=cv.getContext('2d'),W=cv.width,H=cv.height,L=34,R=8,T=10,B=20,pw=W-L-R,ph=H-T-B;
+  ctx.clearRect(0,0,W,H);
+  ctx.font='10px system-ui,sans-serif';
+  [0,25,50,75,100].forEach(pct=>{
+    const y=Math.round(T+ph-(pct/100)*ph)+0.5;
+    ctx.save();ctx.beginPath();
+    if(pct===75){ctx.setLineDash([4,4]);ctx.strokeStyle='rgba(251,191,36,0.55)';}
+    else{ctx.strokeStyle='rgba(139,155,176,0.18)';}
+    ctx.moveTo(L,y);ctx.lineTo(W-R,y);ctx.stroke();ctx.restore();
+    ctx.fillStyle=pct===75?'#fbbf24':'#8b9bb0';
+    ctx.textAlign='right';ctx.textBaseline='middle';ctx.fillText(pct+'%',L-5,y);
+  });
+  ctx.fillStyle='#8b9bb0';ctx.textBaseline='bottom';
+  ctx.textAlign='left';ctx.fillText('-30s',L,H-3);
+  ctx.textAlign='center';ctx.fillText('-15s',L+pw/2,H-3);
+  ctx.textAlign='right';ctx.fillText('now',W-R,H-3);
+  drawSeries(ctx,cpuTot,L,T,pw,ph,'#38bdf8','rgba(56,189,248,0.16)');
+  drawSeries(ctx,cpuAud,L,T,pw,ph,'#34d399','rgba(52,211,153,0.22)');
+}
+function updCpuUi(tc,ac){
+  if(g('cpu-cur'))g('cpu-cur').textContent=tc;
+  if(g('cpu-aud'))g('cpu-aud').textContent=ac;
+  if(g('cpu-pk'))g('cpu-pk').textContent=cpuTot.length?Math.max(...cpuTot):tc;
+  drawCpuGraph();
+}
+async function loadDiagCpu(){
+  try{
+    const d=await (await fetch('/api/diag/cpu',{cache:'no-store'})).json();
+    if(d&&d.ok&&Array.isArray(d.total)){
+      cpuTot=d.total.slice(-CPU_MAX);
+      cpuAud=Array.isArray(d.audio)?d.audio.slice(-CPU_MAX):cpuTot.map(()=>0);
+      updCpuUi(cpuTot.length?cpuTot[cpuTot.length-1]:0,cpuAud.length?cpuAud[cpuAud.length-1]:0);
+    }
+  }catch(_){}
+}
 const pg=location.pathname;
 const show=ids=>ids.forEach(id=>g(id).classList.remove('hd'));
 fetch('/api/status').then(r=>r.json()).then(applyStatus).catch(()=>{});
@@ -733,6 +803,7 @@ if(pg==='/factory'){
 }else if(pg==='/diag'){
   g('wrap').classList.add('pg-diag');
   show(['c-diag']);
+  loadDiagCpu();
   const es=new EventSource('/api/events');
   es.onmessage=e=>{try{applyStatus(JSON.parse(e.data));}catch(_){}};
 }else if(pg==='/lightshow'){
