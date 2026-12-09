@@ -377,18 +377,22 @@ static void candle_pick_target(uint16_t h_base, uint8_t s_base, uint8_t l_base, 
         int32_t r2 = (int32_t)(next_rand16() & 0xFFu) - 128;
         raw = (r1 + r2) >> 1;
     }
-    int32_t delta = (raw * (int32_t)scale) >> 8;
+    int32_t delta = (raw >= 0) ? ((raw * (int32_t)scale + 127) / 255)
+                               : -(((-raw) * (int32_t)scale + 127) / 255);
     if (delta > 0) {
-        int32_t dh_yel = hue_delta_signed((int32_t)h_base, 256); /* Red -> Yellow */
-        uint16_t h_t = wrap_hue((int32_t)h_base + ((dh_yel * delta) >> 7));
-        int32_t s_t = clamp_i32((int32_t)s_base - ((delta * (int32_t)s_base) >> 7), 0, 255);
-        int32_t l_t = clamp_i32((int32_t)l_base + ((delta * (255 - (int32_t)l_base)) >> 7), 0, 255);
+        /* Subtle +H rotation toward yellow (+10 deg at rand=192) and hot-core white at rand=255 */
+        int32_t  dh = (delta * 85 + 63) >> 7;
+        uint16_t h_t = wrap_hue((int32_t)h_base + dh);
+        int32_t  t2 = (delta * delta + 63) / 127;
+        int32_t  t3 = (t2 * delta + 63) / 127;
+        int32_t  s_t = clamp_i32((int32_t)s_base - ((t3 * (int32_t)s_base + 63) / 127), 0, 255);
+        int32_t  l_t = clamp_i32((int32_t)l_base + ((t2 * (255 - (int32_t)l_base) + 63) / 127), 0, 255);
         g_candle_st.h_tgt_q8 = (int32_t)h_t << 8;
         g_candle_st.s_tgt_q8 = s_t << 8;
         g_candle_st.l_tgt_q8 = l_t << 8;
         g_candle_st.cur_mag  = delta;
     } else {
-        int32_t l_t = clamp_i32((int32_t)l_base + ((delta * (int32_t)l_base) >> 7), 4, 255);
+        int32_t l_t = clamp_i32(((int32_t)l_base * (256 + delta) + 128) >> 8, 1, 255);
         g_candle_st.h_tgt_q8 = (int32_t)h_base << 8;
         g_candle_st.s_tgt_q8 = (int32_t)s_base << 8;
         g_candle_st.l_tgt_q8 = l_t << 8;

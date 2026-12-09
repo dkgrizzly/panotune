@@ -966,17 +966,17 @@ static void test_led_fx_presets(void)
     }
     assert(plasma_changed == 1);
 
-    /* Flickering Candle: warm positive licks (higher G/luma) and dimmer dips */
-    led_state_cfg_t ca = { LED_PRESET_CANDLE, 0xFFu, 0x30u, 0x00u, 220u, 200u, 180u, 0u };
+    /* Flickering Candle: >=50% brightness floor on dips, warm +H yellow/white licks on peaks */
+    led_state_cfg_t ca = { LED_PRESET_CANDLE, 0xFFu, 0x80u, 0x00u, 255u, 255u, 200u, 0u };
     uint8_t ca_min_g = 255u, ca_max_g = 0u, ca_min_r = 255u, ca_max_r = 0u;
-    for (uint32_t t = 5000u; t <= 9000u; t += 30u) {
+    for (uint32_t t = 5000u; t <= 15000u; t += 30u) {
         led_fx_eval(&ca, t, 0u, &pr, &pg, &pb);
         if (pr < ca_min_r) ca_min_r = pr;
         if (pr > ca_max_r) ca_max_r = pr;
         if (pg < ca_min_g) ca_min_g = pg;
         if (pg > ca_max_g) ca_max_g = pg;
     }
-    assert(ca_max_r > ca_min_r && ca_max_g > ca_min_g);
+    assert(ca_min_r >= 40u && ca_max_r > ca_min_r && ca_max_g > 60u && ca_max_g > ca_min_g);
 
     led_fx_set_preview(LED_STATE_ERROR, 1000u, 2000u);
     assert(led_fx_get_preview_state(2000u) == LED_STATE_ERROR);
