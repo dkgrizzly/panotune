@@ -234,6 +234,20 @@ static void fill_base_hdr(uint8_t *hdr, uint16_t type, uint16_t id, uint16_t ref
     wr32le(hdr + 22u, size);
 }
 
+static uint32_t append_json_esc(char *dst, uint32_t pos, uint32_t max_len, const char *s)
+{
+    for (uint32_t i = 0u; s && s[i] && pos + 3u < max_len; i++) {
+        char ch = s[i];
+        if ((uint8_t)ch < 0x20u) continue;
+        if (ch == '"' || ch == '\\')
+            dst[pos++] = '\\';
+        dst[pos++] = ch;
+    }
+    if (pos < max_len)
+        dst[pos] = 0;
+    return pos;
+}
+
 static int send_hello(void)
 {
     if (!g_api || g_sock < 0 || !g_api->net_tcp_send)
@@ -251,16 +265,21 @@ static int send_hello(void)
         mp = append_hex2(mac_s, mp, sizeof(mac_s), mac[i]);
     }
 
-    char jbuf[320];
+    const char *dname = pmod_api_dev_name(g_api);
+    const char *dhost = pmod_api_dev_host(g_api);
+    char jbuf[448];
     uint32_t p = 0u;
-    p = append_str(jbuf, p, sizeof(jbuf),
-                   "{\"Arch\":\"riscv32\",\"ClientName\":\"PanoTune\",\"HostName\":\"panotune\",\"ID\":\"");
+    p = append_str(jbuf, p, sizeof(jbuf), "{\"Arch\":\"riscv32\",\"ClientName\":\"");
+    p = append_json_esc(jbuf, p, sizeof(jbuf), dname);
+    p = append_str(jbuf, p, sizeof(jbuf), "\",\"HostName\":\"");
+    p = append_json_esc(jbuf, p, sizeof(jbuf), dhost);
+    p = append_str(jbuf, p, sizeof(jbuf), "\",\"ID\":\"");
     p = append_str(jbuf, p, sizeof(jbuf), mac_s);
     p = append_str(jbuf, p, sizeof(jbuf), "\",\"Instance\":1,\"MAC\":\"");
     p = append_str(jbuf, p, sizeof(jbuf), mac_s);
     p = append_str(jbuf, p, sizeof(jbuf), "\",\"OS\":\"PanoTune\",\"SnapStreamProtocolVersion\":2,\"Version\":\"0.28.0\"}");
 
-    uint8_t pkt[30 + 320];
+    uint8_t pkt[30 + 448];
     uint64_t now_us = g_api->time_us64 ? g_api->time_us64() : (uint64_t)g_api->time_us();
     uint32_t sec = 0u, usec = 0u;
     split_us64(now_us, &sec, &usec);

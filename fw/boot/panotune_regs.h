@@ -202,9 +202,13 @@
 #define PTCF_VERSION      1u
 #define PTCF_FLASH_OFFSET 0x000F0000u
 #define PTCF_V1_SIZE      32u
+#define PTCF_V2_SIZE      92u
 #define PTCF_EXT_MAGIC    0x32585450u
+#define PTCF_EXT3_MAGIC   0x33585450u
 #define PTCF_EXT_F_LED    (1u << 0)
 #define LED_STATE_COUNT   6u
+#define PTCF_DEV_NAME_MAX 48u
+#define PTCF_HOST_NAME_MAX 32u
 
 #define BOOT_INFO_MAGIC   0x49425450u
 #define BOOT_INFO_VERSION 1u
@@ -247,6 +251,10 @@ typedef struct __attribute__((packed)) {
     uint16_t        ext_flags;
     led_state_cfg_t led_states[LED_STATE_COUNT];
     uint32_t        ext_crc32;
+    uint32_t        ext3_magic;
+    char            device_name[PTCF_DEV_NAME_MAX];
+    char            hostname[PTCF_HOST_NAME_MAX];
+    uint32_t        ext3_crc32;
 } panotune_cfg_t;
 
 typedef struct __attribute__((packed)) {

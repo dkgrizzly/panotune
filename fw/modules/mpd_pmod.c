@@ -523,7 +523,7 @@ static int exec_single_cmd(mpd_client_t *c, int argc, char *argv[MPD_MAX_ARGS])
 
     if (s_eq(cmd, "outputs")) {
         tx_kv_u32("outputid", 0u);
-        tx_kv_str("outputname", "PanoTune WM8750");
+        tx_kv_str("outputname", pmod_api_dev_name(g_api));
         tx_kv_u32("outputenabled", (uint32_t)g_out_enabled);
         return 0;
     }

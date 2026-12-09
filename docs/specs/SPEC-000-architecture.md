@@ -49,7 +49,7 @@
 | ID | Requirement | Target Milestone |
 | :--- | :--- | :--- |
 | `REQ-NET-001` | Clean-room GPLv3 10/100 MII Ethernet MAC + MDIO + dual-port BRAM rings (`KSZ8721BL`) with BRAM DHCP/APIPA/ARP/ICMP netboot + two-way UDP console (`M5a`), extended with clean-room bare-metal TCP/IPv4 (DHCP, AutoIP/APIPA, DNS, mDNS `panotune.local` + DNS-SD) (`M5b`, `M9`). | M5a–M5b, M9 |
-| `REQ-NET-002` | Built-in gzip-compressed Web UI + JSON REST/SSE/raw-artwork API MUST expose yellow SVG eighth-note logo/favicon, 3-col desktop + direct `<900px` 1-col reflow (`Player` `/` with live **Album Art** `<canvas>` via `GET /api/vga/art` & `art_rev`, `General Configuration` `/configuration`, `USB Files` `/files`), transport, volume/EQ, output routing, USB browser, URL/radio presets, protocol switching, `.pmod` upload/toggles, and Factory Config `PTCF` SPI flash save (MAC address `0x0F0000`, with built-in fallback MAC). | M5a–M5b |
+| `REQ-NET-002` | Built-in gzip-compressed Web UI + JSON REST/SSE/raw-artwork API MUST expose yellow SVG eighth-note logo/favicon, 3-col desktop + direct `<900px` 1-col reflow (`Player` `/` with live **Album Art** `<canvas>` via `GET /api/vga/art` & `art_rev`, `General Configuration` `/configuration` with **Device Name** & `<hostname>.local` configuration, `USB Files` `/files`), transport, volume/EQ, output routing, USB browser, URL/radio presets, protocol switching, `.pmod` upload/toggles, and Factory Config `PTCF` (`PTX2` Lightshow + `PTX3` Device Identity) SPI flash save (MAC address `0x0F0000`, with built-in fallback MAC). | M5a–M5b |
 | `REQ-NET-003` | Loadable protocol modules MUST support **HTTP/Icecast/Shoutcast** (`icecast.pmod`: ICY metadata, M3U/PLS, chunked HTTP) and **SlimProto/Squeezelite** (`slimproto.pmod`: Lyrion Music Server). | M5 |
 | `REQ-NET-004` | Loadable protocol modules MUST provide **Snapcast client** (`snapcast.pmod`, PCM/FLAC time-synced) and **UDP/RTP PCM sink** (`rtp_udp.pmod`). | M6 |
 | `REQ-NET-005` | Loadable **Sendspin player module** (`sendspin.pmod`) MUST implement `player@v1` (plus optional `metadata@v1`/`controller@v1`) over WebSocket + mandatory Noise `KKpsk2`, `_sendspin._tcp` mDNS discovery, and 2D Kalman + hardware micro-slip sync passing `Sendspin/conformance`. | M9 |
@@ -88,8 +88,8 @@ Measured post-MAP/PAR utilization for current SoC gateware (M0–M7 + M9–M11):
 | Offset Range | Size | Contents |
 | :--- | ---: | :--- |
 | `0x000000 – 0x0BFFFF` | 768 KB | XC3S1600E Bitstream (~746 KB uncompressed) |
-| `0x0C0000 – 0x0EFFFF` | 192 KB | LZ4-compressed core firmware + gzipped Web UI (`105,837 B` `net_app.ptfw` with `flac.pmod`, `mp3.pmod`, `opus.pmod`, & `vorbis.pmod` external; only WAV/PCM internal) |
-| `0x0F0000 – 0x0FFFFF` | 64 KB | Persistent configuration sector (`PTCF` 32 B V1 network/MAC + backwards-compatible 92 B `PTX2` `/lightshow` LED state presets) |
+| `0x0C0000 – 0x0EFFFF` | 192 KB | LZ4-compressed core firmware + gzipped Web UI (`109,396 B` `net_app.ptfw` with `flac.pmod`, `mp3.pmod`, `opus.pmod`, & `vorbis.pmod` external; only WAV/PCM internal) |
+| `0x0F0000 – 0x0FFFFF` | 64 KB | Persistent configuration sector (`PTCF` 32 B V1 network/MAC + backwards-compatible `PTX2` `/lightshow` LED presets to `92 B` + `PTX3` `device_name`/`hostname` tail to `180 B`) |
 
 ### MT46H8M32LFB5-6 Mobile LPDDR (32 MB at `0x4000_0000`, uncached `0x6000_0000`)
 | Address Range | Size | Purpose |

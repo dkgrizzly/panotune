@@ -4,6 +4,7 @@
 #ifndef PMOD_LOADER_H
 #define PMOD_LOADER_H
 
+#include <stddef.h>
 #include <stdint.h>
 
 #define PMOD_MAGIC      0x444F4D50u // "PMOD"
@@ -135,7 +136,33 @@ typedef struct {
     int      (*stream_get_mono_mode)(void);
     void     (*stream_set_artist)(const char *artist);
     void     (*stream_set_album)(const char *album);
+    const char *(*device_get_name)(void);
+    const char *(*device_get_hostname)(void);
 } pmod_kernel_api_t;
+
+static inline const char *pmod_api_dev_name(const pmod_kernel_api_t *api)
+{
+    if (api &&
+        api->api_size >= (uint32_t)(offsetof(pmod_kernel_api_t, device_get_name) + sizeof(api->device_get_name)) &&
+        api->device_get_name) {
+        const char *s = api->device_get_name();
+        if (s && s[0])
+            return s;
+    }
+    return "PanoTune";
+}
+
+static inline const char *pmod_api_dev_host(const pmod_kernel_api_t *api)
+{
+    if (api &&
+        api->api_size >= (uint32_t)(offsetof(pmod_kernel_api_t, device_get_hostname) + sizeof(api->device_get_hostname)) &&
+        api->device_get_hostname) {
+        const char *s = api->device_get_hostname();
+        if (s && s[0])
+            return s;
+    }
+    return "panotune";
+}
 
 typedef struct {
     uint8_t                 active;

@@ -12,16 +12,19 @@
 body{margin:0;background:var(--bg);color:var(--fg);padding:16px}
 .wrap{max-width:960px;margin:0 auto;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:14px;align-items:start}
 .span2{grid-column:span 2}
-.wrap.pg-main,.wrap.pg-cfg{grid-template-rows:max-content 1fr}
+.wrap.pg-main{grid-template-rows:max-content 1fr}
 .wrap.pg-main #c-art{grid-column:1;grid-row:1 / span 2}
 .wrap.pg-main #c-now{grid-column:2;grid-row:1}
 .wrap.pg-main #c-ice{grid-column:2;grid-row:2}
 .wrap.pg-main #c-aud{grid-column:3;grid-row:1 / span 2}
-.wrap.pg-cfg #c-net{grid-column:1;grid-row:1}
-.wrap.pg-cfg #c-vga{grid-column:1;grid-row:2}
-.wrap.pg-cfg #c-mod{grid-column:2 / span 2;grid-row:1 / span 2}
-.wrap.pg-cfg.no-net{grid-template-rows:auto}
-.wrap.pg-cfg.no-net #c-vga{grid-row:1 / span 2}
+.wrap.pg-cfg{grid-template-rows:max-content max-content 1fr}
+.wrap.pg-cfg #c-dev{grid-column:1;grid-row:1}
+.wrap.pg-cfg #c-net{grid-column:1;grid-row:2}
+.wrap.pg-cfg #c-vga{grid-column:1;grid-row:3}
+.wrap.pg-cfg #c-mod{grid-column:2 / span 2;grid-row:1 / span 3}
+.wrap.pg-cfg.no-net{grid-template-rows:max-content 1fr}
+.wrap.pg-cfg.no-net #c-vga{grid-row:2}
+.wrap.pg-cfg.no-net #c-mod{grid-row:1 / span 2}
 .wrap.pg-files #c-now{grid-column:1;grid-row:1}
 .wrap.pg-files #c-usb{grid-column:2 / span 2;grid-row:1}
 @media (max-width:899px){
@@ -31,9 +34,10 @@ body{margin:0;background:var(--bg);color:var(--fg);padding:16px}
   .wrap.pg-main #c-now{order:2}
   .wrap.pg-main #c-aud{order:3}
   .wrap.pg-main #c-ice{order:4}
-  .wrap.pg-cfg #c-net{order:1}
-  .wrap.pg-cfg #c-vga{order:2}
-  .wrap.pg-cfg #c-mod{order:3}
+  .wrap.pg-cfg #c-dev{order:1}
+  .wrap.pg-cfg #c-net{order:2}
+  .wrap.pg-cfg #c-vga{order:3}
+  .wrap.pg-cfg #c-mod{order:4}
   .wrap.pg-files #c-now{order:1}
   .wrap.pg-files #c-usb{order:2}
 }
@@ -162,6 +166,16 @@ nav a.act{color:var(--fg);background:#1e293b;border-color:var(--bd)}
       <button class="pri" onclick="startHttp()">Play</button>
     </div>
     <div id="icestat" class="meta"></div>
+  </section>
+
+  <section id="c-dev" class="card hd">
+    <h2>Device Name</h2>
+    <div class="row"><input id="devname" maxlength="47" placeholder="device name" autocomplete="off"></div>
+    <div class="row"><input id="devhost" maxlength="31" placeholder="hostname" autocomplete="off"></div>
+    <div class="row">
+      <button class="pri" onclick="saveDevice()">Save</button>
+      <span id="devstat" class="meta"></span>
+    </div>
   </section>
 
   <section id="c-net" class="card hd">
@@ -337,12 +351,13 @@ async function post(u,obj){
 }
 function applyStatus(s){
   g('netpill').textContent=(s.ip||'-')+' ('+(s.mac||'')+')';
+  document.title=(s.device_name&&s.device_name!=='PanoTune')?(s.device_name+' - PanoTune'):'PanoTune Network Audio Receiver';
   const alb=(s.album||'').trim();
   setMarq('art-title',alb||'Album Art');
   if(s.art_rev!==undefined&&s.art_rev!==artRev&&g('c-art')&&!g('c-art').classList.contains('hd'))loadArt(s.art_rev);
   setMarq('title',s.title||'Idle');
   setMarq('artist',s.artist||'-');
-  setMarq('src',s.url||'http://panotune.local/');
+  setMarq('src',s.url||('http://'+(s.hostname||'panotune')+'.local/'));
   g('state').textContent=s.state||'-';g('proto').textContent=s.proto||'-';
   g('codec').textContent=s.codec||'-';g('rate').textContent=s.rate||0;
   g('d-state').textContent=s.state;g('d-proto').textContent=s.proto;
@@ -674,6 +689,24 @@ async function resetLightshow(){
   const r=await post('/api/lightshow',{reset:1});
   if(r&&r.ok)loadLightshow();
 }
+async function loadDevice(){
+  try{
+    const d=await (await fetch('/api/device')).json();
+    if(g('devname'))g('devname').value=d.name||'';
+    if(g('devhost'))g('devhost').value=d.hostname||'';
+  }catch(_){}
+}
+async function saveDevice(){
+  const r=await post('/api/device',{name:g('devname').value,hostname:g('devhost').value});
+  if(r&&r.ok){
+    g('devname').value=r.name||'';
+    g('devhost').value=r.hostname||'';
+    g('devstat').textContent=r.saved?'Saved':'Applied (no flash)';
+    fetch('/api/status').then(x=>x.json()).then(applyStatus).catch(()=>{});
+  }else{
+    g('devstat').textContent='Error';
+  }
+}
 const pg=location.pathname;
 const show=ids=>ids.forEach(id=>g(id).classList.remove('hd'));
 fetch('/api/status').then(r=>r.json()).then(applyStatus).catch(()=>{});
@@ -701,7 +734,8 @@ if(pg==='/factory'){
 }else if(pg==='/configuration'){
   g('wrap').classList.add('pg-cfg','no-net');
   g('nav-cfg').classList.add('act');
-  show(['c-mod','c-vga']);
+  show(['c-dev','c-mod','c-vga']);
+  loadDevice();
   loadMods();
   loadVga();
 }else{

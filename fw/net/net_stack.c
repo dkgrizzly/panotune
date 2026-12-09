@@ -594,6 +594,8 @@ static int mdns_str_copy(char *dst, uint32_t max_len, const char *src)
 }
 
 static uint8_t  g_mdns_svc_active = 0u;
+static char     g_mdns_host[32]   = "panotune";
+static char     g_mdns_inst[48]   = "PanoTune";
 static char     g_mdns_svc[40];
 static uint16_t g_mdns_port       = 0u;
 static char     g_mdns_txt[64];
@@ -629,7 +631,7 @@ static uint32_t mdns_write_fqdn(uint8_t *dst, uint32_t max_len, const char *pref
 static int mdns_match_name_str(const uint8_t *pkt, uint32_t len, uint32_t off,
                                const char *prefix, const char *svc, uint32_t *next_off)
 {
-    uint8_t exp[96];
+    uint8_t exp[128];
     uint32_t elen = mdns_write_fqdn(exp, sizeof(exp), prefix, svc);
     if (elen == 0u)
         return 0;
@@ -676,22 +678,23 @@ static int mdns_match_name_str(const uint8_t *pkt, uint32_t len, uint32_t off,
 
 static int mdns_name_match_panotune(const uint8_t *pkt, uint32_t len, uint32_t off, uint32_t *next_off)
 {
-    return mdns_match_name_str(pkt, len, off, "panotune", 0, next_off);
+    return mdns_match_name_str(pkt, len, off, g_mdns_host[0] ? g_mdns_host : "panotune", 0, next_off);
 }
 
 static void mdns_send_a_response(uint16_t txid)
 {
     if (g_ip == 0u)
         return;
-    uint8_t r[64];
+    uint8_t r[96];
     mem_set(r, 0u, sizeof(r));
     wr16be(r + 0, txid);
     wr16be(r + 2, 0x8400u); // QR=1, AA=1
     wr16be(r + 6, 1u);      // ANCOUNT=1
-    uint32_t o = 12u;
-    r[o++] = 8u; mem_cpy(r + o, "panotune", 8u); o += 8u;
-    r[o++] = 5u; mem_cpy(r + o, "local", 5u); o += 5u;
-    r[o++] = 0u;
+    uint32_t qlen = mdns_write_fqdn(r + 12u, (uint32_t)(sizeof(r) - 22u),
+                                    g_mdns_host[0] ? g_mdns_host : "panotune", 0);
+    if (qlen == 0u)
+        return;
+    uint32_t o = 12u + qlen;
     wr16be(r + o, 1u);      o += 2u; // TYPE A
     wr16be(r + o, 0x8001u); o += 2u; // CLASS IN + cache-flush
     wr32be(r + o, 120u);    o += 4u; // TTL 120s
@@ -704,10 +707,12 @@ static void mdns_send_svc_response(uint16_t txid)
 {
     if (g_ip == 0u || !g_mdns_svc_active)
         return;
-    uint8_t svc_fqdn[80], inst_fqdn[96], host_fqdn[32];
+    const char *inst = g_mdns_inst[0] ? g_mdns_inst : "PanoTune";
+    const char *host = g_mdns_host[0] ? g_mdns_host : "panotune";
+    uint8_t svc_fqdn[80], inst_fqdn[128], host_fqdn[48];
     uint32_t svc_len  = mdns_write_fqdn(svc_fqdn, sizeof(svc_fqdn), 0, g_mdns_svc);
-    uint32_t inst_len = mdns_write_fqdn(inst_fqdn, sizeof(inst_fqdn), "panotune", g_mdns_svc);
-    uint32_t host_len = mdns_write_fqdn(host_fqdn, sizeof(host_fqdn), "panotune", 0);
+    uint32_t inst_len = mdns_write_fqdn(inst_fqdn, sizeof(inst_fqdn), inst, g_mdns_svc);
+    uint32_t host_len = mdns_write_fqdn(host_fqdn, sizeof(host_fqdn), host, 0);
     if (svc_len == 0u || inst_len == 0u || host_len == 0u)
         return;
 
@@ -767,11 +772,26 @@ static void mdns_send_svc_response(uint16_t txid)
     (void)net_udp_send(MDNS_IP, MDNS_PORT, MDNS_PORT, r, o);
 }
 
+void net_mdns_set_identity(const char *hostname, const char *instance_name)
+{
+    (void)mdns_str_copy(g_mdns_host, sizeof(g_mdns_host),
+                        (hostname && hostname[0]) ? hostname : "panotune");
+    (void)mdns_str_copy(g_mdns_inst, sizeof(g_mdns_inst),
+                        (instance_name && instance_name[0]) ? instance_name : "PanoTune");
+    if (g_ip != 0u) {
+        mdns_send_a_response(0u);
+        if (g_mdns_svc_active) {
+            g_mdns_reann_ms = net_now_ms();
+            mdns_send_svc_response(0u);
+        }
+    }
+}
+
 void net_mdns_register_svc(const char *svc_type, uint16_t port, const char *txt)
 {
     if (!svc_type || !svc_type[0] || port == 0u) {
         g_mdns_svc_active = 0u;
-    g_mdns_reann_ms   = 0u;
+        g_mdns_reann_ms   = 0u;
         g_mdns_port       = 0u;
         g_mdns_svc[0]     = 0;
         g_mdns_txt[0]     = 0;
@@ -847,7 +867,9 @@ static void mdns_rx(const uint8_t *p, uint32_t len)
                 mdns_send_svc_response(txid);
             o = qend + 4u;
         } else if (g_mdns_svc_active &&
-                   mdns_match_name_str(p, len, o, "panotune", g_mdns_svc, &qend) && qend + 4u <= len) {
+                   (mdns_match_name_str(p, len, o, g_mdns_inst[0] ? g_mdns_inst : "PanoTune", g_mdns_svc, &qend) ||
+                    mdns_match_name_str(p, len, o, g_mdns_host[0] ? g_mdns_host : "panotune", g_mdns_svc, &qend)) &&
+                   qend + 4u <= len) {
             uint16_t qtype  = rd16be(p + qend);
             uint16_t qclass = rd16be(p + qend + 2u) & 0x7FFFu;
             if ((qtype == 33u || qtype == 16u || qtype == 255u) && qclass == 1u)
@@ -1483,6 +1505,10 @@ void net_init(const uint8_t mac[6], uint32_t ip, uint32_t mask, uint32_t gw, uin
     mem_set(g_udp_binds, 0u, sizeof(g_udp_binds));
     g_mdns_svc_active = 0u;
     g_mdns_reann_ms   = 0u;
+    if (!g_mdns_host[0])
+        (void)mdns_str_copy(g_mdns_host, sizeof(g_mdns_host), "panotune");
+    if (!g_mdns_inst[0])
+        (void)mdns_str_copy(g_mdns_inst, sizeof(g_mdns_inst), "PanoTune");
 
     for (uint32_t i = 0u; i < NET_MAX_TCP_SOCKS; i++) {
         mem_set(&g_socks[i], 0u, sizeof(tcp_sock_t));

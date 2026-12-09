@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // PanoTune M25P80 SPI Flash Driver & Sector-Locked PTCF Config Writer (0x0F0000)
 
+#include <stddef.h>
 #include "spi_flash.h"
 
 static inline uint8_t flash_xfer8(uint8_t v)
@@ -124,7 +125,9 @@ static int flash_wait_ready(uint32_t timeout_us)
     }
 }
 
-_Static_assert(sizeof(panotune_cfg_t) == 92u, "panotune_cfg_t size mismatch");
+_Static_assert(offsetof(panotune_cfg_t, ext_crc32) == 88u, "panotune_cfg_t v2 crc offset mismatch");
+_Static_assert(offsetof(panotune_cfg_t, ext3_magic) == 92u, "panotune_cfg_t ext3 offset mismatch");
+_Static_assert(sizeof(panotune_cfg_t) == 180u, "panotune_cfg_t size mismatch");
 
 int ptcf_load(panotune_cfg_t *cfg)
 {
@@ -142,13 +145,22 @@ int ptcf_load(panotune_cfg_t *cfg)
     if (!ptcf_validate_mac(cfg->mac))
         return -4;
 
-    uint32_t ext_len = (uint32_t)sizeof(*cfg) - PTCF_V1_SIZE - 4u;
+    uint32_t ext2_len = PTCF_V2_SIZE - PTCF_V1_SIZE - 4u;
     if (cfg->ext_magic != PTCF_EXT_MAGIC ||
-        cfg->ext_size != (uint16_t)sizeof(*cfg) ||
-        spi_flash_crc32(bytes + PTCF_V1_SIZE, ext_len) != cfg->ext_crc32) {
-        for (uint32_t i = PTCF_V1_SIZE; i < (uint32_t)sizeof(*cfg); i++)
+        (cfg->ext_size != (uint16_t)PTCF_V2_SIZE && cfg->ext_size != (uint16_t)sizeof(*cfg)) ||
+        spi_flash_crc32(bytes + PTCF_V1_SIZE, ext2_len) != cfg->ext_crc32) {
+        for (uint32_t i = PTCF_V1_SIZE; i < PTCF_V2_SIZE; i++)
             bytes[i] = 0u;
     }
+
+    uint32_t ext3_len = (uint32_t)sizeof(*cfg) - PTCF_V2_SIZE - 4u;
+    if (cfg->ext3_magic != PTCF_EXT3_MAGIC ||
+        spi_flash_crc32(bytes + PTCF_V2_SIZE, ext3_len) != cfg->ext3_crc32) {
+        for (uint32_t i = PTCF_V2_SIZE; i < (uint32_t)sizeof(*cfg); i++)
+            bytes[i] = 0u;
+    }
+    cfg->device_name[PTCF_DEV_NAME_MAX - 1u] = 0;
+    cfg->hostname[PTCF_HOST_NAME_MAX - 1u]    = 0;
     return 0;
 }
 
@@ -163,14 +175,19 @@ int ptcf_save(const panotune_cfg_t *cfg_in, int dry_run)
     c.reserved0 = 0u;
     c.crc32     = spi_flash_crc32((const uint8_t *)&c, PTCF_V1_SIZE - 4u);
     c.ext_magic = PTCF_EXT_MAGIC;
-    c.ext_size  = (uint16_t)sizeof(c);
+    c.ext_size  = (uint16_t)PTCF_V2_SIZE;
     for (uint32_t i = 0u; i < LED_STATE_COUNT; i++) {
         if (c.led_states[i].speed == 0u)
             c.led_states[i].speed = 128u;
         c.led_states[i].rsv = 0u;
     }
     c.ext_crc32 = spi_flash_crc32(((const uint8_t *)&c) + PTCF_V1_SIZE,
-                                  (uint32_t)sizeof(c) - PTCF_V1_SIZE - 4u);
+                                  PTCF_V2_SIZE - PTCF_V1_SIZE - 4u);
+    c.device_name[PTCF_DEV_NAME_MAX - 1u] = 0;
+    c.hostname[PTCF_HOST_NAME_MAX - 1u]    = 0;
+    c.ext3_magic = PTCF_EXT3_MAGIC;
+    c.ext3_crc32 = spi_flash_crc32(((const uint8_t *)&c) + PTCF_V2_SIZE,
+                                   (uint32_t)sizeof(c) - PTCF_V2_SIZE - 4u);
 
     if (dry_run)
         return 0;

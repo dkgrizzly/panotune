@@ -310,14 +310,18 @@ static void handle_ctrl_frame(const uint8_t *tag, const uint8_t *pay, uint32_t p
         if (g_api->wm8750_set_mute)
             (void)g_api->wm8750_set_mute(vol == 0u);
     } else if (tag_eq(tag, "setd") && plen == 1u && pay[0] == 0u) {
-        static const char pname[] = "PanoTune";
-        uint8_t pkt[24];
+        const char *pname = pmod_api_dev_name(g_api);
+        uint32_t nlen = 0u;
+        while (pname[nlen] && nlen < 47u)
+            nlen++;
+        uint8_t pkt[64];
         pkt[0] = 'S'; pkt[1] = 'E'; pkt[2] = 'T'; pkt[3] = 'D';
-        wr32be(pkt + 4u, 1u + (uint32_t)sizeof(pname));
+        wr32be(pkt + 4u, 1u + nlen + 1u);
         pkt[8] = 0u;
-        for (uint32_t i = 0u; i < (uint32_t)sizeof(pname); i++)
+        for (uint32_t i = 0u; i < nlen; i++)
             pkt[9u + i] = (uint8_t)pname[i];
-        (void)g_api->net_tcp_send(g_ctrl_sock, pkt, 9u + (uint32_t)sizeof(pname));
+        pkt[9u + nlen] = 0u;
+        (void)g_api->net_tcp_send(g_ctrl_sock, pkt, 9u + nlen + 1u);
     }
 }
 

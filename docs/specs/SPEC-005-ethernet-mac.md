@@ -59,20 +59,27 @@
 
 ## 3. SPI Flash Config Sector (`PTCF` at `0x0F0000`) & Netboot Protocol
 
-### `PTCF` Config Sector (`panotune_cfg_t`, 32 bytes at `M25P80` `0x0F0000`)
+### `PTCF` Config Sector (`panotune_cfg_t`, `32 B` V1 + `92 B` `PTX2` + `180 B` `PTX3` at `M25P80` `0x0F0000`)
 | Offset | Size | Field | Description |
 | :--- | ---: | :--- | :--- |
 | `0x00` | 4 | `magic` | `0x46435450` (`"PTCF"` little-endian) |
 | `0x04` | 2 | `version` | `1` |
-| `0x06` | 2 | `flags` | Bit 0: static IP override (reserved for M5b) |
+| `0x06` | 2 | `flags` | Bit 0: static IP override |
 | `0x08` | 6 | `mac[6]` | Ethernet MAC address (fallback if missing/invalid: built-in default MAC) |
 | `0x0E` | 2 | `reserved0` | `0` |
-| `0x10` | 4 | `static_ip` | Reserved for M5b |
-| `0x14` | 4 | `static_mask` | Reserved for M5b |
-| `0x18` | 4 | `static_gw` | Reserved for M5b |
+| `0x10` | 4 | `static_ip` | Optional static IPv4 (`0` = DHCP/APIPA) |
+| `0x14` | 4 | `static_mask` | Optional IPv4 netmask |
+| `0x18` | 4 | `static_gw` | Optional IPv4 gateway |
 | `0x1C` | 4 | `crc32` | IEEE CRC-32 of bytes `0x00..0x1B` |
+| `0x20` | 8 | `ext_magic/size/flags` | `PTX2` header (`0x32585450`, `ext_size = 92`, `PTCF_EXT_F_LED`) |
+| `0x28` | 48 | `led_states[6]` | Lightshow per-state presets (`8 B` × 6) |
+| `0x58` | 4 | `ext_crc32` | IEEE CRC-32 of bytes `0x20..0x57` (`PTX2` backwards-compatible boundary at `92 B`) |
+| `0x5C` | 4 | `ext3_magic` | `0x33585450` (`"PTX3"` little-endian) |
+| `0x60` | 48 | `device_name[48]` | NUL-terminated rich Device Name (`""` defaults to `"PanoTune"`) |
+| `0x90` | 32 | `hostname[32]` | NUL-terminated mDNS hostname (`""` auto-generates lowercase alphanumeric from `device_name`) |
+| `0xB0` | 4 | `ext3_crc32` | IEEE CRC-32 of bytes `0x5C..0xAF` (`sizeof = 180 B`, fits in single `256 B` page program) |
 
-*(M5a reads `PTCF` read-only and falls back to the built-in default MAC; M5b adds the Web UI "Factory Configuration" writer.)*
+*(Upgrading an older V1 `32 B` or V2 `92 B` flash sector preserves MAC and `led_states` independently while initializing `PTX3` defaults until `/api/device` or any `ptcf_save()` persists `180 B`.)*
 
 ### `boot_info_t` Handoff Struct (`0x41FF_F000`, passed as `a0` to netbooted apps)
 Contains `magic` (`0x49425450` `"PTBI"`), `version` (`1`), `lpddr_rd_tap`, `mac[6]`, `ip_addr`, `netmask`, `gateway`, `console_ip`, and `console_port`.

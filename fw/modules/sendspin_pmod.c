@@ -557,11 +557,20 @@ static void ss_send_json(const char *json, uint32_t len)
 
 static void send_client_hello(void)
 {
+    const char *dname = pmod_api_dev_name(g_api);
     uint32_t p = 0u;
     p = app_str(g_tx_json, p, sizeof(g_tx_json), "{\"type\":\"client/hello\",\"payload\":{");
     p = app_str(g_tx_json, p, sizeof(g_tx_json), "\"client_id\":\"");
     p = app_str(g_tx_json, p, sizeof(g_tx_json), g_client_id);
-    p = app_str(g_tx_json, p, sizeof(g_tx_json), "\",\"name\":\"PanoTune\",\"version\":1,");
+    p = app_str(g_tx_json, p, sizeof(g_tx_json), "\",\"name\":\"");
+    for (uint32_t i = 0u; dname[i] && p + 3u < sizeof(g_tx_json); i++) {
+        char ch = dname[i];
+        if ((uint8_t)ch < 0x20u) continue;
+        if (ch == '"' || ch == '\\')
+            g_tx_json[p++] = '\\';
+        g_tx_json[p++] = ch;
+    }
+    p = app_str(g_tx_json, p, sizeof(g_tx_json), "\",\"version\":1,");
     p = app_str(g_tx_json, p, sizeof(g_tx_json),
                 "\"supported_roles\":[\"player@v1\",\"metadata@v1\",\"controller@v1\"],");
     p = app_str(g_tx_json, p, sizeof(g_tx_json), "\"player@v1_support\":{\"supported_formats\":[");

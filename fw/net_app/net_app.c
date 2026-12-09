@@ -86,6 +86,10 @@ static int8_t         g_bass      = 0;
 static int8_t         g_treble    = 0;
 static int            g_mute      = 0;
 static char           g_route[12] = "both";
+static char           g_dev_name_cfg[PTCF_DEV_NAME_MAX]  = "";
+static char           g_host_cfg[PTCF_HOST_NAME_MAX]     = "";
+static char           g_dev_name_eff[PTCF_DEV_NAME_MAX]  = "PanoTune";
+static char           g_host_eff[PTCF_HOST_NAME_MAX]     = "panotune";
 
 static char           g_logbuf[2048];
 static uint32_t       g_log_wr    = 0u;
@@ -306,6 +310,125 @@ static void usb_hid_service(void)
 
 static uint16_t g_vu_l = 0u, g_vu_r = 0u;
 
+static void apply_device_identity(const char *raw_name, const char *raw_host, int announce_mdns)
+{
+    uint32_t np = 0u;
+    if (raw_name) {
+        const char *s = raw_name;
+        while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n') s++;
+        for (; *s && np + 1u < sizeof(g_dev_name_cfg); s++) {
+            uint8_t ch = (uint8_t)*s;
+            if (ch < 0x20u || ch == 0x7Fu) continue;
+            g_dev_name_cfg[np++] = (char)ch;
+        }
+        while (np > 0u && g_dev_name_cfg[np - 1u] == ' ')
+            np--;
+    }
+    g_dev_name_cfg[np] = 0;
+    (void)jstr(g_dev_name_eff, 0u, sizeof(g_dev_name_eff), g_dev_name_cfg[0] ? g_dev_name_cfg : "PanoTune");
+
+    char htmp[PTCF_HOST_NAME_MAX];
+    uint32_t hp = 0u;
+    if (raw_host) {
+        const char *s = raw_host;
+        while (*s == ' ' || *s == '\t' || *s == '\r' || *s == '\n') s++;
+        uint32_t rlen = 0u;
+        while (s[rlen]) rlen++;
+        while (rlen > 0u && (s[rlen - 1u] == ' ' || s[rlen - 1u] == '\t' || s[rlen - 1u] == '\r' || s[rlen - 1u] == '\n'))
+            rlen--;
+        if (rlen >= 6u) {
+            static const char loc[6] = ".local";
+            int is_loc = 1;
+            for (uint32_t i = 0u; i < 6u; i++) {
+                char c = s[rlen - 6u + i];
+                if (c >= 'A' && c <= 'Z') c = (char)(c + ('a' - 'A'));
+                if (c != loc[i]) { is_loc = 0; break; }
+            }
+            if (is_loc) rlen -= 6u;
+        }
+        for (uint32_t i = 0u; i < rlen && hp + 1u < sizeof(htmp); i++) {
+            char c = s[i];
+            if (c >= 'A' && c <= 'Z') c = (char)(c + ('a' - 'A'));
+            if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '-')
+                htmp[hp++] = c;
+        }
+        while (hp > 0u && htmp[hp - 1u] == '-') hp--;
+        uint32_t lead = 0u;
+        while (lead < hp && htmp[lead] == '-') lead++;
+        if (lead > 0u) {
+            for (uint32_t i = lead; i < hp; i++) htmp[i - lead] = htmp[i];
+            hp -= lead;
+        }
+    }
+    htmp[hp] = 0;
+    (void)jstr(g_host_cfg, 0u, sizeof(g_host_cfg), htmp);
+
+    if (g_host_cfg[0]) {
+        (void)jstr(g_host_eff, 0u, sizeof(g_host_eff), g_host_cfg);
+    } else {
+        uint32_t ap = 0u;
+        for (uint32_t i = 0u; g_dev_name_eff[i] && ap + 1u < sizeof(g_host_eff); i++) {
+            char c = g_dev_name_eff[i];
+            if (c >= 'A' && c <= 'Z') c = (char)(c + ('a' - 'A'));
+            if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9'))
+                g_host_eff[ap++] = c;
+        }
+        g_host_eff[ap] = 0;
+        if (ap == 0u)
+            (void)jstr(g_host_eff, 0u, sizeof(g_host_eff), "panotune");
+    }
+
+    if (announce_mdns)
+        net_mdns_set_identity(g_host_eff, g_dev_name_eff);
+}
+
+static void fill_cfg_common(panotune_cfg_t *nc)
+{
+    if (g_cfg_valid) {
+        *nc = g_cfg;
+    } else {
+        memset(nc, 0, sizeof(*nc));
+        net_get_mac(nc->mac);
+    }
+    led_fx_get_states(nc->led_states);
+    nc->ext_flags |= PTCF_EXT_F_LED;
+    nc->ext3_magic = PTCF_EXT3_MAGIC;
+    (void)jstr(nc->device_name, 0u, sizeof(nc->device_name), g_dev_name_cfg);
+    (void)jstr(nc->hostname, 0u, sizeof(nc->hostname), g_host_cfg);
+}
+
+static const char *k_device_get_name(void)
+{
+    return g_dev_name_eff;
+}
+
+static const char *k_device_get_hostname(void)
+{
+    return g_host_eff;
+}
+
+static int get_device_json(char *out, uint32_t max_len, int saved_flag, int flash_rc)
+{
+    uint32_t p = jstr(out, 0u, max_len, "{\"ok\":true,\"name\":\"");
+    p = jesc(out, p, max_len, g_dev_name_cfg);
+    p = jstr(out, p, max_len, "\",\"hostname\":\"");
+    p = jesc(out, p, max_len, g_host_cfg);
+    p = jstr(out, p, max_len, "\",\"effective_name\":\"");
+    p = jesc(out, p, max_len, g_dev_name_eff);
+    p = jstr(out, p, max_len, "\",\"effective_hostname\":\"");
+    p = jesc(out, p, max_len, g_host_eff);
+    p = jstr(out, p, max_len, "\"");
+    if (saved_flag >= 0) {
+        p = jstr(out, p, max_len, ",\"saved\":");
+        p = jstr(out, p, max_len, saved_flag ? "true" : "false");
+        if (!saved_flag) {
+            p = jstr(out, p, max_len, ",\"flash_rc\":");
+            p = ji32(out, p, max_len, (int32_t)flash_rc);
+        }
+    }
+    return (int)jstr(out, p, max_len, "}");
+}
+
 static int get_status_json(char *out, uint32_t max_len, void *ctx)
 {
     (void)ctx;
@@ -337,7 +460,9 @@ static int get_status_json(char *out, uint32_t max_len, void *ctx)
     p = jstr(out, p, max_len, ",\"underruns\":"); p = ji32(out, p, max_len, (int32_t)REG_AUD_UNDERRUNS);
     p = jstr(out, p, max_len, ",\"rx_drops\":"); p = ji32(out, p, max_len, (int32_t)REG_ETH_RX_DROPS);
     p = jstr(out, p, max_len, ",\"art_rev\":"); p = ji32(out, p, max_len, (int32_t)vga_get_art_rev());
-    p = jstr(out, p, max_len, "}");
+    p = jstr(out, p, max_len, ",\"device_name\":\""); p = jesc(out, p, max_len, g_dev_name_eff);
+    p = jstr(out, p, max_len, "\",\"hostname\":\""); p = jesc(out, p, max_len, g_host_eff);
+    p = jstr(out, p, max_len, "\"}");
     return (int)p;
 }
 
@@ -535,6 +660,8 @@ static void init_pmod_net_api(void)
     ext.stream_get_mono_mode    = stream_get_mono_mode;
     ext.stream_set_artist       = stream_set_artist;
     ext.stream_set_album        = stream_set_album;
+    ext.device_get_name         = k_device_get_name;
+    ext.device_get_hostname     = k_device_get_hostname;
     pmod_mgr_set_net_api(&g_pmod, &ext);
 }
 
@@ -1234,6 +1361,26 @@ static int handle_api(const char *method, const char *path, const char *query,
         return (int)jstr(json_out, 0u, max_json, "{\"ok\":true}");
     }
 
+    if (str_eq(method, "GET") && str_eq(path, "/api/device"))
+        return get_device_json(json_out, max_json, -1, 0);
+
+    if (str_eq(method, "POST") && str_eq(path, "/api/device")) {
+        char dname[PTCF_DEV_NAME_MAX];
+        char dhost[PTCF_HOST_NAME_MAX];
+        (void)jstr(dname, 0u, sizeof(dname), g_dev_name_cfg);
+        (void)jstr(dhost, 0u, sizeof(dhost), g_host_cfg);
+        (void)http_json_get_str(jb, "name", dname, sizeof(dname));
+        (void)http_json_get_str(jb, "hostname", dhost, sizeof(dhost));
+        apply_device_identity(dname, dhost, 1);
+
+        panotune_cfg_t nc;
+        fill_cfg_common(&nc);
+        int rc = ptcf_save(&nc, 0);
+        if (rc == 0 && ptcf_load(&g_cfg) == 0)
+            g_cfg_valid = 1;
+        return get_device_json(json_out, max_json, (rc == 0) ? 1 : 0, rc);
+    }
+
     if (str_eq(method, "GET") && str_eq(path, "/api/config")) {
         uint8_t cur_mac[6];
         net_get_mac(cur_mac);
@@ -1267,8 +1414,7 @@ static int handle_api(const char *method, const char *path, const char *query,
         char dry_s[8] = "";
         int dry = (http_query_get_param(query, "dry_run", dry_s, sizeof(dry_s)) >= 0 && dry_s[0] == '1');
         panotune_cfg_t nc;
-        memset(&nc, 0, sizeof(nc));
-        net_get_mac(nc.mac);
+        fill_cfg_common(&nc);
         char sbuf[32];
         if (http_json_get_str(jb, "mac", sbuf, sizeof(sbuf)) >= 11 && parse_mac(sbuf, nc.mac) != 0) {
             *status_code_out = 400;
@@ -1276,15 +1422,20 @@ static int handle_api(const char *method, const char *path, const char *query,
         }
         int32_t fl = 0;
         if (http_json_get_int(jb, "flags", &fl) == 0) nc.flags = (uint16_t)fl;
+        else nc.flags = 0u;
         uint32_t ipv = 0u;
         if (http_json_get_str(jb, "ip", sbuf, sizeof(sbuf)) >= 7 && net_parse_ipv4(sbuf, &ipv) == 0)
             nc.static_ip = ipv;
+        else
+            nc.static_ip = 0u;
         if (http_json_get_str(jb, "mask", sbuf, sizeof(sbuf)) >= 7 && net_parse_ipv4(sbuf, &ipv) == 0)
             nc.static_mask = ipv;
+        else
+            nc.static_mask = 0u;
         if (http_json_get_str(jb, "gw", sbuf, sizeof(sbuf)) >= 7 && net_parse_ipv4(sbuf, &ipv) == 0)
             nc.static_gw = ipv;
-        led_fx_get_states(nc.led_states);
-        nc.ext_flags |= PTCF_EXT_F_LED;
+        else
+            nc.static_gw = 0u;
         int rc = ptcf_save(&nc, dry);
         if (rc != 0) {
             *status_code_out = 400;
@@ -1404,14 +1555,7 @@ static int handle_api(const char *method, const char *path, const char *query,
         int saved = -1;
         if (http_json_get_int(jb, "save", &v) == 0 && v != 0) {
             panotune_cfg_t nc;
-            if (g_cfg_valid) {
-                nc = g_cfg;
-            } else {
-                memset(&nc, 0, sizeof(nc));
-                net_get_mac(nc.mac);
-            }
-            led_fx_get_states(nc.led_states);
-            nc.ext_flags |= PTCF_EXT_F_LED;
+            fill_cfg_common(&nc);
             int rc = ptcf_save(&nc, 0);
             if (rc != 0) {
                 *status_code_out = 400;
@@ -1865,6 +2009,7 @@ void app_main(void)
     (void)spi_flash_wakeup();
     g_cfg_valid = (ptcf_load(&g_cfg) == 0);
     led_fx_init((g_cfg_valid && ((g_cfg.ext_flags & PTCF_EXT_F_LED) != 0u)) ? g_cfg.led_states : 0);
+    apply_device_identity(g_cfg_valid ? g_cfg.device_name : "", g_cfg_valid ? g_cfg.hostname : "", 0);
     if (g_cfg_valid) {
         memcpy(mac, g_cfg.mac, 6u);
         if ((g_cfg.flags & 1u) != 0u && g_cfg.static_ip != 0u) {
@@ -1898,6 +2043,7 @@ void app_main(void)
     }
 
     net_init(mac, ip, mask, gw, gw);
+    net_mdns_set_identity(g_host_eff, g_dev_name_eff);
     (void)net_udp_bind(5054u, on_udp_ctrl, 0);
 
     static http_app_ops_t hops = {

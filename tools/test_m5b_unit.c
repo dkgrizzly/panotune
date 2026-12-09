@@ -19,7 +19,9 @@
 _Static_assert(offsetof(panotune_cfg_t, mac) == 8u, "mac offset");
 _Static_assert(offsetof(panotune_cfg_t, crc32) == 28u, "crc32 v1 offset");
 _Static_assert(offsetof(panotune_cfg_t, ext_magic) == 32u, "ext_magic offset");
-_Static_assert(sizeof(panotune_cfg_t) == 92u, "panotune_cfg_t size");
+_Static_assert(offsetof(panotune_cfg_t, ext_crc32) == 88u, "ext_crc32 v2 offset");
+_Static_assert(offsetof(panotune_cfg_t, ext3_magic) == 92u, "ext3_magic offset");
+_Static_assert(sizeof(panotune_cfg_t) == 180u, "panotune_cfg_t size");
 
 typedef struct {
     char     host[96];
@@ -110,6 +112,15 @@ static int cap_tx(const uint8_t *frame, uint32_t len, void *ctx)
 }
 
 static uint16_t rd16be(const uint8_t *p) { return (uint16_t)(((uint16_t)p[0] << 8) | p[1]); }
+static int has_bytes(const uint8_t *hay, uint32_t hlen, const void *needle, uint32_t nlen)
+{
+    const uint8_t *nd = (const uint8_t *)needle;
+    for (uint32_t i = 0u; i + nlen <= hlen; i++) {
+        if (memcmp(hay + i, nd, nlen) == 0)
+            return 1;
+    }
+    return 0;
+}
 static uint32_t rd32be(const uint8_t *p)
 {
     return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
@@ -282,6 +293,63 @@ static void test_mdns_icmp_apipa(void)
     net_poll();
     assert(g_cap_cnt == 1u && g_cap[0][23] == 1u && g_cap[0][34] == 0u);
     assert(calc_csum(0u, g_cap[0] + 34, sizeof(ping)) == 0u);
+
+    // Custom mDNS hostname + rich DNS-SD instance name
+    net_mdns_register_svc("_sendspin._tcp", 8927u, "path=/sendspin");
+    g_cap_cnt = 0;
+    net_mdns_set_identity("livingroom", "Living Room");
+    assert(g_cap_cnt >= 2u);
+
+    // Query A for livingroom.local -> answer must match dip and carry "livingroom"
+    g_cap_cnt = 0;
+    uint8_t udp_cust[80];
+    memset(udp_cust, 0, sizeof(udp_cust));
+    wr16be(udp_cust + 0, 5353u);
+    wr16be(udp_cust + 2, 5353u);
+    dp = 8u;
+    wr16be(udp_cust + dp + 0, 0x5678u);
+    wr16be(udp_cust + dp + 4, 1u);
+    dp += 12u;
+    udp_cust[dp++] = 10u; memcpy(udp_cust + dp, "LivingRoom", 10); dp += 10u;
+    udp_cust[dp++] = 5u;  memcpy(udp_cust + dp, "local", 5);       dp += 5u;
+    udp_cust[dp++] = 0u;
+    wr16be(udp_cust + dp, 1u); dp += 2u;
+    wr16be(udp_cust + dp, 1u); dp += 2u;
+    wr16be(udp_cust + 4, (uint16_t)dp);
+    add_l4_csum(hip, net_ip4(224, 0, 0, 251), 17u, udp_cust, dp, 6u);
+    rlen = build_eth_ip_l4(rx, HOST_MAC, mdns_mcast, hip, net_ip4(224, 0, 0, 251), 17u, udp_cust, dp);
+    net_test_inject_rx(rx, rlen);
+    net_poll();
+    assert(g_cap_cnt == 1u);
+    assert(rd32be(g_cap[0] + g_cap_len[0] - 4u) == dip);
+    assert(has_bytes(g_cap[0] + 42, g_cap_len[0] - 42u, "\x0alivingroom\x05local", 17));
+
+    // Query PTR for _sendspin._tcp.local -> PTR/SRV/TXT/A must use "Living Room" & "livingroom"
+    g_cap_cnt = 0;
+    memset(udp_cust, 0, sizeof(udp_cust));
+    wr16be(udp_cust + 0, 5353u);
+    wr16be(udp_cust + 2, 5353u);
+    dp = 8u;
+    wr16be(udp_cust + dp + 0, 0x9ABCu);
+    wr16be(udp_cust + dp + 4, 1u);
+    dp += 12u;
+    udp_cust[dp++] = 9u; memcpy(udp_cust + dp, "_sendspin", 9); dp += 9u;
+    udp_cust[dp++] = 4u; memcpy(udp_cust + dp, "_tcp", 4);      dp += 4u;
+    udp_cust[dp++] = 5u; memcpy(udp_cust + dp, "local", 5);     dp += 5u;
+    udp_cust[dp++] = 0u;
+    wr16be(udp_cust + dp, 12u); dp += 2u; // PTR
+    wr16be(udp_cust + dp, 1u);  dp += 2u;
+    wr16be(udp_cust + 4, (uint16_t)dp);
+    add_l4_csum(hip, net_ip4(224, 0, 0, 251), 17u, udp_cust, dp, 6u);
+    rlen = build_eth_ip_l4(rx, HOST_MAC, mdns_mcast, hip, net_ip4(224, 0, 0, 251), 17u, udp_cust, dp);
+    net_test_inject_rx(rx, rlen);
+    net_poll();
+    assert(g_cap_cnt == 1u);
+    assert(has_bytes(g_cap[0] + 42, g_cap_len[0] - 42u, "\x0bLiving Room", 12));
+    assert(has_bytes(g_cap[0] + 42, g_cap_len[0] - 42u, "\x0alivingroom\x05local", 17));
+
+    net_mdns_register_svc(0, 0u, 0);
+    net_mdns_set_identity("panotune", "PanoTune");
 }
 
 static void send_host_tcp_ex(uint32_t hip, uint32_t dip, uint16_t sport, uint16_t dport,
