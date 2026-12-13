@@ -127,6 +127,10 @@ module tb_periph;
         // 1. Timer ID & MTIMECMP IRQ
         reg_read(0, 32'h00, v);
         if (v !== 32'h5054_0001) begin $display("FAIL: SYS_ID=%08x", v); $fatal(1); end
+        reg_read(0, 32'h2C, v);
+        if (v !== 32'h0008_0000) begin $display("FAIL: GW_VERSION=%08x", v); $fatal(1); end
+        reg_read(0, 32'h30, v);
+        if (v !== 32'h0000_0000) begin $display("FAIL: GW_GIT_REV=%08x", v); $fatal(1); end
         reg_write(0, 32'h18, 32'd5);
         reg_write(0, 32'h1C, 32'd0);
         if (timer_irq_out !== 1'b0) begin $display("FAIL: early timer IRQ"); $fatal(1); end

@@ -3,6 +3,22 @@
 
 `timescale 1ns / 1ps
 
+`ifndef GW_VER_MAJOR
+`define GW_VER_MAJOR 8'd0
+`endif
+`ifndef GW_VER_MINOR
+`define GW_VER_MINOR 8'd8
+`endif
+`ifndef GW_VER_PATCH
+`define GW_VER_PATCH 8'd0
+`endif
+`ifndef GW_VER_FLAGS
+`define GW_VER_FLAGS 8'd0
+`endif
+`ifndef GW_GIT_REV
+`define GW_GIT_REV 32'h0000_0000
+`endif
+
 module timer_irq #(
     parameter [7:0] CLK_MHZ = 8'd25
 ) (
@@ -35,6 +51,8 @@ module timer_irq #(
 );
 
     localparam [31:0] SYS_ID_VAL = 32'h5054_0001;
+    localparam [31:0] GW_VER_VAL = {`GW_VER_MAJOR, `GW_VER_MINOR, `GW_VER_PATCH, `GW_VER_FLAGS};
+    localparam [31:0] GW_GIT_VAL = `GW_GIT_REV;
 
     reg [7:0]  us_prescale = 8'd0;
     reg [63:0] time_us     = 64'd0;
@@ -113,6 +131,8 @@ module timer_irq #(
                         4'h8: hrdata <= {16'd0, irq_in};
                         4'h9: hrdata <= {16'd0, irq_enable};
                         4'hA: hrdata <= {29'd0, lpddr_rd_tap};
+                        4'hB: hrdata <= GW_VER_VAL;
+                        4'hC: hrdata <= GW_GIT_VAL;
                         default: hrdata <= 32'd0;
                     endcase
                 end

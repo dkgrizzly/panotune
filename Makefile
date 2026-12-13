@@ -24,6 +24,14 @@ HOST_SAN_ENV   := ASAN_OPTIONS=detect_leaks=1 UBSAN_OPTIONS=halt_on_error=1:prin
 
 BUILD_DIR      := build
 
+PT_VERSION     := $(shell tr -d '[:space:]' < VERSION)
+PT_VER_MAJOR   := $(word 1,$(subst ., ,$(PT_VERSION)))
+PT_VER_MINOR   := $(word 2,$(subst ., ,$(PT_VERSION)))
+PT_VER_PATCH   := $(word 3,$(subst ., ,$(PT_VERSION)))
+PT_GIT_REV     := $(shell git rev-parse --short=8 HEAD 2>/dev/null || echo 00000000)
+PT_GIT_DIRTY   := $(shell git status --porcelain 2>/dev/null | grep -q . && echo 1 || echo 0)
+PT_FW_DEFS     := -DPT_FW_VERSION=\"$(PT_VERSION)\" -DPT_FW_GIT_REV=\"$(PT_GIT_REV)\" -DPT_FW_GIT_DIRTY=$(PT_GIT_DIRTY)
+
 HAZARD3_INC    := -Irtl/third_party/hazard3 -Irtl/third_party/hazard3/arith
 HAZARD3_SRCS   := \
 	rtl/third_party/hazard3/hazard3_cpu_2port.v \
@@ -86,17 +94,19 @@ LPDDR_SRCS     := \
 	rtl/mem/lpddr_ctrl.v
 
 .PHONY: help check-tools check-licenses smoke-sim smoke-synth smoke-bit smoke-prog \
-        gateware-bin test-flash-tools \
+        gateware-bin release test-all test-flash-tools \
         rv32-check fw-boot fw-audio fw-usb fw-net fw-modules test-m1-unit test-m1-boot test-m2-lpddr test-m2-boot \
         test-m3-rtl test-m3-codecs test-m3-audio test-m4-bridge test-m4-usb test-m5a-mac test-m5a-netboot \
         test-m5b-unit test-m5b-net test-m6-unit test-m6-verilator test-m7-rtl test-m7-verilator \
         test-m10-unit test-m10-verilator test-m9-unit test-m9-verilator test-m11-unit test-m11-verilator \
         test-m12a-unit test-m12a-verilator test-m12b-unit test-m12b-verilator \
         test-m12c-unit test-m12c-verilator test-m13-unit test-m13-verilator \
-        test-host-san soc-synth soc-bit soc-prog clean
+        test-m14-unit test-m14-verilator test-m15-unit test-m15-verilator \
+        test-img-unit test-hid-unit test-host-san soc-synth soc-bit soc-prog clean
 
 help:
 	@echo "PanoTune Build Targets (Users):"
+	@echo "  make release        - Build full release bundle (gateware.bin, net_app.ptfw, *.pmod, manifest.json)"
 	@echo "  make soc-bit        - Build panotune_top.bit + gateware.bin FPGA bitstream (Yosys + ISE 14.7)"
 	@echo "  make gateware-bin   - Extract raw build/gateware.bin from build/panotune_top.bit"
 	@echo "  make fw-net         - Build net_app.bin (TCP/IP, Web UI, Icecast, SlimProto)"
@@ -107,6 +117,7 @@ help:
 	@echo "  make clean          - Remove build/ and obj_dir/ artifacts"
 	@echo ""
 	@echo "PanoTune Verification Targets (Developers — see CONTRIBUTING.md):"
+	@echo "  make test-all       - Run the complete M0-M15 RTL, codec, host sanitizer & Verilator regression"
 	@echo "  make check-tools    - Verify all developer gateware/firmware/sim tools"
 	@echo "  make check-licenses - Audit SPDX GPL-3.0-or-later compliance"
 	@echo "  make rv32-check     - Verify RV32IMC + picolibc compilation & ELF32 output"
@@ -380,13 +391,13 @@ NET_FW_SRCS := \
 
 fw-net: $(BUILD_DIR)
 	$(PYTHON) tools/mk_webui.py webui/index.html -o $(BUILD_DIR)/webui_assets.h
-	$(RV_GCC) $(RV_ARCH) -O2 -Wall -Werror -ffreestanding -nostdlib \
+	$(RV_GCC) $(RV_ARCH) -O2 -Wall -Werror -ffreestanding -nostdlib $(PT_FW_DEFS) \
 		-Ifw/boot -Ifw/drivers -Ifw/kernel -Ifw/codecs -Ifw/net -I$(BUILD_DIR) -Wl,-T,fw/net_app/net_app.ld \
 		$(NET_FW_SRCS) -o $(BUILD_DIR)/net_app.elf
 	$(RV_OBJCOPY) -O binary $(BUILD_DIR)/net_app.elf $(BUILD_DIR)/net_app.bin
 	$(RV_SIZE) $(BUILD_DIR)/net_app.elf
 	$(PYTHON) tools/pack_fw.py $(BUILD_DIR)/net_app.bin -o $(BUILD_DIR)/net_app.ptfw
-	$(RV_GCC) $(RV_ARCH) -O2 -Wall -Werror -ffreestanding -nostdlib -DSIM_M5B_SELFTEST \
+	$(RV_GCC) $(RV_ARCH) -O2 -Wall -Werror -ffreestanding -nostdlib -DSIM_M5B_SELFTEST $(PT_FW_DEFS) \
 		-Ifw/boot -Ifw/drivers -Ifw/kernel -Ifw/codecs -Ifw/net -I$(BUILD_DIR) -Wl,-T,fw/net_app/net_app.ld \
 		$(NET_FW_SRCS) -o $(BUILD_DIR)/net_app_sim.elf
 	$(RV_OBJCOPY) -O binary $(BUILD_DIR)/net_app_sim.elf $(BUILD_DIR)/net_app_sim.bin
@@ -394,7 +405,7 @@ fw-net: $(BUILD_DIR)
 		--flash-hex $(BUILD_DIR)/flash_sim_m5b.hex
 
 fw-net-m15-sim: fw-boot fw-net
-	$(RV_GCC) $(RV_ARCH) -O2 -Wall -Werror -ffreestanding -nostdlib -DSIM_M5B_SELFTEST -DSIM_M15_USB \
+	$(RV_GCC) $(RV_ARCH) -O2 -Wall -Werror -ffreestanding -nostdlib -DSIM_M4_SELFTEST -DSIM_M5B_SELFTEST -DSIM_M15_USB $(PT_FW_DEFS) \
 		-Ifw/boot -Ifw/drivers -Ifw/kernel -Ifw/codecs -Ifw/net -I$(BUILD_DIR) -Wl,-T,fw/net_app/net_app.ld \
 		$(NET_FW_SRCS) -o $(BUILD_DIR)/net_app_m15_sim.elf
 	$(RV_OBJCOPY) -O binary $(BUILD_DIR)/net_app_m15_sim.elf $(BUILD_DIR)/net_app_m15_sim.bin
@@ -821,7 +832,10 @@ test-m7-verilator: fw-boot fw-modules fw-net
 
 soc-synth: fw-boot
 	$(YOSYS) -q -l $(BUILD_DIR)/soc_synth.log -p "\
-		verilog_defines -DHAZARD3_NO_ASSERTIONS -DHAZARD3_REGFILE_RAM_STYLE_DISTRIBUTED; \
+		verilog_defines -DHAZARD3_NO_ASSERTIONS -DHAZARD3_REGFILE_RAM_STYLE_DISTRIBUTED \
+		  -DGW_VER_MAJOR=8'd$(PT_VER_MAJOR) -DGW_VER_MINOR=8'd$(PT_VER_MINOR) \
+		  -DGW_VER_PATCH=8'd$(PT_VER_PATCH) -DGW_VER_FLAGS=8'd$(PT_GIT_DIRTY) \
+		  -DGW_GIT_REV=32'h$(PT_GIT_REV); \
 		read_verilog $(HAZARD3_INC) $(SOC_RTL_SRCS) $(LPDDR_SRCS) rtl/top/clock_reset_gen.v rtl/top/panotune_top.v; \
 		synth_xilinx -family xc3se -ise -flatten -nowidelut -top panotune_top; \
 		delete t:\$$scopeinfo; \
@@ -851,6 +865,21 @@ $(BUILD_DIR)/gateware.bin: $(BUILD_DIR)/panotune_top.bit tools/bit2bin.py
 
 test-flash-tools:
 	$(PYTHON) tools/test_panoflash.py
+
+release: soc-bit fw-net fw-modules
+	$(PYTHON) tools/mk_release.py --version $(PT_VERSION) --git-rev $(PT_GIT_REV) \
+		--dirty $(PT_GIT_DIRTY) --build-dir $(BUILD_DIR) --out-dir $(BUILD_DIR)/release
+
+test-all: check-licenses rv32-check test-host-san test-flash-tools \
+          test-m1-unit test-m2-lpddr test-m2-boot \
+          test-m3-rtl test-m3-audio \
+          test-m4-bridge test-m4-usb \
+          test-m5a-mac test-m5a-netboot test-m5b-net \
+          test-m6-verilator test-m7-rtl test-m7-verilator \
+          test-m9-verilator test-m10-verilator test-m11-verilator \
+          test-m12a-verilator test-m12b-verilator test-m12c-verilator \
+          test-m13-verilator test-m14-verilator test-m15-verilator
+	@echo "=== ALL PANOTUNE M0-M15 REGRESSION TESTS PASSED ==="
 
 soc-prog:
 	$(OPENFPGALOADER) -c $(CABLE) $(BUILD_DIR)/panotune_top_jtag.bit

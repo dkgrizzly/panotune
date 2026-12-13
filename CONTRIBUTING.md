@@ -52,17 +52,10 @@ make check-tools
 make check-licenses
 make rv32-check
 
-# 2. Run the full RTL, Codec, and Verilator SoC regression suite
-make test-m1-unit test-m2-lpddr test-m2-boot \
-     test-m3-rtl test-m3-codecs test-m3-audio \
-     test-m4-bridge test-m4-usb \
-     test-m5a-mac test-m5a-netboot \
-     test-m5b-unit test-m5b-net \
-     test-m6-unit test-m6-verilator \
-     test-m7-rtl test-m7-verilator \
-     test-m9-unit test-m9-verilator \
-     test-m10-unit test-m10-verilator \
-     test-m11-unit test-m11-verilator
+# 2. Run the full M0-M15 RTL, codec, host sanitizer, flash-tool & Verilator SoC regression suite
+make test-all
+
+# Individual milestone targets remain available (plus test-m12*..test-m15*, test-img-unit, test-hid-unit, test-flash-tools)
 ```
 
 If your PR modifies Verilog RTL, constraints (`constraints/*.ucf`), or clocking, you MUST also rebuild the FPGA bitstream and verify `0 timing errors`:
@@ -89,6 +82,9 @@ If your change adds or fulfills specification requirements, update [docs/specs/C
 | Loadable Sendspin player (`sendspin.pmod`) | `make test-m9-unit test-m9-verilator` |
 | Loadable MPD control server (`mpd.pmod`, TCP 6600) | `make test-m10-unit test-m10-verilator` |
 | Dynamic Codec ABI & Maxmod (`maxmod.pmod`) | `make test-m11-unit test-m11-verilator` |
+| Dynamic codecs (`flac`/`mp3`/`opus`/`vorbis`) | `make test-m12a-verilator test-m12b-verilator test-m12c-verilator test-m13-verilator` |
+| Playlists & USB `/pmods` management | `make test-m14-verilator test-m15-verilator` |
+| JPEG/PNG artwork, USB HID & `panoflash.py` | `make test-img-unit test-hid-unit test-flash-tools` |
 
 ---
 

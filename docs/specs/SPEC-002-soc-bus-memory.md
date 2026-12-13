@@ -49,6 +49,8 @@
 | `0x20` | `IRQ_PENDING` | R | Raw 16-bit external IRQ inputs (Bit 0: `gpio_btn_irq`, Bits 15:1 reserved for M3–M7) |
 | `0x24` | `IRQ_ENABLE` | RW | 16-bit external IRQ enable mask (maps to Hazard3 `irq[15:0]`) |
 | `0x28` | `LPDDR_CAL` | RW | Bits 2:0: LPDDR PHY read capture tap select (`0..6`, default `4`; `10 ns`/tap) |
+| `0x2C` | `GW_VERSION` | R | Stamped SemVer at synthesis: `{major[7:0], minor[7:0], patch[7:0], flags[7:0]}` (`flags[0]=dirty`, default `0x0008_0000`) |
+| `0x30` | `GW_GIT_REV` | R | Stamped 32-bit short git commit hash (`PT_GIT_REV`) at synthesis |
 
 *Note*: `timer_irq` also drives Hazard3 `timer_irq` directly when `{time_us_hi, time_us_lo} >= {mtimecmp_hi, mtimecmp_lo}`.
 

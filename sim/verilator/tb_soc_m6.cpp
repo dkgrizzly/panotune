@@ -315,10 +315,11 @@ int main(int argc, char **argv)
     int rtp_pkts_sent = 0;
 
     enum Stage {
-        S_DHCP, S_UP_SNAP, S_UP_RTP, S_GET_MODS,
+        S_DHCP, S_UP_SNAP, S_GET_MODS_SNAP,
         S_START_SNAP, S_WAIT_SNAP_AUDIO, S_GET_SNAP_STATUS,
+        S_UP_RTP, S_GET_MODS_RTP,
         S_START_RTP, S_WAIT_RTP_AUDIO, S_GET_RTP_STATUS,
-        S_UNLOAD_SNAP, S_UNLOAD_RTP, S_GET_MODS_EMPTY, S_DONE
+        S_UNLOAD_RTP, S_GET_MODS_EMPTY, S_DONE
     };
     Stage st = S_DHCP;
 
@@ -329,7 +330,7 @@ int main(int argc, char **argv)
         http_cli.start_client(phy, cli_port++, 80, std::move(p), cur_cyc);
     };
 
-    for (uint64_t cyc = 0; cyc < 34000000ULL && st != S_DONE; cyc++) {
+    for (uint64_t cyc = 0; cyc < 60000000ULL && st != S_DONE; cyc++) {
         cur_cyc = cyc;
         if (cyc == 10) top->rst_n = 1;
         for (uint32_t p = 0; p < 8u; p++) {
@@ -581,19 +582,12 @@ int main(int argc, char **argv)
         } else if (st == S_UP_SNAP && !http_cli.active) {
             std::string r(http_cli.rx.begin(), http_cli.rx.end());
             if (r.find("\"ok\":true") == std::string::npos) { std::fprintf(stderr, "FAIL upload snap: %s\n", r.c_str()); return 1; }
-            st = S_UP_RTP;
-            send_http_req("POST /api/modules/upload?name=rtp_udp.pmod HTTP/1.0\r\nContent-Length: " +
-                          std::to_string(rtp_pmod.size()) + "\r\n\r\n", &rtp_pmod);
-        } else if (st == S_UP_RTP && !http_cli.active) {
-            std::string r(http_cli.rx.begin(), http_cli.rx.end());
-            if (r.find("\"ok\":true") == std::string::npos) { std::fprintf(stderr, "FAIL upload rtp: %s\n", r.c_str()); return 1; }
-            st = S_GET_MODS;
+            st = S_GET_MODS_SNAP;
             send_http_req("GET /api/modules HTTP/1.0\r\n\r\n");
-        } else if (st == S_GET_MODS && !http_cli.active) {
+        } else if (st == S_GET_MODS_SNAP && !http_cli.active) {
             std::string r(http_cli.rx.begin(), http_cli.rx.end());
-            if (r.find("snapcast.pmod") == std::string::npos || r.find("rtp_udp.pmod") == std::string::npos ||
-                r.find("\"snapcast\"") == std::string::npos || r.find("\"rtp_udp\"") == std::string::npos) {
-                std::fprintf(stderr, "FAIL GET /api/modules: %s\n", r.c_str()); return 1;
+            if (r.find("snapcast.pmod") == std::string::npos || r.find("\"snapcast\"") == std::string::npos) {
+                std::fprintf(stderr, "FAIL GET /api/modules (snap): %s\n", r.c_str()); return 1;
             }
             st = S_START_SNAP;
             std::string jb = "{\"host\":\"192.0.2.1\",\"port\":1704}";
@@ -608,9 +602,25 @@ int main(int argc, char **argv)
             send_http_req("GET /api/status HTTP/1.0\r\n\r\n");
         } else if (st == S_GET_SNAP_STATUS && !http_cli.active) {
             std::string r(http_cli.rx.begin(), http_cli.rx.end());
-            if (r.find("\"proto\":\"snapcast\"") == std::string::npos || r.find("Pano - SnapSync") == std::string::npos ||
+            if (r.find("\"proto\":\"snapcast\"") == std::string::npos ||
+                r.find("\"title\":\"SnapSync\"") == std::string::npos ||
+                r.find("\"artist\":\"Pano\"") == std::string::npos ||
                 r.find("\"vol\":80") == std::string::npos || r.find("\"underruns\":0") == std::string::npos) {
                 std::fprintf(stderr, "FAIL Snapcast status: %s\n", r.c_str()); return 1;
+            }
+            st = S_UP_RTP;
+            send_http_req("POST /api/modules/upload?name=rtp_udp.pmod HTTP/1.0\r\nContent-Length: " +
+                          std::to_string(rtp_pmod.size()) + "\r\n\r\n", &rtp_pmod);
+        } else if (st == S_UP_RTP && !http_cli.active) {
+            std::string r(http_cli.rx.begin(), http_cli.rx.end());
+            if (r.find("\"ok\":true") == std::string::npos) { std::fprintf(stderr, "FAIL upload rtp: %s\n", r.c_str()); return 1; }
+            st = S_GET_MODS_RTP;
+            send_http_req("GET /api/modules HTTP/1.0\r\n\r\n");
+        } else if (st == S_GET_MODS_RTP && !http_cli.active) {
+            std::string r(http_cli.rx.begin(), http_cli.rx.end());
+            if (r.find("rtp_udp.pmod") == std::string::npos || r.find("\"rtp_udp\"") == std::string::npos ||
+                r.find("snapcast.pmod") != std::string::npos) {
+                std::fprintf(stderr, "FAIL GET /api/modules (rtp exclusivity): %s\n", r.c_str()); return 1;
             }
             st = S_START_RTP;
             std::string jb = "{\"port\":5004,\"rate\":48000,\"bits\":16}";
@@ -622,7 +632,7 @@ int main(int argc, char **argv)
             rtp_next_cyc = cyc + 10000;
             st = S_WAIT_RTP_AUDIO;
         } else if (st == S_WAIT_RTP_AUDIO) {
-            if (rtp_pkts_sent < 6 && cyc >= rtp_next_cyc && phy.rx_nibs.empty()) {
+            if (rtp_pkts_sent < 12 && cyc >= rtp_next_cyc && phy.rx_nibs.empty()) {
                 std::vector<uint8_t> pkt(12 + 320 * 4, 0);
                 pkt[0] = 0x80u; pkt[1] = 96u;
                 wr16be(&pkt[2], rtp_seq++);
@@ -637,7 +647,7 @@ int main(int argc, char **argv)
                 }
                 phy.queue_frame(build_udp(TARGET_MAC, HOST_IP, TARGET_IP, 40000, 5004, pkt));
                 rtp_pkts_sent++;
-                rtp_next_cyc = cyc + 20000;
+                rtp_next_cyc = cyc + 80000;
             }
             if (rtp_lr.size() >= 800) {
                 rec_rtp = false;
@@ -649,12 +659,6 @@ int main(int argc, char **argv)
             if (r.find("\"proto\":\"rtp_udp\"") == std::string::npos || r.find("\"underruns\":0") == std::string::npos) {
                 std::fprintf(stderr, "FAIL RTP status: %s\n", r.c_str()); return 1;
             }
-            st = S_UNLOAD_SNAP;
-            std::string jb = "{\"name\":\"snapcast.pmod\"}";
-            send_http_req("POST /api/modules/unload HTTP/1.0\r\nContent-Length: " + std::to_string(jb.size()) + "\r\n\r\n" + jb);
-        } else if (st == S_UNLOAD_SNAP && !http_cli.active) {
-            std::string r(http_cli.rx.begin(), http_cli.rx.end());
-            if (r.find("\"ok\":true") == std::string::npos) { std::fprintf(stderr, "FAIL unload snap: %s\n", r.c_str()); return 1; }
             st = S_UNLOAD_RTP;
             std::string jb = "{\"name\":\"rtp_udp.pmod\"}";
             send_http_req("POST /api/modules/unload HTTP/1.0\r\nContent-Length: " + std::to_string(jb.size()) + "\r\n\r\n" + jb);
@@ -686,8 +690,8 @@ int main(int argc, char **argv)
     };
 
     if (st != S_DONE || !got_hello) {
-        std::fprintf(stderr, "\nFAIL tb_soc_m6 stage=%d hello=%d snap_lr=%zu rtp_lr=%zu srv(act=%d est=%d tx=%zu/%zu una=%u nxt=%u) wm=%d i2s=%d\n",
-                     (int)st, (int)got_hello, snap_lr.size(), rtp_lr.size(),
+        std::fprintf(stderr, "\nFAIL tb_soc_m6 stage=%d cur_cyc=%llu hello=%d snap_lr=%zu rtp_lr=%zu rtp_pkts=%d srv(act=%d est=%d tx=%zu/%zu una=%u nxt=%u) wm=%d i2s=%d\n",
+                     (int)st, (unsigned long long)cur_cyc, (int)got_hello, snap_lr.size(), rtp_lr.size(), rtp_pkts_sent,
                      (int)srv_snap.active, (int)srv_snap.est, srv_snap.tx_off, srv_snap.tx.size(),
                      srv_snap.snd_una, srv_snap.snd_nxt, wm_writes, (int)i2s_sync);
         return 1;

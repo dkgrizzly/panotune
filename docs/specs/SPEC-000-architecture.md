@@ -55,12 +55,17 @@
 | `REQ-NET-005` | Loadable **Sendspin player module** (`sendspin.pmod`) MUST implement `player@v1` (plus optional `metadata@v1`/`controller@v1`) over WebSocket + mandatory Noise `KKpsk2`, `_sendspin._tcp` mDNS discovery, and 2D Kalman + hardware micro-slip sync passing `Sendspin/conformance`. | M9 |
 | `REQ-NET-006` | Loadable **MPD control server module** (`mpd.pmod`, TCP port 6600) MUST expose standard MPD client protocol control for playback, queue, library, and volume. | M10 |
 
-### Optional VGA Display & Multi-Board Parity (`REQ-VGA`, `REQ-G2`)
+### Optional VGA Display, Internal FS, Security & Multi-Board Parity (`REQ-VGA`, `REQ-SPIFS`, `REQ-CLK`, `REQ-TLS`, `REQ-OTA`, `REQ-G2`)
 | ID | Requirement | Target Milestone |
 | :--- | :--- | :--- |
-| `REQ-VGA-001` | Optional text-only VGA controller (`640x480@60Hz`, 4096-color RGB444 palette, up to 32 KB LPDDR-backed or `<= 3 RAMB16` BRAM budget on `THS8135`) MUST display Now Playing, network/protocol status, live VU/spectrum bars, and USB browser, sleeping cleanly when headless. | M7 |
-| `REQ-G2-001` | PanoTune SoC gateware, bootloader, drivers, firmware, Web UI, and `*.pmod` ecosystem MUST port to Panologic G2 hardware with full feature parity against Panologic G1. | M16 |
-| `REQ-G2-002` | Full feature parity between Panologic G1 and Panologic G2 MUST be maintained across all future changes from completion of M16 onward until specified otherwise. | M16+ |
+| `REQ-VGA-001` | Optional text-only VGA controller (`640x480@60Hz`, 4096-color RGB444 / 256-entry RGB888 palette, up to 32 KB LPDDR-backed or `<= 3 RAMB16` BRAM budget on `THS8135`) MUST display Now Playing, Album Art sprite, network/protocol status, live VU/spectrum bars, and USB status, sleeping cleanly when headless. | M7 |
+| `REQ-SPIFS-001` | Detect `>= 4 MB` (`32 Mbit`) SPI flash via JEDEC RDID (`0x16`), mount `3 MB` LittleFS (`0x100000..0x3FFFFF`, auto-format if blank), and fall back safely on `1 MB` boards (`SPEC-014`). | M16 |
+| `REQ-SPIFS-002` | VFS dispatcher prefers USB FAT32 when mounted and falls back seamlessly to internal LittleFS when USB is absent; `/factory` card reports flash chip & `GW`/`FW` versions, mirror-syncs `/pmods`, `/pmods-disabled`, and `/ssl` from USB, and exposes confirm-gated Format (`SPEC-014`). | M16 |
+| `REQ-CLK-001` | SNTPv4 (`RFC 4330`) UTC clock sync + cron-like task scheduler persisted in append-only `PTCF` (`disabled` default, `pool.ntp.org` default, `/configuration` Clock & NTP card with **Display clock on VGA** & **24h/12h** checkboxes displaying the clock on the VGA banner once Network & USB status are hidden, `SPEC-015`). | M17 |
+| `REQ-TLS-001` | Integrate `secworks` hardware AES-128-GCM / ChaCha20-Poly1305 offload within `36 RAMB16` (via BRAM claw-back) + loadable `tls.pmod` (`mbedTLS`, TLS 1.2/1.3, `/ssl` CA store, `>= 128 kbps` MP3 over HTTPS, `SPEC-016`). | M18 |
+| `REQ-OTA-001` | Opt-in GitHub Releases OTA updater (`manifest.json`, `/configuration` `Updates` dropdown, `/updates` staging, idle-only SHA-256 apply + power-cycle notice for gateware, `SPEC-017`). | M19 |
+| `REQ-G2-001` | PanoTune SoC gateware, bootloader, drivers, firmware, Web UI, and `*.pmod` ecosystem MUST port to Panologic G2 hardware with full feature parity against Panologic G1. | M20 |
+| `REQ-G2-002` | Full feature parity between Panologic G1 and Panologic G2 MUST be maintained across all future changes from completion of M20 onward until specified otherwise. | M20+ |
 
 ---
 
@@ -151,7 +156,7 @@ Measured post-MAP/PAR utilization for current SoC gateware (M0–M7 + M9–M11):
 - **M5b**: Clean-room bare-metal TCP/IPv4 stack, Web UI + Factory Config writer (`PTCF` MAC), REST/SSE API, HTTP/Icecast & SlimProto
 - **M6**: Loadable protocol modules (`snapcast.pmod`, `rtp_udp.pmod`)
 - **M7**: Optional VGA tile/text display & VU visualizer (`TI THS8135`)
-- **M8**: Flash packer, full automated regression (`make test-all`), timing closure & hardware bringup kit
+- **M8**: Release packager (`make release`, `manifest.json` + SemVer `REG_GW_VERSION`/`FW_VERSION`), full automated regression (`make test-all`), timing closure & stock-to-PanoTune network flash installer (`tools/panoflash.py`)
 - **M9**: Loadable Sendspin synchronized multi-room player module (`sendspin.pmod`, WebSocket + Noise `KKpsk2` + Kalman micro-slip sync)
 - **M10**: Loadable MPD control server module (`mpd.pmod`, TCP port 6600)
 - **M11**: Dynamic Codec Plugin ABI (recognized extensions + FourCCs, zero base-fw recompile) + loadable Maxmod tracker music player module (`maxmod.pmod` via `blocksds/maxmod` for `.MOD`, `.XM`, `.S3M`, and `.IT` playback)
@@ -159,4 +164,8 @@ Measured post-MAP/PAR utilization for current SoC gateware (M0–M7 + M9–M11):
 - **M13**: Loadable Ogg Vorbis decoder module (`vorbis.pmod`) via dynamic codec registration
 - **M14**: Local playlists (create, edit, mixed USB paths & URLs) + multi-select checkboxes on recognized USB audio files (`SPEC-011`)
 - **M15**: USB `/pmods` & `/pmods-disabled` module storage, iOS/Android-style enable/disable toggles + temporary `Load`/`Unload` button, and single active speaker protocol enforcement (`SPEC-012`)
-- **M16**: Panologic G2 hardware port with full feature parity, maintained across all subsequent changes (`SPEC-013`)
+- **M16**: 4 MB (`32 Mbit`) SPI Flash internal LittleFS filesystem (`0x100000..0x3FFFFF`), USB-primary / SPI-fallback VFS, & `/factory` provisioning card (`SPEC-014`)
+- **M17**: SNTPv4 NTP clock sync, cron-like task scheduler, & persistent `PTCF` configuration (`SPEC-015`)
+- **M18**: Hardware-accelerated HTTPS/TLS 1.2 & 1.3 client (`tls.pmod` via `mbedTLS` + `secworks` AES/ChaCha20-Poly1305 offload + BRAM claw-back) targeting `128 kbps` MP3 over HTTPS & GitHub OTA (`SPEC-016`)
+- **M19**: Opt-in OTA updates via GitHub Releases `manifest.json` & `/configuration` `Updates` card (`SPEC-017`)
+- **M20**: Panologic G2 hardware port with full feature parity, maintained across all subsequent changes (`SPEC-013`)

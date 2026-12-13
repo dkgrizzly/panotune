@@ -21,6 +21,7 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import bit2bin
+import mk_release
 import pack_fw
 import panoflash as pf
 
@@ -219,6 +220,8 @@ def make_mock_http_server():
                 self._send_json(200, {
                     "ok": True, "proto": "panotune-flash-v1", "rdid": "202014", "rdsr": 0,
                     "mac": "00:1C:02:12:34:56",
+                    "gw_version": "0.8.0", "gw_git_rev": "1234abcd", "gw_dirty": 0,
+                    "fw_version": "0.8.0", "fw_git_rev": "1234abcd", "fw_dirty": 0,
                     "slots": {"gateware": {"off": 0, "max": pf.GATEWARE_MAX_BYTES},
                               "app": {"off": pf.APP_BYTE_OFF, "max": pf.APP_MAX_BYTES}},
                 })
@@ -384,6 +387,7 @@ def main() -> int:
                 text=True,
             )
             assert "panotune-flash-v1" in prb_pt and "202014" in prb_pt, prb_pt
+            assert "GW:    v0.8.0 (1234abcd)" in prb_pt and "FW:    v0.8.0 (1234abcd)" in prb_pt, prb_pt
 
             http_bk = tdp / "http_bk.bin"
             subprocess.check_call(
@@ -416,6 +420,27 @@ def main() -> int:
             assert hstate["rebooted"] is True
         finally:
             srv.shutdown()
+
+        # 4. mk_release manifest.json & SHA256SUMS roundtrip
+        rel_build = tdp / "rel_build"
+        rel_out = tdp / "rel_out"
+        rel_build.mkdir()
+        (rel_build / "gateware.bin").write_bytes(gw_raw)
+        (rel_build / "net_app.ptfw").write_bytes(ptfw_blob)
+        for pmod_name in mk_release.PMOD_NAMES:
+            (rel_build / f"{pmod_name}.pmod").write_bytes(b"PMOD\x01\x00\x00\x00" + pmod_name.encode())
+        manifest = mk_release.build_release(
+            version="0.8.0",
+            git_rev="1234abcd",
+            dirty=0,
+            build_dir=rel_build,
+            out_dir=rel_out,
+        )
+        assert manifest["version"] == "0.8.0" and manifest["git_rev"] == "1234abcd"
+        assert len(manifest["pmods"]) == len(mk_release.PMOD_NAMES)
+        assert (rel_out / "manifest.json").is_file()
+        sums_txt = (rel_out / "SHA256SUMS").read_text(encoding="utf-8")
+        assert "gateware.bin" in sums_txt and "net_app.ptfw" in sums_txt and "pmods/sendspin.pmod" in sums_txt
 
     print("ALL FLASH TOOL LOOPBACK TESTS PASSED")
     return 0

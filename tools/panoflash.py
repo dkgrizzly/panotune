@@ -676,6 +676,12 @@ def cmd_probe(args: argparse.Namespace) -> int:
             print(f"Protocol: PanoTune ({res_pt.get('proto')})")
             print(f"  MAC:   {res_pt.get('mac')}")
             print(f"  RDID:  0x{res_pt.get('rdid')}  RDSR: 0x{res_pt.get('rdsr', 0):02X}")
+            if "gw_version" in res_pt:
+                gw_d = "+dirty" if res_pt.get("gw_dirty") else ""
+                print(f"  GW:    v{res_pt.get('gw_version')} ({res_pt.get('gw_git_rev', '?')}{gw_d})")
+            if "fw_version" in res_pt:
+                fw_d = "+dirty" if res_pt.get("fw_dirty") else ""
+                print(f"  FW:    v{res_pt.get('fw_version')} ({res_pt.get('fw_git_rev', '?')}{fw_d})")
             return 0
         if mode == "panotune":
             print(f"ERROR: {args.host}:{args.http_port} did not respond to /api/flash/info", file=sys.stderr)

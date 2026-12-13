@@ -21,6 +21,18 @@
 #define REG_IRQ_PENDING   REG32(SYS_BASE + 0x20u)
 #define REG_IRQ_ENABLE    REG32(SYS_BASE + 0x24u)
 #define REG_LPDDR_CAL     REG32(SYS_BASE + 0x28u)
+#define REG_GW_VERSION    REG32(SYS_BASE + 0x2Cu)
+#define REG_GW_GIT_REV    REG32(SYS_BASE + 0x30u)
+
+#ifndef PT_FW_VERSION
+#define PT_FW_VERSION     "0.8.0"
+#endif
+#ifndef PT_FW_GIT_REV
+#define PT_FW_GIT_REV     "00000000"
+#endif
+#ifndef PT_FW_GIT_DIRTY
+#define PT_FW_GIT_DIRTY   0u
+#endif
 
 #define CACHE_FLUSH_I     (1u << 0)
 #define CACHE_FLUSH_D     (1u << 1)

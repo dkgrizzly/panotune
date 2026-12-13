@@ -15,7 +15,7 @@
 | **M5b** | Bare-Metal TCP/IP, mDNS (`panotune.local`), Gzipped Web UI & REST/SSE API | Complete (Hardware Verified) |
 | **M6** | Loadable Streaming Protocol Modules (`icecast.pmod`, `slimproto.pmod`, `snapcast.pmod`, `rtp_udp.pmod`) | Complete (Hardware Verified) |
 | **M7** | Optional Text-Only 640×480 4096-Color VGA Display (`TI THS8135`, `2 RAMB16` / 32 KB LPDDR) | Complete (Hardware Verified) |
-| **M8** | Unified SPI Flash Production Image, Full Integration & Final Release | Planned |
+| **M8** | Unified SPI Flash Production Image, Full Integration & Final Release | Complete (Hardware Verified) |
 | **M9** | Loadable Sendspin Synchronized Multi-Room Player Module (`sendspin.pmod`) | Complete (Hardware Verified) |
 | **M10** | Loadable MPD Control Server Module (`mpd.pmod`, port 6600) | Complete (Hardware Verified) |
 | **M11** | Dynamic Codec Plugin ABI (`exts`/`fourccs`) & Loadable Maxmod Tracker Player (`maxmod.pmod`: `.MOD`, `.XM`, `.S3M`, `.IT`) | Complete (Hardware Verified) |
@@ -23,7 +23,11 @@
 | **M13** | Loadable Ogg Vorbis Codec Module (`vorbis.pmod`) | Complete (Hardware Verified) |
 | **M14** | Local Playlists (Creation, Editing, Mixed USB Paths/URLs, Multi-Select USB Media Builder) | Complete (Hardware Verified) |
 | **M15** | USB `/pmods` + `/pmods-disabled` Storage, Toggle/Load Controls & Exclusive Speaker Protocol | Complete (Hardware Verified) |
-| **M16** | Port to Panologic G2 Hardware with Full Feature Parity (Maintained Onward) | Planned |
+| **M16** | 4 MB (`32 Mbit`) SPI Flash Internal LittleFS, USB Fallback & `/factory` Provisioning | Planned |
+| **M17** | SNTPv4 NTP Clock Sync & Cron-Like Task Scheduler | Planned |
+| **M18** | Hardware-Accelerated HTTPS/TLS (`tls.pmod` + `mbedTLS` + `secworks`) | Planned |
+| **M19** | Opt-In GitHub Releases OTA Updates (`manifest.json` + `/configuration` Card) | Planned |
+| **M20** | Port to Panologic G2 Hardware with Full Feature Parity (Maintained Onward) | Planned |
 
 See [docs/specs/COMPLIANCE.md](docs/specs/COMPLIANCE.md) for per-requirement verification details.
 
@@ -55,20 +59,27 @@ Install only the build and programming tools needed to build the FPGA image and 
 ### Build & Run
 
 ```sh
-# 1. Build the XC3S1600E FPGA bitstream
-make soc-bit
+# 1. Build the XC3S1600E FPGA gateware, firmware, *.pmod modules & release manifest
+make release
 
-# 2. Build the network audio receiver firmware (Web UI, REST/SSE, codec pipeline)
-make fw-net
+# Or build components individually:
+make soc-bit       # build/panotune_top.bit + build/gateware.bin
+make fw-net        # build/net_app.ptfw (Web UI, core firmware)
+make fw-modules    # build/*.pmod (protocols, codecs, artwork decoders)
 
-# 3. Build loadable *.pmod protocol/control/codec modules (icecast, slimproto, snapcast, rtp_udp, mpd, sendspin, maxmod, flac, mp3, opus, vorbis)
-make fw-modules
+# 2. Initial JTAG-free Ethernet installation onto a stock Panologic G1:
+python3 tools/panoflash.py discover
+python3 tools/panoflash.py backup <BOARD_IP> backup-factory.bin
+python3 tools/panoflash.py flash <BOARD_IP> \
+  --gateware build/gateware.bin --app build/net_app.ptfw --write-ptcf
+# Power-cycle the board once to boot PanoTune from SPI flash, then copy build/*.pmod to USB /pmods/.
 
-# 4. Load the bitstream into Panologic G1 FPGA SRAM (does not modify SPI flash)
+# Upgrading an already-running PanoTune unit (or inspect versions & flash ID):
+python3 tools/panoflash.py probe <BOARD_IP>
+python3 tools/panoflash.py flash <BOARD_IP> --gateware build/gateware.bin --app build/net_app.ptfw --reboot
+
+# Development SRAM-only workflow (does not touch SPI flash):
 make soc-prog
-
-# 5. Discover the board on your LAN and netboot the firmware
-python3 tools/panotool.py discover
 python3 tools/panotool.py --host <BOARD_IP> boot build/net_app.bin
 ```
 
@@ -103,7 +114,11 @@ Full developer toolchain setup, licensing/privacy rules, and the mandatory pre-P
 - [docs/specs/SPEC-010-maxmod-tracker-module.md](docs/specs/SPEC-010-maxmod-tracker-module.md) — Loadable Maxmod tracker music player module (`maxmod.pmod`: `.MOD`, `.XM`, `.S3M`, `.IT`)
 - [docs/specs/SPEC-011-local-playlists.md](docs/specs/SPEC-011-local-playlists.md) — Local playlists & multi-select USB Media Files playlist builder (M14)
 - [docs/specs/SPEC-012-usb-pmods-management.md](docs/specs/SPEC-012-usb-pmods-management.md) — USB `/pmods` storage, enable/disable toggles & single active speaker protocol enforcement (M15)
-- [docs/specs/SPEC-013-panologic-g2-port.md](docs/specs/SPEC-013-panologic-g2-port.md) — Panologic G2 hardware port with full & ongoing feature parity (M16)
+- [docs/specs/SPEC-013-panologic-g2-port.md](docs/specs/SPEC-013-panologic-g2-port.md) — Panologic G2 hardware port with full & ongoing feature parity (M20)
+- [docs/specs/SPEC-014-spi-flash-internal-fs.md](docs/specs/SPEC-014-spi-flash-internal-fs.md) — 4 MB (`32 Mbit`) SPI flash internal LittleFS & `/factory` provisioning (M16)
+- [docs/specs/SPEC-015-ntp-cron-scheduler.md](docs/specs/SPEC-015-ntp-cron-scheduler.md) — SNTPv4 NTP clock sync & cron-like task scheduler (M17)
+- [docs/specs/SPEC-016-https-tls-client.md](docs/specs/SPEC-016-https-tls-client.md) — Hardware-accelerated HTTPS/TLS client (`tls.pmod` + `mbedTLS` + `secworks`, M18)
+- [docs/specs/SPEC-017-ota-updates.md](docs/specs/SPEC-017-ota-updates.md) — Opt-in GitHub Releases OTA updates (M19)
 
 ---
 
