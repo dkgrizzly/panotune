@@ -79,7 +79,7 @@ static int pl_is_ws(char c)
 
 static int pl_is_http(const char *uri)
 {
-    return uri && pl_starts_ci(uri, "http://");
+    return uri && (pl_starts_ci(uri, "http://") || pl_starts_ci(uri, "https://"));
 }
 
 static uint32_t pl_next_rng(pl_mgr_t *mgr, uint32_t seed)
@@ -162,7 +162,7 @@ int pl_is_valid_uri(const char *uri)
         return 0;
 
     if (pl_is_http(uri)) {
-        const char *h = uri + 7;
+        const char *h = pl_starts_ci(uri, "https://") ? (uri + 8) : (uri + 7);
         if (*h == 0 || *h == '/' || *h == ':' || *h == '@')
             return 0;
         for (uint32_t i = 0u; i < len; i++) {

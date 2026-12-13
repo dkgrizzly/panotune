@@ -289,6 +289,8 @@ static uint8_t classify_mod_kind(const pmod_mgr_t *mgr, int slot_idx, const char
         return PMOD_KIND_SPEAKER;
 
     if (mgr && slot_idx >= 0) {
+        if (mgr->tls_active && (int)mgr->tls_slot_idx == slot_idx)
+            return PMOD_KIND_SECURITY;
         for (int c = 0; c < (int)PMOD_MAX_CODECS; c++) {
             if (mgr->codecs[c].active && (int)mgr->codecs[c].slot_idx == slot_idx)
                 return PMOD_KIND_CODEC;
@@ -305,6 +307,8 @@ static uint8_t classify_mod_kind(const pmod_mgr_t *mgr, int slot_idx, const char
 
     char base[32];
     strip_pmod_ext(name, base, sizeof(base));
+    if (u_eq_ci(base, "tls"))
+        return PMOD_KIND_SECURITY;
     if (u_eq_ci(base, "icecast"))
         return PMOD_KIND_STREAM;
     if (u_eq_ci(base, "flac") || u_eq_ci(base, "mp3") || u_eq_ci(base, "opus") ||

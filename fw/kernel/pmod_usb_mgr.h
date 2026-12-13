@@ -18,6 +18,7 @@
 #define PMOD_KIND_CODEC       2u
 #define PMOD_KIND_ARTWORK     3u
 #define PMOD_KIND_OTHER       4u
+#define PMOD_KIND_SECURITY    5u
 
 typedef int (*pmod_usb_load_fn_t)(pmod_mgr_t *mgr, const char *name, const uint8_t *img, uint32_t img_len);
 

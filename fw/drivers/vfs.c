@@ -661,6 +661,29 @@ int vfs_spi_mkdir(vfs_fs_t *vfs, const char *path)
     return lfs_mkdir_p(&vfs->lfs, path);
 }
 
+int vfs_spi_read_file(vfs_fs_t *vfs, const char *path, uint8_t *buf, uint32_t max_len)
+{
+    if (!vfs || !vfs->spi_mounted || !path || !path[0] || !buf || max_len == 0u || v_has_dotdot(path))
+        return -1;
+    vfs_file_t f;
+    v_zero(&f, sizeof(f));
+    if (lfs_open_with_cfg(&vfs->lfs, &f, norm_lfs_path(path), LFS_O_RDONLY) < 0)
+        return -2;
+    uint32_t tot = 0u;
+    while (tot < max_len) {
+        lfs_ssize_t n = lfs_file_read(&vfs->lfs, &f.lfs, buf + tot, (lfs_size_t)(max_len - tot));
+        if (n < 0) {
+            (void)lfs_file_close(&vfs->lfs, &f.lfs);
+            return -3;
+        }
+        if (n == 0)
+            break;
+        tot += (uint32_t)n;
+    }
+    (void)lfs_file_close(&vfs->lfs, &f.lfs);
+    return (int)tot;
+}
+
 int vfs_delete_recursive(vfs_fs_t *vfs, const char *path)
 {
     if (!vfs || !vfs->mounted || !path || !path[0] || v_eq(path, "/"))

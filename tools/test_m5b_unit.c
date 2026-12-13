@@ -35,7 +35,8 @@ _Static_assert(sizeof(panotune_cfg_t) == 300u, "panotune_cfg_t size");
 typedef struct {
     char     host[96];
     uint16_t port;
-    char     path[160];
+    char     path[256];
+    uint8_t  is_tls;
 } ice_url_t;
 
 int icecast_parse_url(const char *url, ice_url_t *out);

@@ -159,6 +159,8 @@ module panotune_soc #(
     wire [31:0] scratch_hrdata;
     wire        vga_hsel, vga_hreadyout, vga_hresp, vga_irq;
     wire [31:0] vga_hrdata;
+    wire        crypto_hsel, crypto_hreadyout, crypto_hresp;
+    wire [31:0] crypto_hrdata;
 
     // DMA / Cache <-> Arbiter Memory Bus
     wire        aud_mem_req, aud_mem_we, aud_mem_burst, aud_mem_rvalid, aud_mem_ready;
@@ -374,6 +376,11 @@ module panotune_soc #(
         .vga_hrdata        (vga_hrdata),
         .vga_hreadyout     (vga_hreadyout),
         .vga_hresp         (vga_hresp),
+
+        .crypto_hsel       (crypto_hsel),
+        .crypto_hrdata     (crypto_hrdata),
+        .crypto_hreadyout  (crypto_hreadyout),
+        .crypto_hresp      (crypto_hresp),
 
         .aud_mem_req       (aud_mem_req),
         .aud_mem_we        (aud_mem_we),
@@ -758,6 +765,20 @@ module panotune_soc #(
         .sim_vga_sda_i    (sim_vga_sda_i),
         .sim_vga_sda_oe_n (sim_vga_sda_oe_n)
 `endif
+    );
+
+    crypto_accel u_crypto (
+        .clk       (clk),
+        .rst_n     (rst_n),
+        .hsel      (crypto_hsel),
+        .htrans    (d_htrans),
+        .hwrite    (d_hwrite),
+        .haddr     (d_haddr),
+        .hwdata    (d_hwdata),
+        .hready_in (d_hready),
+        .hrdata    (crypto_hrdata),
+        .hreadyout (crypto_hreadyout),
+        .hresp     (crypto_hresp)
     );
 
 endmodule

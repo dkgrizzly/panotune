@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Clean-Room 10/100 MII Ethernet MAC + MDIO + Dual-Port BRAM Rings (0x1000_5000)
-// 4 x 2 KB RX Ring + 2 x 2 KB TX Ring (6 x RAMB16_S9_S36), Hardware CRC-32, Async Gray CDC
+// 4 x 2 KB RX Ring + 1 x 2 KB TX Slot (5 x RAMB16_S9_S36), Hardware CRC-32, Async CDC
 
 `timescale 1ns / 1ps
 
@@ -371,28 +371,21 @@ module eth_mac (
     endgenerate
 
     // -------------------------------------------------------------------------
-    // TX Ring (2 x 2 KB BRAMs, clk_25 write 32-bit word -> tx_clk read byte)
+    // TX Single-Slot Buffer (1 x 2 KB BRAM, clk_25 write word -> tx_clk read byte)
     // -------------------------------------------------------------------------
-    reg [1:0]  tx_wr_ptr_sys    = 2'd0;
-    reg [1:0]  tx_wr_gray_sys   = 2'd0;
-    reg [1:0]  tx_rd_ptr_tx     = 2'd0;
-    reg [1:0]  tx_rd_gray_tx    = 2'd0;
-    (* ASYNC_REG = "TRUE" *) reg [1:0] tx_wr_gray_s1 = 2'd0, tx_wr_gray_s2 = 2'd0;
-    (* ASYNC_REG = "TRUE" *) reg [1:0] tx_rd_gray_s1 = 2'd0, tx_rd_gray_s2 = 2'd0;
+    reg        tx_wr_tog_sys    = 1'b0;
+    reg        tx_rd_tog_tx     = 1'b0;
+    (* ASYNC_REG = "TRUE" *) reg [1:0] tx_wr_tog_sync = 2'd0;
+    (* ASYNC_REG = "TRUE" *) reg [1:0] tx_rd_tog_sync = 2'd0;
 
-    wire [1:0] tx_wr_ptr_tx     = gray2bin2(tx_wr_gray_s2);
-    wire [1:0] tx_rd_ptr_sys    = gray2bin2(tx_rd_gray_s2);
+    wire       tx_wr_tog_tx     = tx_wr_tog_sync[1];
+    wire       tx_rd_tog_sys    = tx_rd_tog_sync[1];
 
-    wire       tx_ready_sys     = !((tx_wr_ptr_sys[1] != tx_rd_ptr_sys[1]) &&
-                                    (tx_wr_ptr_sys[0] == tx_rd_ptr_sys[0]));
-    wire       tx_busy_sys      = (tx_wr_ptr_sys != tx_rd_ptr_sys);
-    wire [1:0] tx_fill_cnt_sys  = tx_wr_ptr_sys - tx_rd_ptr_sys;
+    wire       tx_busy_sys      = (tx_wr_tog_sys != tx_rd_tog_sys);
+    wire       tx_ready_sys     = !tx_busy_sys;
+    wire [1:0] tx_fill_cnt_sys  = {1'b0, tx_busy_sys};
 
-    reg [10:0] tx_slot_len [0:1];
-    initial begin
-        tx_slot_len[0] = 11'd0;
-        tx_slot_len[1] = 11'd0;
-    end
+    reg [10:0] tx_slot_len      = 11'd0;
 
     // TX MII Engine (tx_clk)
     localparam [2:0]
@@ -419,9 +412,8 @@ module eth_mac (
     assign eth_txen = mii_txen_r;
     assign eth_txd  = mii_txd_r;
 
-    wire [7:0]  tx_slot_doa [0:1];
+    wire [7:0]  tx_bram_dout_a;
     reg  [10:0] tx_bram_addr_a = 11'd0;
-    wire [7:0]  tx_bram_dout_a = tx_slot_doa[tx_rd_ptr_tx[0]];
     wire [7:0]  tx_next_byte   = (tx_byte_idx < tx_len) ? tx_bram_dout_a : 8'h00;
     wire [3:0]  tx_crc_nib     = tx_hi_nib ? tx_cur_byte[7:4] : tx_next_byte[3:0];
 
@@ -443,26 +435,22 @@ module eth_mac (
             tx_crc_reg     <= 32'hFFFF_FFFF;
             tx_fcs_shift   <= 32'd0;
             tx_bram_addr_a <= 11'd0;
-            tx_rd_ptr_tx   <= 2'd0;
-            tx_rd_gray_tx  <= 2'd0;
-            tx_wr_gray_s1  <= 2'd0;
-            tx_wr_gray_s2  <= 2'd0;
+            tx_rd_tog_tx   <= 1'b0;
+            tx_wr_tog_sync <= 2'd0;
             tx_done_tog_tx <= 1'b0;
             mii_txen_r     <= 1'b0;
             mii_txd_r      <= 4'd0;
         end else begin
-            tx_wr_gray_s1 <= tx_wr_gray_sys;
-            tx_wr_gray_s2 <= tx_wr_gray_s1;
+            tx_wr_tog_sync <= {tx_wr_tog_sync[0], tx_wr_tog_sys};
 
             case (tx_state)
                 TX_IDLE: begin
                     mii_txen_r     <= 1'b0;
                     mii_txd_r      <= 4'd0;
                     tx_bram_addr_a <= 11'd0;
-                    if (tx_en_sync[1] && (tx_wr_ptr_tx != tx_rd_ptr_tx)) begin
-                        tx_len      <= tx_slot_len[tx_rd_ptr_tx[0]];
-                        tx_pad_len  <= (tx_slot_len[tx_rd_ptr_tx[0]] < 11'd60) ?
-                                       11'd60 : tx_slot_len[tx_rd_ptr_tx[0]];
+                    if (tx_en_sync[1] && (tx_wr_tog_tx != tx_rd_tog_tx)) begin
+                        tx_len      <= tx_slot_len;
+                        tx_pad_len  <= (tx_slot_len < 11'd60) ? 11'd60 : tx_slot_len;
                         tx_state    <= TX_PRE;
                         tx_cnt      <= 5'd0;
                         tx_crc_reg  <= 32'hFFFF_FFFF;
@@ -527,8 +515,7 @@ module eth_mac (
                     mii_txen_r <= 1'b0;
                     mii_txd_r  <= 4'd0;
                     if (tx_cnt == 5'd23) begin
-                        tx_rd_ptr_tx   <= tx_rd_ptr_tx + 2'd1;
-                        tx_rd_gray_tx  <= bin2gray2(tx_rd_ptr_tx + 2'd1);
+                        tx_rd_tog_tx   <= ~tx_rd_tog_tx;
                         tx_done_tog_tx <= ~tx_done_tog_tx;
                         tx_state       <= TX_IDLE;
                     end else begin
@@ -547,29 +534,23 @@ module eth_mac (
     reg [9:0]  dph_addr   = 10'd0; // haddr[11:2]
     reg [31:0] reg_rdata  = 32'd0;
 
-    wire       cpu_tx_we_now = dph_active && dph_write && dph_addr[9];
-    genvar t;
-    generate
-        for (t = 0; t < 2; t = t + 1) begin : gen_tx_bram
-            localparam [0:0] T_IDX = t;
-            wire        tx_slot_we  = cpu_tx_we_now && (tx_wr_ptr_sys[0] == T_IDX);
-            wire [31:0] tx_dob_unused;
-            dp_bram_8x32 u_tx_bram (
-                .clk_a  (tx_clk),
-                .en_a   (1'b1),
-                .we_a   (1'b0),
-                .addr_a (tx_bram_addr_a),
-                .din_a  (8'd0),
-                .dout_a (tx_slot_doa[t]),
-                .clk_b  (clk),
-                .en_b   (tx_slot_we),
-                .we_b   (tx_slot_we),
-                .addr_b (dph_addr[8:0]),
-                .din_b  (hwdata),
-                .dout_b (tx_dob_unused)
-            );
-        end
-    endgenerate
+    wire        cpu_tx_we_now = dph_active && dph_write && dph_addr[9];
+    wire        tx_slot_we    = cpu_tx_we_now && tx_ready_sys;
+    wire [31:0] tx_dob_unused;
+    dp_bram_8x32 u_tx_bram (
+        .clk_a  (tx_clk),
+        .en_a   (1'b1),
+        .we_a   (1'b0),
+        .addr_a (tx_bram_addr_a),
+        .din_a  (8'd0),
+        .dout_a (tx_bram_dout_a),
+        .clk_b  (clk),
+        .en_b   (tx_slot_we),
+        .we_b   (tx_slot_we),
+        .addr_b (dph_addr[8:0]),
+        .din_b  (hwdata),
+        .dout_b (tx_dob_unused)
+    );
 
     // -------------------------------------------------------------------------
     // Statistics & CDC Edge Counters (clk_25)
@@ -646,10 +627,9 @@ module eth_mac (
             rx_rd_ptr_sys  <= 3'd0;
             rx_rd_gray_sys <= 3'd0;
 
-            tx_rd_gray_s1  <= 2'd0;
-            tx_rd_gray_s2  <= 2'd0;
-            tx_wr_ptr_sys  <= 2'd0;
-            tx_wr_gray_sys <= 2'd0;
+            tx_rd_tog_sync <= 2'd0;
+            tx_wr_tog_sys  <= 1'b0;
+            tx_slot_len    <= 11'd0;
 
             rx_ok_sync     <= 3'd0;
             rx_drop_sync   <= 3'd0;
@@ -664,10 +644,9 @@ module eth_mac (
                 soft_rst_cnt <= soft_rst_cnt - 5'd1;
 
             // Sync ring pointers & counters
-            rx_wr_gray_s1 <= rx_wr_gray_rx;
-            rx_wr_gray_s2 <= rx_wr_gray_s1;
-            tx_rd_gray_s1 <= tx_rd_gray_tx;
-            tx_rd_gray_s2 <= tx_rd_gray_s1;
+            rx_wr_gray_s1  <= rx_wr_gray_rx;
+            rx_wr_gray_s2  <= rx_wr_gray_s1;
+            tx_rd_tog_sync <= {tx_rd_tog_sync[0], tx_rd_tog_tx};
 
             rx_ok_sync    <= {rx_ok_sync[1:0], rx_ok_tog_rx};
             rx_drop_sync  <= {rx_drop_sync[1:0], rx_drop_tog_rx};
@@ -683,8 +662,7 @@ module eth_mac (
             if (soft_rst_req) begin
                 rx_rd_ptr_sys  <= 3'd0;
                 rx_rd_gray_sys <= 3'd0;
-                tx_wr_ptr_sys  <= 2'd0;
-                tx_wr_gray_sys <= 2'd0;
+                tx_wr_tog_sys  <= 1'b0;
             end
 
             // AHB-Lite Data Phase Writes (Registers 0x000..0x024)
@@ -712,10 +690,9 @@ module eth_mac (
                     end
                     5'h04: begin // ETH_TX_PUSH
                         if (tx_ready_sys && (hwdata[10:0] != 11'd0)) begin
-                            tx_slot_len[tx_wr_ptr_sys[0]] <= (hwdata[10:0] > 11'd1536) ?
-                                                             11'd1536 : hwdata[10:0];
-                            tx_wr_ptr_sys  <= tx_wr_ptr_sys + 2'd1;
-                            tx_wr_gray_sys <= bin2gray2(tx_wr_ptr_sys + 2'd1);
+                            tx_slot_len   <= (hwdata[10:0] > 11'd1536) ?
+                                             11'd1536 : hwdata[10:0];
+                            tx_wr_tog_sys <= ~tx_wr_tog_sys;
                         end
                     end
                     5'h05: begin // ETH_MDIO_CMD

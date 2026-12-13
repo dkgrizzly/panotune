@@ -75,7 +75,8 @@ typedef struct __attribute__((packed)) {
     int32_t  r_addend;
 } elf32_rela_t;
 
-#define PMOD_MAX_PCREL 4096u
+#define PMOD_MAX_PCREL 16384u
+#define PMOD_MAX_SECS  64u
 
 static pmod_mgr_t *g_active_mgr = 0;
 static int         g_loading_slot = -1;
@@ -294,6 +295,57 @@ static int k_register_image(const pmod_image_ops_t *ops)
     return 0;
 }
 
+static int k_register_tls(const pmod_tls_ops_t *ops)
+{
+    if (!g_active_mgr || !ops || !ops->connect || !ops->poll_handshake ||
+        !ops->send || !ops->recv || !ops->close)
+        return -1;
+    g_active_mgr->tls_ops      = ops;
+    g_active_mgr->tls_active   = 1u;
+    g_active_mgr->tls_slot_idx = (g_loading_slot >= 0) ? (uint8_t)g_loading_slot : 0xFFu;
+    return 0;
+}
+
+static int k_tls_available(void)
+{
+    return (g_active_mgr && g_active_mgr->tls_active && g_active_mgr->tls_ops) ? 1 : 0;
+}
+
+static int k_tls_connect(uint32_t ip, uint16_t port, const char *hostname)
+{
+    return pmod_tls_connect(g_active_mgr, ip, port, hostname);
+}
+
+static int k_tls_poll_handshake(int handle)
+{
+    return pmod_tls_poll_handshake(g_active_mgr, handle);
+}
+
+static int k_tls_send(int handle, const void *buf, uint32_t len)
+{
+    return pmod_tls_send(g_active_mgr, handle, buf, len);
+}
+
+static int k_tls_recv(int handle, void *buf, uint32_t max_len)
+{
+    return pmod_tls_recv(g_active_mgr, handle, buf, max_len);
+}
+
+static uint32_t k_tls_avail(int handle)
+{
+    return pmod_tls_avail(g_active_mgr, handle);
+}
+
+static int k_tls_state(int handle)
+{
+    return pmod_tls_state(g_active_mgr, handle);
+}
+
+static void k_tls_close(int handle)
+{
+    pmod_tls_close(g_active_mgr, handle);
+}
+
 static uint32_t rd32_u(const uint8_t *p)
 {
     return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
@@ -333,6 +385,15 @@ void pmod_mgr_init(pmod_mgr_t *mgr, void (*log_puts_fn)(const char *s))
     mgr->api.register_codec = k_register_codec;
     mgr->api.register_proto = k_register_proto;
     mgr->api.register_image = k_register_image;
+    mgr->api.register_tls   = k_register_tls;
+    mgr->api.tls_available  = k_tls_available;
+    mgr->api.tls_connect    = k_tls_connect;
+    mgr->api.tls_poll_handshake = k_tls_poll_handshake;
+    mgr->api.tls_send       = k_tls_send;
+    mgr->api.tls_recv       = k_tls_recv;
+    mgr->api.tls_avail      = k_tls_avail;
+    mgr->api.tls_state      = k_tls_state;
+    mgr->api.tls_close      = k_tls_close;
     mgr->api.api_size       = (uint32_t)sizeof(mgr->api);
 }
 
@@ -397,6 +458,11 @@ void pmod_mgr_set_net_api(pmod_mgr_t *mgr, const pmod_kernel_api_t *net_api)
     mgr->api.art_decode             = net_api->art_decode;
     mgr->api.img_scratch            = net_api->img_scratch;
     mgr->api.img_scratch_size       = net_api->img_scratch_size;
+    mgr->api.clock_now_utc          = net_api->clock_now_utc;
+    mgr->api.ssl_enum_ca_files      = net_api->ssl_enum_ca_files;
+    mgr->api.tls_scratch            = net_api->tls_scratch;
+    mgr->api.tls_scratch_size       = net_api->tls_scratch_size;
+    mgr->api.hw_crypto_caps         = net_api->hw_crypto_caps;
 }
 
 void pmod_mgr_set_codec_unload_cb(pmod_mgr_t *mgr, void (*cb)(const pmod_codec_ops_t *ops))
@@ -524,7 +590,7 @@ int pmod_load(pmod_mgr_t *mgr, const char *name, const uint8_t *img, uint32_t im
         eh->e_machine != EM_RISCV)
         return -6;
 
-    if (eh->e_shnum > 32u || eh->e_shoff + (uint32_t)eh->e_shnum * eh->e_shentsize > hdr->elf_size)
+    if (eh->e_shnum > PMOD_MAX_SECS || eh->e_shoff + (uint32_t)eh->e_shnum * eh->e_shentsize > hdr->elf_size)
         return -7;
 
     if (name && name[0]) {
@@ -547,8 +613,8 @@ int pmod_load(pmod_mgr_t *mgr, const char *name, const uint8_t *img, uint32_t im
         return -8;
 
     const elf32_shdr_t *shdrs = (const elf32_shdr_t *)(elf + eh->e_shoff);
-    uint32_t sec_base[32];
-    for (uint32_t i = 0u; i < 32u; i++)
+    uint32_t sec_base[PMOD_MAX_SECS];
+    for (uint32_t i = 0u; i < PMOD_MAX_SECS; i++)
         sec_base[i] = 0u;
 
     uint32_t max_align = 16u;
@@ -710,9 +776,9 @@ int pmod_load(pmod_mgr_t *mgr, const char *name, const uint8_t *img, uint32_t im
                 case R_RISCV_PCREL_LO12_S: {
                     int32_t found_off = 0;
                     int ok = 0;
-                    for (uint32_t k = 0u; k < n_pcrel; k++) {
-                        if (g_pcrel_p[k] == S) {
-                            found_off = g_pcrel_v[k];
+                    for (uint32_t k = n_pcrel; k > 0u; k--) {
+                        if (g_pcrel_p[k - 1u] == S) {
+                            found_off = g_pcrel_v[k - 1u];
                             ok = 1;
                             break;
                         }
@@ -792,6 +858,10 @@ int pmod_load(pmod_mgr_t *mgr, const char *name, const uint8_t *img, uint32_t im
                 mgr->codecs[c].ops    = 0;
             }
         }
+        if (mgr->tls_active && mgr->tls_slot_idx == (uint8_t)slot_idx) {
+            mgr->tls_active = 0u;
+            mgr->tls_ops    = 0;
+        }
         sl->active = 0u;
         pmod_recompute_arena_next(mgr);
         return -16;
@@ -831,6 +901,10 @@ int pmod_unload(pmod_mgr_t *mgr, const char *name)
                     ie->active = 0u;
                     ie->ops    = 0;
                 }
+            }
+            if (mgr->tls_active && mgr->tls_slot_idx == (uint8_t)i) {
+                mgr->tls_active = 0u;
+                mgr->tls_ops    = 0;
             }
             if (mgr->slots[i].exit_fn)
                 mgr->slots[i].exit_fn();
@@ -1140,4 +1214,73 @@ int pmod_image_step(const pmod_mgr_t *mgr, const pmod_image_ops_t *ops, void *sc
     if (ops->ops_size < (uint32_t)sizeof(pmod_image_ops_t) || !ops->decode_step)
         return -4;
     return ops->decode_step(scratch);
+}
+
+int pmod_has_tls(const pmod_mgr_t *mgr)
+{
+    return (mgr && mgr->tls_active && mgr->tls_ops) ? 1 : 0;
+}
+
+int pmod_tls_connect(const pmod_mgr_t *mgr, uint32_t ip, uint16_t port, const char *hostname)
+{
+    if (!pmod_has_tls(mgr) || !mgr->tls_ops->connect)
+        return -1;
+    return mgr->tls_ops->connect(ip, port, hostname);
+}
+
+int pmod_tls_poll_handshake(const pmod_mgr_t *mgr, int handle)
+{
+    if (!pmod_has_tls(mgr) || !mgr->tls_ops->poll_handshake)
+        return -1;
+    return mgr->tls_ops->poll_handshake(handle);
+}
+
+int pmod_tls_send(const pmod_mgr_t *mgr, int handle, const void *buf, uint32_t len)
+{
+    if (!pmod_has_tls(mgr) || !mgr->tls_ops->send)
+        return -1;
+    return mgr->tls_ops->send(handle, buf, len);
+}
+
+int pmod_tls_recv(const pmod_mgr_t *mgr, int handle, void *buf, uint32_t max_len)
+{
+    if (!pmod_has_tls(mgr) || !mgr->tls_ops->recv)
+        return -1;
+    return mgr->tls_ops->recv(handle, buf, max_len);
+}
+
+uint32_t pmod_tls_avail(const pmod_mgr_t *mgr, int handle)
+{
+    if (!pmod_has_tls(mgr) || !mgr->tls_ops->avail)
+        return 0u;
+    return mgr->tls_ops->avail(handle);
+}
+
+int pmod_tls_state(const pmod_mgr_t *mgr, int handle)
+{
+    if (!pmod_has_tls(mgr) || !mgr->tls_ops->state)
+        return 0;
+    return mgr->tls_ops->state(handle);
+}
+
+void pmod_tls_close(const pmod_mgr_t *mgr, int handle)
+{
+    if (pmod_has_tls(mgr) && mgr->tls_ops->close)
+        mgr->tls_ops->close(handle);
+}
+
+int pmod_tls_reload_ca(const pmod_mgr_t *mgr)
+{
+    if (!pmod_has_tls(mgr) || !mgr->tls_ops->reload_ca)
+        return -1;
+    return mgr->tls_ops->reload_ca();
+}
+
+void pmod_tls_get_stats(const pmod_mgr_t *mgr, pmod_tls_stats_t *out)
+{
+    if (!out)
+        return;
+    k_memset(out, 0, sizeof(*out));
+    if (pmod_has_tls(mgr) && mgr->tls_ops->get_stats)
+        mgr->tls_ops->get_stats(out);
 }

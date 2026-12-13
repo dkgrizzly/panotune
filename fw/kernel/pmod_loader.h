@@ -79,6 +79,30 @@ typedef struct {
 } pmod_image_ops_t;
 
 typedef struct {
+    uint32_t hw_caps;
+    uint32_t ca_count;
+    uint32_t handshakes_ok;
+    uint32_t handshakes_fail;
+    uint32_t bytes_rx;
+    uint32_t bytes_tx;
+    int32_t  last_err;
+    char     last_cipher[48];
+} pmod_tls_stats_t;
+
+typedef struct {
+    const char *name;
+    int      (*connect)(uint32_t ip, uint16_t port, const char *hostname);
+    int      (*poll_handshake)(int handle); /* 1=pending, 0=ready, <0=error */
+    int      (*send)(int handle, const void *buf, uint32_t len);
+    int      (*recv)(int handle, void *buf, uint32_t max_len);
+    uint32_t (*avail)(int handle);
+    int      (*state)(int handle);          /* 0=closed, 1=handshaking, 2=open, 3=closing */
+    void     (*close)(int handle);
+    int      (*reload_ca)(void);
+    void     (*get_stats)(pmod_tls_stats_t *out);
+} pmod_tls_ops_t;
+
+typedef struct {
     int      state;         // 0=idle, 1=buffering, 2=playing, 3=paused
     uint8_t  vol;           // 0..100
     uint8_t  mute;          // 0|1
@@ -159,6 +183,20 @@ typedef struct {
     int      (*art_decode)(const uint8_t *data, uint32_t len);
     void    *img_scratch;
     uint32_t img_scratch_size;
+    int      (*register_tls)(const pmod_tls_ops_t *ops);
+    int      (*tls_available)(void);
+    int      (*tls_connect)(uint32_t ip, uint16_t port, const char *hostname);
+    int      (*tls_poll_handshake)(int handle);
+    int      (*tls_send)(int handle, const void *buf, uint32_t len);
+    int      (*tls_recv)(int handle, void *buf, uint32_t max_len);
+    uint32_t (*tls_avail)(int handle);
+    int      (*tls_state)(int handle);
+    void     (*tls_close)(int handle);
+    uint64_t (*clock_now_utc)(void);
+    int      (*ssl_enum_ca_files)(int (*cb)(const char *name, const uint8_t *data, uint32_t len, void *user), void *user);
+    void    *tls_scratch;
+    uint32_t tls_scratch_size;
+    uint32_t hw_crypto_caps;
 } pmod_kernel_api_t;
 
 static inline const char *pmod_api_dev_name(const pmod_kernel_api_t *api)
@@ -225,6 +263,9 @@ typedef struct {
     uint32_t           codec_overrides;
     char               proto_name[24];
     uint32_t           proto_overrides;
+    const pmod_tls_ops_t *tls_ops;
+    uint8_t            tls_active;
+    uint8_t            tls_slot_idx;
 } pmod_mgr_t;
 
 void pmod_mgr_init(pmod_mgr_t *mgr, void (*log_puts_fn)(const char *s));
@@ -255,5 +296,15 @@ int  pmod_image_begin(const pmod_mgr_t *mgr, const uint8_t *data, uint32_t len,
                       void *scratch, uint32_t scratch_size,
                       const pmod_image_ops_t **ops_out);
 int  pmod_image_step(const pmod_mgr_t *mgr, const pmod_image_ops_t *ops, void *scratch);
+int  pmod_has_tls(const pmod_mgr_t *mgr);
+int  pmod_tls_connect(const pmod_mgr_t *mgr, uint32_t ip, uint16_t port, const char *hostname);
+int  pmod_tls_poll_handshake(const pmod_mgr_t *mgr, int handle);
+int  pmod_tls_send(const pmod_mgr_t *mgr, int handle, const void *buf, uint32_t len);
+int  pmod_tls_recv(const pmod_mgr_t *mgr, int handle, void *buf, uint32_t max_len);
+uint32_t pmod_tls_avail(const pmod_mgr_t *mgr, int handle);
+int  pmod_tls_state(const pmod_mgr_t *mgr, int handle);
+void pmod_tls_close(const pmod_mgr_t *mgr, int handle);
+int  pmod_tls_reload_ca(const pmod_mgr_t *mgr);
+void pmod_tls_get_stats(const pmod_mgr_t *mgr, pmod_tls_stats_t *out);
 
 #endif

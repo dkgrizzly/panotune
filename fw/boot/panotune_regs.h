@@ -34,8 +34,9 @@
 #define PT_FW_GIT_DIRTY   0u
 #endif
 
-#define CACHE_FLUSH_I     (1u << 0)
-#define CACHE_FLUSH_D     (1u << 1)
+#define CACHE_FLUSH_I           (1u << 0)
+#define CACHE_FLUSH_D           (1u << 1)
+#define SYS_STAT_CRYPTO_PRESENT (1u << 2)
 
 // GPIO + Debug UART (0x1000_1000)
 #define GPIO_BASE         0x10001000u
@@ -203,6 +204,45 @@
 #define VGA_FB_PAGE1_UNCACHED ((volatile uint32_t *)0x60F84000u)
 #define VGA_SPR_PHYS          0x00FA0000u
 #define VGA_SPR_UNCACHED      ((volatile uint32_t *)0x60FA0000u)
+
+// Hardware Crypto Accelerator (0x1000_8000, M18)
+#define CRYPTO_BASE           0x10008000u
+#define REG_CRYPTO_ID         REG32(CRYPTO_BASE + 0x000u)
+#define REG_CRYPTO_CAP        REG32(CRYPTO_BASE + 0x004u)
+#define REG_CRYPTO_AES_CTRL   REG32(CRYPTO_BASE + 0x010u)
+#define REG_CRYPTO_AES_STAT   REG32(CRYPTO_BASE + 0x014u)
+#define REG_CRYPTO_AES_KEY(i) REG32(CRYPTO_BASE + 0x020u + ((uint32_t)(i) * 4u))
+#define REG_CRYPTO_AES_BLK(i) REG32(CRYPTO_BASE + 0x040u + ((uint32_t)(i) * 4u))
+#define REG_CRYPTO_AES_RES(i) REG32(CRYPTO_BASE + 0x050u + ((uint32_t)(i) * 4u))
+#define REG_CRYPTO_GHASH_CTRL REG32(CRYPTO_BASE + 0x080u)
+#define REG_CRYPTO_GHASH_STAT REG32(CRYPTO_BASE + 0x084u)
+#define REG_CRYPTO_GHASH_H(i) REG32(CRYPTO_BASE + 0x090u + ((uint32_t)(i) * 4u))
+#define REG_CRYPTO_GHASH_X(i) REG32(CRYPTO_BASE + 0x0A0u + ((uint32_t)(i) * 4u))
+#define REG_CRYPTO_GHASH_Y(i) REG32(CRYPTO_BASE + 0x0B0u + ((uint32_t)(i) * 4u))
+#define REG_CRYPTO_CC_CTRL    REG32(CRYPTO_BASE + 0x100u)
+#define REG_CRYPTO_CC_STAT    REG32(CRYPTO_BASE + 0x104u)
+#define REG_CRYPTO_CC_KEY(i)  REG32(CRYPTO_BASE + 0x110u + ((uint32_t)(i) * 4u))
+#define REG_CRYPTO_CC_IV(i)   REG32(CRYPTO_BASE + 0x130u + ((uint32_t)(i) * 4u))
+#define REG_CRYPTO_CC_CTR     REG32(CRYPTO_BASE + 0x13Cu)
+#define REG_CRYPTO_CC_OUT(i)  REG32(CRYPTO_BASE + 0x140u + ((uint32_t)(i) * 4u))
+
+#define CRYPTO_ID_MAGIC       0x50544352u
+#define CRYPTO_CAP_AES        (1u << 0)
+#define CRYPTO_CAP_GHASH      (1u << 1)
+#define CRYPTO_CAP_CHACHA     (1u << 2)
+#define CRYPTO_CAP_AES_DEC    (1u << 3)
+#define CRYPTO_AES_INIT       (1u << 0)
+#define CRYPTO_AES_NEXT       (1u << 1)
+#define CRYPTO_AES_ENC        (1u << 2)
+#define CRYPTO_AES_KEY256     (1u << 3)
+#define CRYPTO_STAT_READY     (1u << 0)
+#define CRYPTO_STAT_VALID     (1u << 1)
+#define CRYPTO_GHASH_CLR      (1u << 0)
+#define CRYPTO_GHASH_NEXT     (1u << 1)
+#define CRYPTO_GHASH_LOAD     (1u << 2)
+#define CRYPTO_CC_INIT        (1u << 0)
+#define CRYPTO_CC_NEXT        (1u << 1)
+#define CRYPTO_CC_ROUNDS(r)   (((uint32_t)(r) & 0x1Fu) << 3)
 
 // LPDDR Regions (Uncached top 16 KB reserved for netboot scratch & handoff)
 #define LPDDR_CACHED_BASE   0x40000000u

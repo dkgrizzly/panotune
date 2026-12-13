@@ -102,6 +102,12 @@ module ahb_interconnect (
     input  wire        vga_hreadyout,
     input  wire        vga_hresp,
 
+    // Hardware Crypto Accelerator Slave (0x1000_8000, 4 KB)
+    output wire        crypto_hsel,
+    input  wire [31:0] crypto_hrdata,
+    input  wire        crypto_hreadyout,
+    input  wire        crypto_hresp,
+
     // Audio DMA + VGA DMA + Cache -> Memory Bus Arbitration
     input  wire        aud_mem_req,
     input  wire        aud_mem_we,
@@ -231,7 +237,8 @@ module ahb_interconnect (
         DSEL_AUD_CTRL = 4'd9,
         DSEL_AUD_I2S  = 4'd10,
         DSEL_SCRATCH  = 4'd11,
-        DSEL_VGA      = 4'd12;
+        DSEL_VGA      = 4'd12,
+        DSEL_CRYPTO   = 4'd13;
 
     wire d_addr_boot     = (d_haddr[31:13] == 19'd0);               // 0x0000_0000 (8 KB)
     wire d_addr_tim      = (d_haddr[31:12] == 20'h1000_0);          // 0x1000_0000 (4 KB)
@@ -241,6 +248,7 @@ module ahb_interconnect (
     wire d_addr_aud_i2s  = (d_haddr[31:12] == 20'h1000_4);          // 0x1000_4000 (4 KB)
     wire d_addr_eth      = (d_haddr[31:12] == 20'h1000_5);          // 0x1000_5000 (4 KB)
     wire d_addr_vga      = (d_haddr[31:13] == 19'h0800_3);          // 0x1000_6000 (8 KB)
+    wire d_addr_crypto   = (d_haddr[31:12] == 20'h1000_8);          // 0x1000_8000 (4 KB)
     wire d_addr_usb      = (d_haddr[31:19] == 13'h0400);            // 0x2000_0000 (512 KB)
     wire d_addr_scratch  = (d_haddr[31:14] == 18'h0C000);           // 0x3000_0000 (16 KB)
     // 0x4000_0000 (cached) and 0x6000_0000 (uncached)
@@ -254,6 +262,7 @@ module ahb_interconnect (
     assign aud_i2s_hsel  = d_htrans[1] && d_addr_aud_i2s;
     assign eth_hsel      = d_htrans[1] && d_addr_eth;
     assign vga_hsel      = d_htrans[1] && d_addr_vga;
+    assign crypto_hsel   = d_htrans[1] && d_addr_crypto;
     assign usb_hsel      = d_htrans[1] && d_addr_usb;
     assign scratch_hsel  = d_htrans[1] && d_addr_scratch;
     assign dc_hsel       = d_htrans[1] && d_addr_dc;
@@ -281,6 +290,8 @@ module ahb_interconnect (
                 d_dph_sel <= DSEL_ETH;
             else if (d_addr_vga)
                 d_dph_sel <= DSEL_VGA;
+            else if (d_addr_crypto)
+                d_dph_sel <= DSEL_CRYPTO;
             else if (d_addr_usb)
                 d_dph_sel <= DSEL_USB;
             else if (d_addr_scratch)
@@ -335,6 +346,11 @@ module ahb_interconnect (
                 d_hrdata     = vga_hrdata;
                 d_hready_mux = vga_hreadyout;
                 d_hresp_mux  = vga_hresp;
+            end
+            DSEL_CRYPTO: begin
+                d_hrdata     = crypto_hrdata;
+                d_hready_mux = crypto_hreadyout;
+                d_hresp_mux  = crypto_hresp;
             end
             DSEL_USB: begin
                 d_hrdata     = usb_hrdata;

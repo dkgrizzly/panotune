@@ -96,6 +96,7 @@ int vfs_mkdir(vfs_fs_t *vfs, const char *path);
 int vfs_move(vfs_fs_t *vfs, const char *src_path, const char *dst_path);
 
 int vfs_spi_list_dir(vfs_fs_t *vfs, const char *path, vfs_dir_cb_t cb, void *user);
+int vfs_spi_read_file(vfs_fs_t *vfs, const char *path, uint8_t *buf, uint32_t max_len);
 int vfs_spi_create(vfs_fs_t *vfs, const char *path, vfs_file_t *file);
 int vfs_spi_mkdir(vfs_fs_t *vfs, const char *path);
 int vfs_spi_delete_recursive(vfs_fs_t *vfs, const char *path);

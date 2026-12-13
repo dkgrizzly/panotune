@@ -21,6 +21,8 @@
 #include "led_fx.h"
 #include "net_stack.h"
 #include "http_server.h"
+#include "http_chunk.h"
+#include "https_client.h"
 #include "clock_cron.h"
 #include "stream_engine.h"
 #include "webui_assets.h"
@@ -941,7 +943,7 @@ static int k_player_play_uri(const char *uri)
         stop_active_streams();
         return stream_play_clip("builtin");
     }
-    if (str_starts(uri, "http://")) {
+    if (http_chk_ci_starts(uri, "http://") || http_chk_ci_starts(uri, "https://")) {
         if (!pmod_has_proto(&g_pmod, "icecast"))
             return -1;
         stop_active_streams();
@@ -1256,6 +1258,97 @@ static int art_service_pump(int force_now)
     return 1;
 }
 
+#define TLS_SCRATCH_ADDR   0x41100000u
+#define TLS_SCRATCH_SIZE   (2u * 1024u * 1024u)
+#define SSL_CA_STAGE_ADDR  0x41300000u
+#define SSL_CA_STAGE_MAX   (512u * 1024u)
+
+typedef struct {
+    int      (*cb)(const char *name, const uint8_t *data, uint32_t len, void *user);
+    void      *user;
+    uint32_t   count;
+    int        use_spi_direct;
+} ssl_ca_enum_ctx_t;
+
+static int ssl_has_ca_ext(const char *name)
+{
+    if (!name) return 0;
+    uint32_t l = 0u;
+    while (name[l]) l++;
+    if (l < 4u) return 0;
+    const char *e = name + l - 4u;
+    return (str_eq_ci_local(e, ".pem") || str_eq_ci_local(e, ".crt") ||
+            str_eq_ci_local(e, ".cer") || str_eq_ci_local(e, ".der"));
+}
+
+static int ssl_enum_dir_cb(const vfs_dirent_t *ent, void *user)
+{
+    ssl_ca_enum_ctx_t *ec = (ssl_ca_enum_ctx_t *)user;
+    if (!ec || !ent || (ent->attr & 0x10u) != 0u || !ssl_has_ca_ext(ent->name))
+        return 0;
+    if (ent->size == 0u || ent->size > SSL_CA_STAGE_MAX)
+        return 0;
+
+    char path[128];
+    uint32_t p = jstr(path, 0u, sizeof(path), "/ssl/");
+    (void)jstr(path, p, sizeof(path), ent->name);
+
+    uint8_t *stage = (uint8_t *)(uintptr_t)SSL_CA_STAGE_ADDR;
+    uint32_t got   = 0u;
+    if (ec->use_spi_direct) {
+        int r = vfs_spi_read_file(&g_vfs, path, stage, SSL_CA_STAGE_MAX);
+        if (r <= 0)
+            return 0;
+        got = (uint32_t)r;
+    } else {
+        vfs_file_t f;
+        if (vfs_open(&g_vfs, path, &f) != 0)
+            return 0;
+        while (got < f.size && got < SSL_CA_STAGE_MAX) {
+            uint32_t want = f.size - got;
+            if (want > SSL_CA_STAGE_MAX - got)
+                want = SSL_CA_STAGE_MAX - got;
+            int n = vfs_read(&g_vfs, &f, stage + got, want);
+            if (n <= 0)
+                break;
+            got += (uint32_t)n;
+        }
+        (void)vfs_close(&g_vfs, &f);
+        if (got == 0u)
+            return 0;
+    }
+
+    if (ec->cb(ent->name, stage, got, ec->user) == 0)
+        ec->count++;
+    return 0;
+}
+
+static uint64_t k_clock_now_utc(void)
+{
+    return clock_is_synced() ? clock_now_utc(net_now_ms()) : 0ull;
+}
+
+static int k_ssl_enum_ca_files(int (*cb)(const char *name, const uint8_t *data, uint32_t len, void *user), void *user)
+{
+    if (!cb)
+        return -1;
+    ssl_ca_enum_ctx_t ec = { .cb = cb, .user = user, .count = 0u, .use_spi_direct = 0 };
+    if (vfs_is_mounted(&g_vfs))
+        (void)vfs_list_dir(&g_vfs, "/ssl", ssl_enum_dir_cb, &ec);
+    if (ec.count == 0u && g_vfs.spi_mounted && g_vfs.active_backend != VFS_SPI) {
+        ec.use_spi_direct = 1;
+        (void)vfs_spi_list_dir(&g_vfs, "/ssl", ssl_enum_dir_cb, &ec);
+    }
+    return (int)ec.count;
+}
+
+static uint32_t detect_hw_crypto_caps(void)
+{
+    if ((REG_SYS_STATUS & SYS_STAT_CRYPTO_PRESENT) && REG_CRYPTO_ID == CRYPTO_ID_MAGIC)
+        return REG_CRYPTO_CAP;
+    return 0u;
+}
+
 static void init_pmod_net_api(void)
 {
     pmod_kernel_api_t ext;
@@ -1316,6 +1409,11 @@ static void init_pmod_net_api(void)
     ext.art_decode              = k_art_decode;
     ext.img_scratch             = (void *)IMG_SCRATCH_ADDR;
     ext.img_scratch_size        = IMG_SCRATCH_SIZE;
+    ext.clock_now_utc           = k_clock_now_utc;
+    ext.ssl_enum_ca_files       = k_ssl_enum_ca_files;
+    ext.tls_scratch             = (void *)TLS_SCRATCH_ADDR;
+    ext.tls_scratch_size        = TLS_SCRATCH_SIZE;
+    ext.hw_crypto_caps          = detect_hw_crypto_caps();
     pmod_mgr_set_net_api(&g_pmod, &ext);
 }
 
@@ -2230,10 +2328,11 @@ static int handle_api(const char *method, const char *path, const char *query,
             if (p + 200u >= max_json)
                 break;
             if (i) p = jstr(json_out, p, max_json, ",");
-            const char *kstr = (items[i].kind == PMOD_KIND_SPEAKER) ? "speaker" :
-                               (items[i].kind == PMOD_KIND_STREAM)  ? "stream"  :
-                               (items[i].kind == PMOD_KIND_CODEC)   ? "codec"   :
-                               (items[i].kind == PMOD_KIND_ARTWORK) ? "artwork" : "other";
+            const char *kstr = (items[i].kind == PMOD_KIND_SPEAKER)  ? "speaker"  :
+                               (items[i].kind == PMOD_KIND_STREAM)   ? "stream"   :
+                               (items[i].kind == PMOD_KIND_CODEC)    ? "codec"    :
+                               (items[i].kind == PMOD_KIND_ARTWORK)  ? "artwork"  :
+                               (items[i].kind == PMOD_KIND_SECURITY) ? "security" : "other";
             p = jstr(json_out, p, max_json, "{\"name\":\"");
             p = jesc(json_out, p, max_json, items[i].name);
             p = jstr(json_out, p, max_json, "\",\"loaded\":");
@@ -3275,6 +3374,86 @@ static int handle_api(const char *method, const char *path, const char *query,
         return get_clock_json(json_out, max_json, -1, 0);
     }
 
+    if (str_eq(method, "GET") && str_eq(path, "/api/tls")) {
+        pmod_tls_stats_t ts;
+        pmod_tls_get_stats(&g_pmod, &ts);
+        uint32_t caps = detect_hw_crypto_caps();
+        uint32_t p = jstr(json_out, 0u, max_json, "{\"ok\":true,\"loaded\":");
+        p = jstr(json_out, p, max_json, pmod_has_tls(&g_pmod) ? "true" : "false");
+        p = jstr(json_out, p, max_json, ",\"hw_caps\":");
+        p = ju32(json_out, p, max_json, caps);
+        p = jstr(json_out, p, max_json, ",\"hw_aes\":");
+        p = jstr(json_out, p, max_json, (caps & CRYPTO_CAP_AES) ? "true" : "false");
+        p = jstr(json_out, p, max_json, ",\"hw_ghash\":");
+        p = jstr(json_out, p, max_json, (caps & CRYPTO_CAP_GHASH) ? "true" : "false");
+        p = jstr(json_out, p, max_json, ",\"hw_chacha\":");
+        p = jstr(json_out, p, max_json, (caps & CRYPTO_CAP_CHACHA) ? "true" : "false");
+        p = jstr(json_out, p, max_json, ",\"ca_count\":");
+        p = ju32(json_out, p, max_json, ts.ca_count);
+        p = jstr(json_out, p, max_json, ",\"handshakes_ok\":");
+        p = ju32(json_out, p, max_json, ts.handshakes_ok);
+        p = jstr(json_out, p, max_json, ",\"handshakes_fail\":");
+        p = ju32(json_out, p, max_json, ts.handshakes_fail);
+        p = jstr(json_out, p, max_json, ",\"bytes_rx\":");
+        p = ju32(json_out, p, max_json, ts.bytes_rx);
+        p = jstr(json_out, p, max_json, ",\"bytes_tx\":");
+        p = ju32(json_out, p, max_json, ts.bytes_tx);
+        p = jstr(json_out, p, max_json, ",\"last_err\":");
+        p = ji32(json_out, p, max_json, ts.last_err);
+        p = jstr(json_out, p, max_json, ",\"last_cipher\":\"");
+        p = jesc(json_out, p, max_json, ts.last_cipher);
+        return (int)jstr(json_out, p, max_json, "\"}");
+    }
+
+    if (str_eq(method, "POST") && str_eq(path, "/api/tls/reload")) {
+        int rc = pmod_tls_reload_ca(&g_pmod);
+        pmod_tls_stats_t ts;
+        pmod_tls_get_stats(&g_pmod, &ts);
+        if (rc < 0) {
+            *status_code_out = 400;
+            return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"tls_not_loaded\"}");
+        }
+        uint32_t p = jstr(json_out, 0u, max_json, "{\"ok\":true,\"ca_count\":");
+        p = ju32(json_out, p, max_json, ts.ca_count);
+        return (int)jstr(json_out, p, max_json, "}");
+    }
+
+    if (str_eq(method, "POST") && str_eq(path, "/api/tls/fetch")) {
+        char url[256] = "";
+        int32_t max_b = 512;
+        if (http_json_get_str(jb, "url", url, sizeof(url)) < 8) {
+            *status_code_out = 400;
+            return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"bad_url\"}");
+        }
+        (void)http_json_get_int(jb, "max_bytes", &max_b);
+        if (max_b < 0) max_b = 0;
+        if (max_b > 512) max_b = 512;
+        static uint8_t preview_buf[513];
+        https_fetch_res_t fr;
+        int rc = https_fetch_url(&g_pmod, url, preview_buf, (uint32_t)max_b, 15000u, stream_pump, &fr);
+        uint32_t plen = (fr.bytes_received < (uint32_t)max_b) ? fr.bytes_received : (uint32_t)max_b;
+        preview_buf[plen] = 0;
+        if (rc != 0)
+            *status_code_out = 400;
+        uint32_t p = jstr(json_out, 0u, max_json, "{\"ok\":");
+        p = jstr(json_out, p, max_json, fr.ok ? "true" : "false");
+        p = jstr(json_out, p, max_json, ",\"status\":");
+        p = ji32(json_out, p, max_json, fr.http_status);
+        p = jstr(json_out, p, max_json, ",\"rc\":");
+        p = ji32(json_out, p, max_json, fr.err_code);
+        p = jstr(json_out, p, max_json, ",\"bytes\":");
+        p = ju32(json_out, p, max_json, fr.bytes_received);
+        p = jstr(json_out, p, max_json, ",\"crc32\":\"");
+        p = jhex(json_out, p, max_json, fr.crc32, 8);
+        p = jstr(json_out, p, max_json, "\",\"cipher\":\"");
+        p = jesc(json_out, p, max_json, fr.cipher);
+        p = jstr(json_out, p, max_json, "\",\"error\":\"");
+        p = jesc(json_out, p, max_json, fr.error);
+        p = jstr(json_out, p, max_json, "\",\"preview\":\"");
+        p = jesc(json_out, p, max_json, (const char *)preview_buf);
+        return (int)jstr(json_out, p, max_json, "\"}");
+    }
+
     if (str_eq(method, "POST") && str_eq(path, "/api/system/reboot")) {
         uint32_t t = net_now_ms() + 200u;
         g_reboot_at_ms = t ? t : 1u;
@@ -3790,6 +3969,10 @@ static void on_before_pmod_unload(const char *slot_name)
     int sl = pmod_is_loaded(&g_pmod, slot_name);
     if (sl < 0)
         return;
+    if (g_pmod.tls_active && (int)g_pmod.tls_slot_idx == sl) {
+        stop_active_streams();
+        return;
+    }
     for (int p = 0; p < (int)PMOD_MAX_PROTOS; p++) {
         if (g_pmod.protos[p].active && (int)g_pmod.protos[p].slot_idx == sl &&
             g_pmod.protos[p].running) {

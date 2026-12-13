@@ -9,7 +9,7 @@
 #define HTTP_MAX_CONNS       6u
 #define HTTP_HDR_BUF_SIZE    4096u
 #define HTTP_STAGING_ADDR    0x40380000u
-#define HTTP_MAX_BODY_SIZE   (256u * 1024u)
+#define HTTP_MAX_BODY_SIZE   (512u * 1024u)
 
 typedef struct {
     int  (*get_status_json)(char *out, uint32_t max_len, void *ctx);

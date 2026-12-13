@@ -25,7 +25,7 @@
 | **M15** | USB `/pmods` + `/pmods-disabled` Storage, Toggle/Load Controls & Exclusive Speaker Protocol | Complete (Hardware Verified) |
 | **M16** | 4 MB (`32 Mbit`) SPI Flash Internal LittleFS, USB Fallback & `/factory` Provisioning | Complete (Hardware Verified) |
 | **M17** | SNTPv4 NTP Clock Sync, Cron-Like Task Scheduler & Optional VGA Banner Clock | Complete (Hardware Verified) |
-| **M18** | Hardware-Accelerated HTTPS/TLS (`tls.pmod` + `mbedTLS` + `secworks`) | Planned |
+| **M18** | Hardware-Accelerated HTTPS/TLS (`tls.pmod` + `mbedTLS` + `secworks`) | Complete (Hardware Verified) |
 | **M19** | Opt-In GitHub Releases OTA Updates (`manifest.json` + `/configuration` Card) | Planned |
 | **M20** | Port to Panologic G2 Hardware with Full Feature Parity (Maintained Onward) | Planned |
 

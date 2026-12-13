@@ -73,6 +73,19 @@ VGA_RTL_SRCS   := \
 	rtl/audio/dp_bram_512x32_cdc.v \
 	rtl/vga/vga_text_ctrl.v
 
+CRYPTO_RTL_SRCS := \
+	rtl/third_party/secworks/aes/aes_sbox.v \
+	rtl/third_party/secworks/aes/aes_inv_sbox.v \
+	rtl/third_party/secworks/aes/aes_key_mem.v \
+	rtl/third_party/secworks/aes/aes_encipher_block.v \
+	rtl/third_party/secworks/aes/aes_decipher_block.v \
+	rtl/third_party/secworks/aes/aes_core.v \
+	rtl/third_party/secworks/chacha/chacha_qr.v \
+	rtl/third_party/secworks/chacha/chacha_core.v \
+	rtl/crypto/aes_enc_core.v \
+	rtl/crypto/ghash_core.v \
+	rtl/crypto/crypto_accel.v
+
 SOC_RTL_SRCS   := \
 	$(HAZARD3_SRCS) \
 	rtl/cpu/icache.v \
@@ -87,6 +100,7 @@ SOC_RTL_SRCS   := \
 	$(USB_RTL_SRCS) \
 	$(AUDIO_RTL_SRCS) \
 	$(VGA_RTL_SRCS) \
+	$(CRYPTO_RTL_SRCS) \
 	rtl/top/panotune_soc.v
 
 LPDDR_SRCS     := \
@@ -103,6 +117,7 @@ LPDDR_SRCS     := \
         test-m12c-unit test-m12c-verilator test-m13-unit test-m13-verilator \
         test-m14-unit test-m14-verilator test-m15-unit test-m15-verilator \
         test-m16-unit test-m16-verilator \
+        test-m17-unit test-m17-verilator test-m18-rtl \
         test-img-unit test-hid-unit test-host-san soc-synth soc-bit soc-prog clean
 
 help:
@@ -396,7 +411,8 @@ NET_FW_COLD_SRCS := \
 	fw/drivers/led_fx.c \
 	fw/kernel/pmod_usb_mgr.c \
 	fw/kernel/playlist.c \
-	fw/net/clock_cron.c
+	fw/net/clock_cron.c \
+	fw/net/https_client.c
 
 NET_FW_INC := -Ifw/boot -Ifw/drivers -Ifw/third_party/littlefs -Ifw/kernel -Ifw/codecs -Ifw/net -I$(BUILD_DIR)
 
@@ -558,6 +574,70 @@ VORBIS_COLD_SRCS := \
 	fw/third_party/tremor/info.c
 VORBIS_OBJS := $(addprefix $(BUILD_DIR)/vorbis_objs/, $(notdir $(VORBIS_HOT_SRCS:.c=.o)) vorbis_pmod.o $(notdir $(VORBIS_COLD_SRCS:.c=.o)))
 
+MBED_INC   := -Ifw/third_party/mbedtls_compat/cfg -Ifw/third_party/mbedtls_compat/libc \
+	-Ifw/third_party/mbedtls/include -Ifw/third_party/mbedtls/library
+MBED_DEFS  := -DMBEDTLS_CONFIG_FILE=\"panotune_mbedtls_config.h\" -DMBEDTLS_PSA_CRYPTO_CONFIG_FILE=\"panotune_psa_crypto_config.h\"
+
+MBED_HOT_SRCS := \
+	fw/third_party/mbedtls/library/bignum.c \
+	fw/third_party/mbedtls/library/bignum_core.c \
+	fw/third_party/mbedtls/library/bignum_mod.c \
+	fw/third_party/mbedtls/library/bignum_mod_raw.c \
+	fw/third_party/mbedtls/library/ecdh.c \
+	fw/third_party/mbedtls/library/ecdsa.c \
+	fw/third_party/mbedtls/library/ecp.c \
+	fw/third_party/mbedtls/library/ecp_curves.c \
+	fw/third_party/mbedtls/library/ecp_curves_new.c \
+	fw/third_party/mbedtls/library/hkdf.c \
+	fw/third_party/mbedtls/library/chachapoly.c \
+	fw/third_party/mbedtls/library/poly1305.c \
+	fw/third_party/mbedtls/library/sha256.c \
+	fw/third_party/mbedtls/library/sha512.c \
+	fw/third_party/mbedtls/library/ssl_msg.c \
+	fw/third_party/mbedtls/library/psa_crypto_aead.c \
+	fw/third_party/mbedtls/library/psa_crypto_ecp.c \
+	fw/third_party/mbedtls/library/psa_crypto_driver_wrappers_no_static.c \
+	fw/third_party/mbedtls/library/rsa.c
+
+MBED_COLD_SRCS := \
+	fw/third_party/mbedtls/library/asn1parse.c \
+	fw/third_party/mbedtls/library/asn1write.c \
+	fw/third_party/mbedtls/library/base64.c \
+	fw/third_party/mbedtls/library/block_cipher.c \
+	fw/third_party/mbedtls/library/cipher.c \
+	fw/third_party/mbedtls/library/cipher_wrap.c \
+	fw/third_party/mbedtls/library/constant_time.c \
+	fw/third_party/mbedtls/library/md.c \
+	fw/third_party/mbedtls/library/oid.c \
+	fw/third_party/mbedtls/library/pem.c \
+	fw/third_party/mbedtls/library/pk.c \
+	fw/third_party/mbedtls/library/pk_ecc.c \
+	fw/third_party/mbedtls/library/pk_wrap.c \
+	fw/third_party/mbedtls/library/pkparse.c \
+	fw/third_party/mbedtls/library/platform.c \
+	fw/third_party/mbedtls/library/platform_util.c \
+	fw/third_party/mbedtls/library/psa_crypto.c \
+	fw/third_party/mbedtls/library/psa_crypto_cipher.c \
+	fw/third_party/mbedtls/library/psa_crypto_client.c \
+	fw/third_party/mbedtls/library/psa_crypto_hash.c \
+	fw/third_party/mbedtls/library/psa_crypto_mac.c \
+	fw/third_party/mbedtls/library/psa_crypto_rsa.c \
+	fw/third_party/mbedtls/library/psa_crypto_slot_management.c \
+	fw/third_party/mbedtls/library/psa_util.c \
+	fw/third_party/mbedtls/library/rsa_alt_helpers.c \
+	fw/third_party/mbedtls/library/ssl_ciphersuites.c \
+	fw/third_party/mbedtls/library/ssl_client.c \
+	fw/third_party/mbedtls/library/ssl_tls.c \
+	fw/third_party/mbedtls/library/ssl_tls12_client.c \
+	fw/third_party/mbedtls/library/ssl_tls13_client.c \
+	fw/third_party/mbedtls/library/ssl_tls13_generic.c \
+	fw/third_party/mbedtls/library/ssl_tls13_keys.c \
+	fw/third_party/mbedtls/library/x509.c \
+	fw/third_party/mbedtls/library/x509_crt.c
+
+TLS_OBJS := $(addprefix $(BUILD_DIR)/tls_objs/, tls_pmod.o tls_hw_alt.o tls_compat.o \
+	$(notdir $(MBED_HOT_SRCS:.c=.o)) $(notdir $(MBED_COLD_SRCS:.c=.o)))
+
 fw-modules: $(BUILD_DIR)
 	$(RV_GCC) $(RV_ARCH) -Os -Wall -Werror -ffreestanding -nostdlib -fno-pic -mno-relax \
 		-fno-jump-tables -fno-asynchronous-unwind-tables -Ifw/kernel -Ifw/net -c fw/modules/icecast_pmod.c \
@@ -651,6 +731,32 @@ fw-modules: $(BUILD_DIR)
 		-c fw/modules/png_pmod.c -o $(BUILD_DIR)/png.o
 	@test -z "$$($(RV_PREFIX)nm -u $(BUILD_DIR)/png.o)" || (echo "ERROR: Undefined symbols in png.o:" && $(RV_PREFIX)nm -u $(BUILD_DIR)/png.o && exit 1)
 	$(PYTHON) tools/pack_pmod.py $(BUILD_DIR)/png.o -o $(BUILD_DIR)/png.pmod
+	@mkdir -p $(BUILD_DIR)/tls_objs && rm -f $(BUILD_DIR)/tls_objs/*.o
+	$(RV_GCC) $(RV_ARCH) -std=gnu11 -O2 -Wall -Werror -ffreestanding -nostdlib -fno-builtin -fno-tree-loop-distribute-patterns \
+		-fno-pic -mno-relax -fno-jump-tables -fno-asynchronous-unwind-tables -Ifw/kernel $(MBED_INC) $(MBED_DEFS) \
+		-c fw/modules/tls_pmod.c -o $(BUILD_DIR)/tls_objs/tls_pmod.o
+	$(RV_GCC) $(RV_ARCH) -std=gnu11 -O2 -Wall -Werror -ffreestanding -nostdlib -fno-builtin -fno-tree-loop-distribute-patterns \
+		-fno-pic -mno-relax -fno-jump-tables -fno-asynchronous-unwind-tables -Ifw/kernel $(MBED_INC) $(MBED_DEFS) \
+		-c fw/modules/tls_hw_alt.c -o $(BUILD_DIR)/tls_objs/tls_hw_alt.o
+	$(RV_GCC) $(RV_ARCH) -std=gnu11 -Os -Wall -Werror -ffreestanding -nostdlib -fno-builtin -fno-tree-loop-distribute-patterns \
+		-fno-pic -mno-relax -fno-jump-tables -fno-asynchronous-unwind-tables -Ifw/kernel $(MBED_INC) $(MBED_DEFS) \
+		-c fw/modules/tls_compat.c -o $(BUILD_DIR)/tls_objs/tls_compat.o
+	@for f in $(MBED_HOT_SRCS); do \
+		$(RV_GCC) $(RV_ARCH) -O2 -ffreestanding -nostdlib -fno-builtin -fno-tree-loop-distribute-patterns \
+			-fno-pic -mno-relax -fno-jump-tables -fno-asynchronous-unwind-tables \
+			$(MBED_INC) $(MBED_DEFS) -c $$f -o $(BUILD_DIR)/tls_objs/$$(basename $$f .c).o || exit 1; \
+	done
+	@for f in $(MBED_COLD_SRCS); do \
+		$(RV_GCC) $(RV_ARCH) -Os -ffreestanding -nostdlib -fno-builtin -fno-tree-loop-distribute-patterns \
+			-fno-pic -mno-relax -fno-jump-tables -fno-asynchronous-unwind-tables \
+			$(MBED_INC) $(MBED_DEFS) -c $$f -o $(BUILD_DIR)/tls_objs/$$(basename $$f .c).o || exit 1; \
+	done
+	$(RV_PREFIX)ld -melf32lriscv -r $(TLS_OBJS) -o $(BUILD_DIR)/tls_raw.o
+	$(RV_PREFIX)objcopy --strip-unneeded --remove-section=.comment --remove-section=.riscv.attributes \
+		$(BUILD_DIR)/tls_raw.o $(BUILD_DIR)/tls.o
+	@test -z "$$($(RV_PREFIX)nm -u $(BUILD_DIR)/tls.o | grep -vE '^\s*U (memcpy|memset|memmove|memcmp)$$')" || \
+		(echo "ERROR: Undefined symbols in tls.o:" && $(RV_PREFIX)nm -u $(BUILD_DIR)/tls.o && exit 1)
+	$(PYTHON) tools/pack_pmod.py $(BUILD_DIR)/tls.o -o $(BUILD_DIR)/tls.pmod
 
 test-m6-unit: $(BUILD_DIR)
 	gcc -O2 -Wall -Werror $(HOST_SAN_FLAGS) -DPMOD_HOST_TEST -Ifw/kernel \
@@ -693,7 +799,7 @@ test-hid-unit: $(BUILD_DIR)
 		-o $(BUILD_DIR)/test_hid_unit
 	$(HOST_SAN_ENV) $(BUILD_DIR)/test_hid_unit
 
-test-host-san: test-m3-codecs test-m5b-unit test-m6-unit test-m9-unit test-m10-unit test-m11-unit test-m12a-unit test-m12b-unit test-m12c-unit test-m13-unit test-m14-unit test-m15-unit test-m16-unit test-m17-unit test-img-unit test-hid-unit
+test-host-san: test-m3-codecs test-m5b-unit test-m6-unit test-m9-unit test-m10-unit test-m11-unit test-m12a-unit test-m12b-unit test-m12c-unit test-m13-unit test-m14-unit test-m15-unit test-m16-unit test-m17-unit test-m18-unit test-img-unit test-hid-unit
 
 test-m14-unit: $(BUILD_DIR)
 	gcc -std=gnu11 -O2 -Wall -Werror $(HOST_SAN_FLAGS) -DPMOD_HOST_TEST $(LFS_DEFS) -Ifw/kernel -Ifw/drivers -Ifw/third_party/littlefs \
@@ -745,6 +851,14 @@ test-m17-unit: $(BUILD_DIR)
 		-o $(BUILD_DIR)/test_m17_unit
 	$(HOST_SAN_ENV) $(BUILD_DIR)/test_m17_unit
 
+test-m18-unit: $(BUILD_DIR)
+	gcc -std=gnu11 -O2 -Wall $(HOST_SAN_FLAGS) -DPMOD_HOST_TEST $(LFS_DEFS) -Ifw/kernel -Ifw/net -Ifw/drivers -Ifw/third_party/littlefs \
+		-Ifw/third_party/mbedtls_compat/cfg -Ifw/third_party/mbedtls/include -Ifw/third_party/mbedtls/library $(MBED_DEFS) \
+		tools/test_m18_unit.c fw/modules/tls_pmod.c fw/modules/tls_hw_alt.c fw/modules/tls_compat.c \
+		$(MBED_HOT_SRCS) $(MBED_COLD_SRCS) fw/modules/icecast_pmod.c fw/drivers/fat32.c fw/drivers/vfs.c $(LFS_SRCS) fw/kernel/playlist.c \
+		-lssl -lcrypto -o $(BUILD_DIR)/test_m18_unit
+	$(HOST_SAN_ENV) $(BUILD_DIR)/test_m18_unit
+
 test-m17-verilator: fw-boot fw-modules fw-net-m17-sim
 	$(PYTHON) tools/mk_test_fat32_m16.py -o $(BUILD_DIR)/test_usb_m17.img --build-dir $(BUILD_DIR)
 	$(VERILATOR) --cc --exe --build -j 4 -Wall -Wno-fatal \
@@ -756,6 +870,19 @@ test-m17-verilator: fw-boot fw-modules fw-net-m17-sim
 		sim/verilator/tb_soc_m17.cpp \
 		--Mdir $(BUILD_DIR)/obj_m17 -o tb_soc_m17
 	$(BUILD_DIR)/obj_m17/tb_soc_m17
+
+test-m18-verilator: fw-boot fw-audio fw-modules fw-net-m15-sim
+	$(PYTHON) tools/mk_test_fat32_m18.py -o $(BUILD_DIR)/test_usb_m18.img --build-dir $(BUILD_DIR)
+	$(VERILATOR) --cc --exe --build -j 4 -Wall -Wno-fatal \
+		-DSIMULATION $(HAZARD3_INC) \
+		--top-module soc_sim_top \
+		-GFLASH_INIT_HEX=\"build/flash_sim_m15.hex\" \
+		sim/verilator/soc_sim_top.v $(SOC_RTL_SRCS) $(LPDDR_SRCS) \
+		sim/models/lpddr_model.v sim/models/m25p80_model.v \
+		sim/verilator/tb_soc_m18.cpp \
+		-LDFLAGS "-lssl -lcrypto" \
+		--Mdir $(BUILD_DIR)/obj_m18 -o tb_soc_m18
+	$(BUILD_DIR)/obj_m18/tb_soc_m18
 
 test-m13-unit: $(BUILD_DIR)
 	$(PYTHON) tools/mk_test_vorbis.py -o $(BUILD_DIR)/test_vorbis_clips.h
@@ -876,6 +1003,11 @@ test-m7-rtl: $(BUILD_DIR)
 		$(VGA_RTL_SRCS) rtl/net/dp_bram_8x32.v sim/tb/tb_vga_text.v
 	$(VVP) $(BUILD_DIR)/tb_vga_text.vvp
 
+test-m18-rtl: $(BUILD_DIR)
+	$(IVERILOG) -g2012 -DSIMULATION -Wall -o $(BUILD_DIR)/tb_crypto.vvp \
+		$(CRYPTO_RTL_SRCS) sim/tb/tb_crypto.v
+	$(VVP) $(BUILD_DIR)/tb_crypto.vvp
+
 test-m7-verilator: fw-boot fw-modules fw-net
 	$(VERILATOR) --cc --exe --build -j 4 -Wall -Wno-fatal \
 		-DSIMULATION $(HAZARD3_INC) \
@@ -935,8 +1067,9 @@ test-all: check-licenses rv32-check test-host-san test-flash-tools \
           test-m6-verilator test-m7-rtl test-m7-verilator \
           test-m9-verilator test-m10-verilator test-m11-verilator \
           test-m12a-verilator test-m12b-verilator test-m12c-verilator \
-          test-m13-verilator test-m14-verilator test-m15-verilator test-m16-verilator test-m17-verilator
-	@echo "=== ALL PANOTUNE M0-M17 REGRESSION TESTS PASSED ==="
+          test-m13-verilator test-m14-verilator test-m15-verilator test-m16-verilator test-m17-verilator \
+          test-m18-rtl test-m18-verilator
+	@echo "=== ALL PANOTUNE M0-M18 REGRESSION TESTS PASSED ==="
 
 soc-prog:
 	$(OPENFPGALOADER) -c $(CABLE) $(BUILD_DIR)/panotune_top_jtag.bit

@@ -120,7 +120,7 @@ module timer_irq #(
                 if (hsel && htrans[1] && !hwrite) begin
                     case (haddr[5:2])
                         4'h0: hrdata <= SYS_ID_VAL;
-                        4'h1: hrdata <= {16'd0, CLK_MHZ, 6'd0, mem_init_done, dcm_locked};
+                        4'h1: hrdata <= {16'd0, CLK_MHZ, 5'd0, 1'b1, mem_init_done, dcm_locked};
                         4'h4: begin
                             hrdata       <= time_us[31:0];
                             time_hi_snap <= time_us[63:32];

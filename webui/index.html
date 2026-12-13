@@ -166,6 +166,7 @@ nav a.act{color:var(--fg);background:#1e293b;border-color:var(--bd)}
       <div>State: <span id="d-state">-</span> | Protocol: <span id="d-proto">-</span></div>
       <div>Codec: <span id="d-codec">-</span> @ <span id="d-rate">0</span> Hz</div>
       <div>Frames: <span id="frames">0</span> | Underruns: <span id="underruns">0</span> | RX Drops: <span id="rxdrops">0</span></div>
+      <div>TLS: <span id="d-tls">-</span></div>
     </div>
     <div class="row"><span>L</span><div class="bar"><div id="vul" class="fill"></div></div><span id="vul_v" class="meta">0</span></div>
     <div class="row"><span>R</span><div class="bar"><div id="vur" class="fill"></div></div><span id="vur_v" class="meta">0</span></div>
@@ -212,7 +213,7 @@ nav a.act{color:var(--fg);background:#1e293b;border-color:var(--bd)}
   <section id="c-ice" class="card hd">
     <h2>Icecast</h2>
     <label>Stream / M3U / PLS URL
-      <input id="httpurl" placeholder="http://192.0.2.1:8000/radio.m3u">
+      <input id="httpurl" placeholder="https://stream.example.org/radio.mp3 or http://...">
     </label>
     <div class="row">
       <button class="pri" onclick="startHttp()">Play</button>
@@ -348,7 +349,7 @@ nav a.act{color:var(--fg);background:#1e293b;border-color:var(--bd)}
       </label>
     </div>
     <div id="pl-add-row" class="row hd">
-      <input id="pladduri" maxlength="191" placeholder="/media/song.flac or http://..." style="flex:2">
+      <input id="pladduri" maxlength="191" placeholder="/media/song.flac or https://..." style="flex:2">
       <input id="pladdtitle" maxlength="63" placeholder="Title (optional)" style="flex:1">
       <button onclick="addPlaylistEntry()">Add</button>
     </div>
@@ -872,10 +873,10 @@ function setVgaVuHue(h,save){
   updVuHueUi(h,g('vgavutheme')?g('vgavutheme').value:'gradient');
   post('/api/vga',{vu_hue:h,save:save?1:0});
 }
-const MOD_LBL={slimproto:'SlimProto',snapcast:'Snapcast',sendspin:'Sendspin',mpd:'MPD',rtp_udp:'RTP/UDP',icecast:'Icecast',flac:'FLAC',mp3:'MP3',opus:'Opus',vorbis:'Vorbis',maxmod:'Maxmod',jpeg:'JPEG',png:'PNG'};
-const KIND_RANK={speaker:0,stream:1,codec:2,artwork:3,other:4};
-const KIND_LBL={speaker:'Speaker',stream:'Stream',codec:'Codec',artwork:'Artwork'};
-const KIND_CLS={speaker:'bdg bdg-spk',stream:'bdg bdg-str',codec:'bdg bdg-cod',artwork:'bdg bdg-art',other:'bdg'};
+const MOD_LBL={slimproto:'SlimProto',snapcast:'Snapcast',sendspin:'Sendspin',mpd:'MPD',rtp_udp:'RTP/UDP',icecast:'Icecast',flac:'FLAC',mp3:'MP3',opus:'Opus',vorbis:'Vorbis',maxmod:'Maxmod',jpeg:'JPEG',png:'PNG',tls:'TLS / HTTPS'};
+const KIND_RANK={speaker:0,stream:1,codec:2,artwork:3,security:4,other:5};
+const KIND_LBL={speaker:'Speaker',stream:'Stream',codec:'Codec',artwork:'Artwork',security:'Security'};
+const KIND_CLS={speaker:'bdg bdg-spk',stream:'bdg bdg-str',codec:'bdg bdg-cod',artwork:'bdg bdg-art',security:'bdg bdg-http',other:'bdg'};
 function modLabel(n){
   const s=n.toLowerCase().endsWith('.pmod')?n.slice(0,-5):n;
   return MOD_LBL[s.toLowerCase()]||s;
@@ -1347,14 +1348,14 @@ function renderPlEntries(){
     return;
   }
   hdr.textContent=curPl.name+' ('+curPl.entries.length+')';
-  st.textContent=curPl.entries.length?'Ordered entries saved as Extended M3U in /playlists/':'Playlist is empty. Add a USB file path, use USB Files checkboxes, or enter an http:// URL.';
+  st.textContent=curPl.entries.length?'Ordered entries saved as Extended M3U in /playlists/':'Playlist is empty. Add a USB file path, use USB Files checkboxes, or enter an http:// or https:// URL.';
   const actOn=(lastSt.pl_active&&lastSt.pl_name===curPl.name)?lastSt.pl_idx:-1;
   curPl.entries.forEach((e,idx)=>{
     const li=document.createElement('li');
     if(idx===actOn)li.className='plact';
     const left=document.createElement('span');left.className='usblbl';
-    const isH=e.uri.toLowerCase().startsWith('http://');
-    const bdg=document.createElement('span');bdg.className='bdg '+(isH?'bdg-http':'bdg-usb');bdg.textContent=isH?'HTTP':'USB';
+    const ul=e.uri.toLowerCase(),isH=ul.startsWith('http://')||ul.startsWith('https://');
+    const bdg=document.createElement('span');bdg.className='bdg '+(isH?'bdg-http':'bdg-usb');bdg.textContent=ul.startsWith('https://')?'HTTPS':(isH?'HTTP':'USB');
     const txt=document.createElement('span');
     txt.style.cssText='overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
     const disp=(e.title&&e.title.trim())?(e.title+' — '+e.uri):e.uri;
@@ -1421,8 +1422,8 @@ async function setPlMode(){
 async function addPlaylistEntry(){
   if(!curPl)return;
   const u=g('pladduri').value.trim(),t=g('pladdtitle').value.trim();
-  if(!(u.startsWith('/')||u.toLowerCase().startsWith('http://'))){
-    g('pleditstat').textContent='URI must start with "/" (USB path) or "http://".';
+  if(!(u.startsWith('/')||u.toLowerCase().startsWith('http://')||u.toLowerCase().startsWith('https://'))){
+    g('pleditstat').textContent='URI must start with "/" (USB path), "http://", or "https://".';
     return;
   }
   curPl.entries.push({uri:u,title:t});
@@ -1454,6 +1455,11 @@ if(pg==='/factory'){
   g('wrap').classList.add('pg-diag');
   show(['c-diag']);
   loadDiagCpu();
+  fetch('/api/tls').then(r=>r.json()).then(t=>{
+    if(!g('d-tls')||!t||!t.ok)return;
+    const hw=[];if(t.hw_aes)hw.push('AES');if(t.hw_ghash)hw.push('GHASH');if(t.hw_chacha)hw.push('ChaCha');
+    g('d-tls').textContent=(t.loaded?'Ready':'Not loaded')+' | HW: '+(hw.length?hw.join('+'):'SW')+' | CAs: '+(t.ca_count||0)+' | OK/Fail: '+(t.handshakes_ok||0)+'/'+(t.handshakes_fail||0)+(t.last_cipher?' ('+t.last_cipher+')':'');
+  }).catch(()=>{});
   const es=new EventSource('/api/events');
   es.onmessage=e=>{try{applyStatus(JSON.parse(e.data));}catch(_){}};
 }else if(pg==='/lightshow'){
