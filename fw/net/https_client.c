@@ -9,15 +9,18 @@ typedef struct {
     uint8_t  is_tls;
     char     host[96];
     uint16_t port;
-    char     path[384];
+    char     path[1536];
 } hc_url_t;
 
 typedef struct {
-    uint8_t *buf;
-    uint32_t cap;
-    uint32_t len;
-    uint32_t total;
-    uint32_t crc;
+    uint8_t        *buf;
+    uint32_t        cap;
+    uint32_t        len;
+    uint32_t        total;
+    uint32_t        crc;
+    https_sink_cb_t cb;
+    void           *user;
+    int             cb_err;
 } hc_sink_ctx_t;
 
 static void hc_zero(void *p, uint32_t n)
@@ -52,10 +55,15 @@ static uint32_t hc_crc32_step(uint32_t crc, const uint8_t *data, uint32_t len)
 static void hc_sink_cb(const uint8_t *data, uint32_t len, void *user)
 {
     hc_sink_ctx_t *sc = (hc_sink_ctx_t *)user;
-    if (!sc || len == 0u)
+    if (!sc || len == 0u || sc->cb_err != 0)
         return;
     sc->crc = hc_crc32_step(sc->crc, data, len);
-    if (sc->buf && sc->len < sc->cap) {
+    if (sc->cb) {
+        if (sc->cb(data, len, sc->user) != 0) {
+            sc->cb_err = 1;
+            return;
+        }
+    } else if (sc->buf && sc->len < sc->cap) {
         uint32_t take = sc->cap - sc->len;
         if (take > len)
             take = len;
@@ -132,17 +140,25 @@ static uint32_t hc_append(char *dst, uint32_t p, uint32_t cap, const char *s)
     return p;
 }
 
-int https_fetch_url(const pmod_mgr_t *mgr, const char *url,
-                    uint8_t *out_buf, uint32_t out_cap,
-                    uint32_t timeout_ms, void (*yield_fn)(void),
-                    https_fetch_res_t *res_out)
+static int hc_fetch_internal(const pmod_mgr_t *mgr, const char *url,
+                             uint8_t *out_buf, uint32_t out_cap,
+                             https_sink_cb_t cb, void *user,
+                             uint32_t timeout_ms, void (*yield_fn)(void),
+                             https_fetch_res_t *res_out)
 {
     https_fetch_res_t res;
     hc_zero(&res, sizeof(res));
     if (timeout_ms == 0u)
         timeout_ms = 15000u;
 
-    hc_url_t cur;
+    static hc_url_t cur;
+    static hc_url_t parsed;
+    static char cur_url[1536];
+    static char req[1792];
+    static char hdr[4096];
+    static uint8_t rx_tmp[2048];
+    static char loc[1536];
+
     hc_zero(&cur, sizeof(cur));
     if (hc_parse_url(url, 0, &cur) != 0) {
         res.err_code = -1;
@@ -151,12 +167,10 @@ int https_fetch_url(const pmod_mgr_t *mgr, const char *url,
         return -1;
     }
 
-    char cur_url[512];
     hc_scpy(cur_url, sizeof(cur_url), url);
-    uint32_t deadline = net_now_ms() + timeout_ms;
 
-    for (int hop = 0; hop < 5; hop++) {
-        hc_url_t parsed;
+    for (int hop = 0; hop < 6; hop++) {
+        uint32_t deadline = net_now_ms() + timeout_ms;
         if (hc_parse_url(cur_url, (hop > 0) ? &cur : 0, &parsed) != 0) {
             res.err_code = -2;
             hc_scpy(res.error, sizeof(res.error), "bad_redirect");
@@ -231,7 +245,6 @@ int https_fetch_url(const pmod_mgr_t *mgr, const char *url,
             return -8;
         }
 
-        char req[640];
         uint32_t rp = 0u;
         rp = hc_append(req, rp, sizeof(req), "GET ");
         rp = hc_append(req, rp, sizeof(req), cur.path);
@@ -272,8 +285,6 @@ int https_fetch_url(const pmod_mgr_t *mgr, const char *url,
             return -9;
         }
 
-        static char hdr[2048];
-        static uint8_t rx_tmp[2048];
         uint32_t hdr_len = 0u, hdr_end = 0u;
         int eof = 0;
 
@@ -318,7 +329,7 @@ int https_fetch_url(const pmod_mgr_t *mgr, const char *url,
         res.http_status = (int)hc_parse_u32(sp);
         uint32_t content_len = 0u;
         int has_cl = 0;
-        char loc[512] = "";
+        loc[0] = 0;
         for (uint32_t i = 0u; i < hdr_end; i++) {
             if (hdr[i] == '\n') {
                 const char *ln = hdr + i + 1u;
@@ -348,11 +359,15 @@ int https_fetch_url(const pmod_mgr_t *mgr, const char *url,
 
         http_chunk_dec_t chk;
         http_chunk_reset(&chk, http_hdr_has_chunked(hdr, hdr_end));
-        hc_sink_ctx_t sink = { .buf = out_buf, .cap = out_cap, .len = 0u, .total = 0u, .crc = 0u };
+        hc_sink_ctx_t sink = {
+            .buf = out_buf, .cap = out_cap, .len = 0u, .total = 0u, .crc = 0u,
+            .cb = (res.http_status >= 200 && res.http_status < 300) ? cb : 0,
+            .user = user, .cb_err = 0
+        };
         if (hdr_len > hdr_end)
             http_chunk_feed(&chk, (const uint8_t *)(hdr + hdr_end), hdr_len - hdr_end, hc_sink_cb, &sink);
 
-        while (!chk.done && (!has_cl || sink.total < content_len) &&
+        while (!chk.done && !sink.cb_err && (!has_cl || sink.total < content_len) &&
                (int32_t)(net_now_ms() - deadline) < 0) {
             net_poll();
             if (yield_fn)
@@ -361,6 +376,7 @@ int https_fetch_url(const pmod_mgr_t *mgr, const char *url,
                                : net_tcp_recv(handle, rx_tmp, sizeof(rx_tmp));
             if (n > 0) {
                 http_chunk_feed(&chk, rx_tmp, (uint32_t)n, hc_sink_cb, &sink);
+                deadline = net_now_ms() + timeout_ms;
             } else if (n < 0) {
                 break;
             } else if (!cur.is_tls && net_tcp_state(handle) == TCP_CLOSE_WAIT && net_tcp_avail(handle) == 0u) {
@@ -382,6 +398,12 @@ int https_fetch_url(const pmod_mgr_t *mgr, const char *url,
         res.bytes_received = sink.total;
         res.content_length = has_cl ? content_len : sink.total;
         res.crc32          = sink.crc;
+        if (sink.cb_err) {
+            res.err_code = -15;
+            hc_scpy(res.error, sizeof(res.error), "sink_err");
+            if (res_out) *res_out = res;
+            return -15;
+        }
         if (has_cl && sink.total < content_len) {
             res.err_code = -14;
             hc_scpy(res.error, sizeof(res.error), "truncated");
@@ -401,4 +423,20 @@ int https_fetch_url(const pmod_mgr_t *mgr, const char *url,
     hc_scpy(res.error, sizeof(res.error), "too_many_redirects");
     if (res_out) *res_out = res;
     return -13;
+}
+
+int https_fetch_stream(const pmod_mgr_t *mgr, const char *url,
+                       https_sink_cb_t cb, void *user,
+                       uint32_t timeout_ms, void (*yield_fn)(void),
+                       https_fetch_res_t *res_out)
+{
+    return hc_fetch_internal(mgr, url, 0, 0u, cb, user, timeout_ms, yield_fn, res_out);
+}
+
+int https_fetch_url(const pmod_mgr_t *mgr, const char *url,
+                    uint8_t *out_buf, uint32_t out_cap,
+                    uint32_t timeout_ms, void (*yield_fn)(void),
+                    https_fetch_res_t *res_out)
+{
+    return hc_fetch_internal(mgr, url, out_buf, out_cap, 0, 0, timeout_ms, yield_fn, res_out);
 }

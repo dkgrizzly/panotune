@@ -29,6 +29,7 @@ PMOD_NAMES = (
     "vorbis",
     "jpeg",
     "png",
+    "tls",
 )
 
 

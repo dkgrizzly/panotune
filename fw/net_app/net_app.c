@@ -23,6 +23,7 @@
 #include "http_server.h"
 #include "http_chunk.h"
 #include "https_client.h"
+#include "ota_mgr.h"
 #include "clock_cron.h"
 #include "stream_engine.h"
 #include "webui_assets.h"
@@ -694,6 +695,18 @@ static void fill_cfg_common(panotune_cfg_t *nc)
     nc->ext7_rsv0        = 0u;
     nc->tz_offset_min    = clock_get_tz_offset_min();
     (void)jstr(nc->ntp_server, 0u, sizeof(nc->ntp_server), clock_get_server());
+    const ota_status_t *os = ota_mgr_status();
+    nc->ext8_magic            = PTCF_EXT8_MAGIC;
+    nc->ota_mode              = os->mode;
+    nc->ota_hour              = os->sched_hour;
+    nc->ota_minute            = os->sched_minute;
+    nc->vga_show_dev_name     = g_cfg_valid ? g_cfg.vga_show_dev_name : 0u;
+    nc->ota_gw_reboot_pending = os->gw_reboot_pending;
+    nc->ext8_rsv[0]           = 0u;
+    nc->ext8_rsv[1]           = 0u;
+    nc->ext8_rsv[2]           = 0u;
+    nc->ota_gw_prev_rev       = os->gw_prev_rev;
+    (void)jstr(nc->ota_url, 0u, sizeof(nc->ota_url), os->manifest_url);
 }
 
 static const char *k_device_get_name(void)
@@ -777,6 +790,7 @@ static int get_status_json(char *out, uint32_t max_len, void *ctx)
     p = jstr(out, p, max_len, ",\"pl_cnt\":"); p = ji32(out, p, max_len, g_pl.active ? (int32_t)g_pl.doc.count : 0);
     p = jstr(out, p, max_len, ",\"pl_rep\":\""); p = jstr(out, p, max_len, pl_repeat_name(g_pl.repeat));
     p = jstr(out, p, max_len, "\",\"pl_shuf\":"); p = jstr(out, p, max_len, g_pl.shuffle ? "true" : "false");
+    p = jstr(out, p, max_len, ",\"gw_reboot_pending\":"); p = jstr(out, p, max_len, ota_mgr_status()->gw_reboot_pending ? "true" : "false");
     p = jstr(out, p, max_len, "}");
     return (int)p;
 }
@@ -1956,6 +1970,68 @@ static int parse_json_bool_field(const char *jb, const char *key, int32_t *out)
             if (str_starts(c, "false")) { *out = 0; return 0; }
         }
     }
+    return -1;
+}
+
+#define OTA_STAGE_ADDR 0x41400000u
+#define OTA_STAGE_SIZE (1024u * 1024u)
+
+static uint32_t ota_now_ms_cb(void) { return net_now_ms(); }
+static int ota_net_ready_cb(void) { return net_is_ready(); }
+static int ota_stream_idle_cb(void)
+{
+    stream_state_t st = stream_get_state();
+    return (st == STREAM_IDLE || st == STREAM_STANDBY) ? 1 : 0;
+}
+static void ota_stop_playback_cb(void) { stop_active_streams(); }
+static uint32_t ota_get_gw_rev_cb(void) { return REG_GW_GIT_REV; }
+static const char *ota_get_fw_ver_cb(void) { return PT_FW_VERSION; }
+static int ota_read_flash_cb(uint32_t off, void *dst, uint32_t len)
+{
+    spi_flash_read(off, (uint8_t *)dst, len);
+    return 0;
+}
+static int ota_write_flash_cb(uint32_t flash_off, const uint8_t *data, uint32_t len)
+{
+    return spi_flash_write_image(flash_off, data, len);
+}
+static void ota_yield_cb(void)
+{
+    (void)usb_stream_pump();
+    stream_pump();
+}
+static int ota_https_fetch_url_cb(const char *url, uint8_t *out, uint32_t cap, https_fetch_res_t *res_out)
+{
+    return https_fetch_url(&g_pmod, url, out, cap, 20000u, ota_yield_cb, res_out);
+}
+static int ota_https_fetch_stream_cb(const char *url, https_sink_cb_t cb, void *user, https_fetch_res_t *res_out)
+{
+    return https_fetch_stream(&g_pmod, url, cb, user, 30000u, ota_yield_cb, res_out);
+}
+static int ota_save_cfg_gw_pending_cb(int pending, uint32_t prev_rev)
+{
+    panotune_cfg_t nc;
+    fill_cfg_common(&nc);
+    nc.ota_gw_reboot_pending = pending ? 1u : 0u;
+    nc.ota_gw_prev_rev       = prev_rev;
+    int rc = ptcf_save(&nc, 0);
+    if (rc == 0 && ptcf_load(&g_cfg) == 0)
+        g_cfg_valid = 1;
+    return rc;
+}
+static void ota_schedule_reboot_cb(uint32_t delay_ms)
+{
+    uint32_t t = net_now_ms() + delay_ms;
+    g_reboot_at_ms = t ? t : 1u;
+}
+
+static int ota_parse_mode_str(const char *s)
+{
+    if (!s || !s[0]) return -1;
+    if (str_eq(s, "disabled") || str_eq(s, "0")) return OTA_MODE_DISABLED;
+    if (str_eq(s, "check")    || str_eq(s, "1")) return OTA_MODE_CHECK;
+    if (str_eq(s, "download") || str_eq(s, "2")) return OTA_MODE_DOWNLOAD;
+    if (str_eq(s, "apply")    || str_eq(s, "3")) return OTA_MODE_APPLY;
     return -1;
 }
 
@@ -3458,6 +3534,104 @@ static int handle_api(const char *method, const char *path, const char *query,
         return (int)jstr(json_out, p, max_json, "\"}");
     }
 
+    if (str_eq(method, "GET") && str_eq(path, "/api/ota"))
+        return ota_mgr_status_json(json_out, max_json, -1, 0);
+
+    if (str_eq(method, "POST") && str_eq(path, "/api/ota")) {
+        const ota_status_t *cur = ota_mgr_status();
+        uint8_t  mode = cur->mode;
+        int32_t  hr   = (int32_t)cur->sched_hour;
+        int32_t  mn   = (int32_t)cur->sched_minute;
+        char     url[OTA_URL_MAX];
+        (void)jstr(url, 0u, sizeof(url), cur->manifest_url);
+
+        char ms_buf[16] = "";
+        int32_t mi = -1;
+        if (http_json_get_str(jb, "mode", ms_buf, sizeof(ms_buf)) > 0) {
+            int pm = ota_parse_mode_str(ms_buf);
+            if (pm < 0) {
+                *status_code_out = 400;
+                return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"bad_mode\"}");
+            }
+            mode = (uint8_t)pm;
+        } else if (http_json_get_int(jb, "mode", &mi) == 0 ||
+                   http_json_get_int(jb, "mode_id", &mi) == 0) {
+            if (mi < 0 || mi > (int32_t)OTA_MODE_APPLY) {
+                *status_code_out = 400;
+                return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"bad_mode\"}");
+            }
+            mode = (uint8_t)mi;
+        }
+        if (http_json_get_int(jb, "hour", &hr) == 0 && (hr < 0 || hr > 23)) {
+            *status_code_out = 400;
+            return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"bad_hour\"}");
+        }
+        if (http_json_get_int(jb, "minute", &mn) == 0 && (mn < 0 || mn > 59)) {
+            *status_code_out = 400;
+            return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"bad_minute\"}");
+        }
+        if (http_json_get_str(jb, "manifest_url", url, sizeof(url)) >= 0) {
+            if (url[0] == 0) {
+                (void)jstr(url, 0u, sizeof(url), OTA_DEFAULT_URL);
+            } else if (!http_chk_ci_starts(url, "https://") &&
+                       !http_chk_ci_starts(url, "http://")) {
+                *status_code_out = 400;
+                return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"bad_url\"}");
+            }
+        }
+
+        ota_mgr_apply_cfg(mode, (uint8_t)hr, (uint8_t)mn, url,
+                          cur->gw_reboot_pending, cur->gw_prev_rev);
+        panotune_cfg_t nc;
+        fill_cfg_common(&nc);
+        int rc = ptcf_save(&nc, 0);
+        if (rc == 0 && ptcf_load(&g_cfg) == 0)
+            g_cfg_valid = 1;
+        return ota_mgr_status_json(json_out, max_json, (rc == 0) ? 1 : 0, rc);
+    }
+
+    if (str_eq(method, "POST") && str_eq(path, "/api/ota/check")) {
+        int rc = ota_mgr_check(0);
+        if (rc != 0) {
+            *status_code_out = 400;
+            const ota_status_t *os = ota_mgr_status();
+            uint32_t p = jstr(json_out, 0u, max_json, "{\"ok\":false,\"rc\":");
+            p = ji32(json_out, p, max_json, (int32_t)rc);
+            p = jstr(json_out, p, max_json, ",\"error\":\"");
+            p = jesc(json_out, p, max_json, os->error);
+            return (int)jstr(json_out, p, max_json, "\"}");
+        }
+        return ota_mgr_status_json(json_out, max_json, -1, 0);
+    }
+
+    if (str_eq(method, "POST") && str_eq(path, "/api/ota/download")) {
+        int rc = ota_mgr_download();
+        if (rc != 0) {
+            *status_code_out = 400;
+            const ota_status_t *os = ota_mgr_status();
+            uint32_t p = jstr(json_out, 0u, max_json, "{\"ok\":false,\"rc\":");
+            p = ji32(json_out, p, max_json, (int32_t)rc);
+            p = jstr(json_out, p, max_json, ",\"error\":\"");
+            p = jesc(json_out, p, max_json, os->error);
+            return (int)jstr(json_out, p, max_json, "\"}");
+        }
+        return ota_mgr_status_json(json_out, max_json, -1, 0);
+    }
+
+    if (str_eq(method, "POST") && str_eq(path, "/api/ota/apply")) {
+        int rc = ota_mgr_apply(1);
+        if (rc != 0) {
+            *status_code_out = (rc == -30) ? 409 : 400;
+            const ota_status_t *os = ota_mgr_status();
+            uint32_t p = jstr(json_out, 0u, max_json, "{\"ok\":false,\"rc\":");
+            p = ji32(json_out, p, max_json, (int32_t)rc);
+            p = jstr(json_out, p, max_json, ",\"error\":\"");
+            p = jesc(json_out, p, max_json, os->error);
+            return (int)jstr(json_out, p, max_json, "\"}");
+        }
+        return ota_mgr_status_json(json_out, max_json, -1, 0);
+    }
+
     if (str_eq(method, "POST") && str_eq(path, "/api/system/reboot")) {
         uint32_t t = net_now_ms() + 200u;
         g_reboot_at_ms = t ? t : 1u;
@@ -4066,6 +4240,38 @@ void app_main(void)
     } else {
         clock_cron_apply_cfg(0, "pool.ntp.org", 3u, 0u, 0, 0, 1);
     }
+    static const ota_ops_t ota_ops = {
+        .now_ms                  = ota_now_ms_cb,
+        .net_ready               = ota_net_ready_cb,
+        .stream_is_idle_or_standby = ota_stream_idle_cb,
+        .stop_playback           = ota_stop_playback_cb,
+        .get_gw_rev              = ota_get_gw_rev_cb,
+        .get_fw_version          = ota_get_fw_ver_cb,
+        .read_flash              = ota_read_flash_cb,
+        .write_flash_image       = ota_write_flash_cb,
+        .https_fetch_url         = ota_https_fetch_url_cb,
+        .https_fetch_stream      = ota_https_fetch_stream_cb,
+        .save_cfg_gw_pending     = ota_save_cfg_gw_pending_cb,
+        .schedule_reboot         = ota_schedule_reboot_cb,
+        .log_fn                  = app_log,
+        .vfs                     = &g_vfs,
+        .pmod                    = &g_pmod,
+        .pmod_usb                = &g_pmod_usb,
+        .stage_buf               = (uint8_t *)(uintptr_t)OTA_STAGE_ADDR,
+        .stage_cap               = OTA_STAGE_SIZE
+    };
+    ota_mgr_init(&ota_ops);
+    if (g_cfg_valid) {
+        if (g_cfg.ota_gw_reboot_pending && REG_GW_GIT_REV != g_cfg.ota_gw_prev_rev) {
+            g_cfg.ota_gw_reboot_pending = 0u;
+            g_cfg.ota_gw_prev_rev       = 0u;
+            (void)ptcf_save(&g_cfg, 0);
+        }
+        ota_mgr_apply_cfg(g_cfg.ota_mode, g_cfg.ota_hour, g_cfg.ota_minute,
+                          g_cfg.ota_url, g_cfg.ota_gw_reboot_pending, g_cfg.ota_gw_prev_rev);
+    } else {
+        ota_mgr_apply_cfg(OTA_MODE_DISABLED, 4u, 0u, OTA_DEFAULT_URL, 0u, 0u);
+    }
     apply_device_identity(g_cfg_valid ? g_cfg.device_name : "", g_cfg_valid ? g_cfg.hostname : "", 0);
     if (g_cfg_valid) {
         memcpy(mac, g_cfg.mac, 6u);
@@ -4217,6 +4423,7 @@ void app_main(void)
             t0 = REG_TIME_US_LO;
             poll_eth_net_info(ms_now, 0);
             clock_cron_poll(ms_now, net_is_ready());
+            ota_mgr_poll(ms_now);
             poll_hp_detect();
             audio_dma_get_peaks_ex(&g_vu_l, &g_vu_r,
                                    &g_vu_bass_l, &g_vu_bass_r,

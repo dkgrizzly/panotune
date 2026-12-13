@@ -268,17 +268,21 @@
 #define PTCF_V4_SIZE      192u
 #define PTCF_V5_SIZE      208u
 #define PTCF_V6_SIZE      220u
+#define PTCF_V7_SIZE      300u
+#define PTCF_V8_SIZE      480u
 #define PTCF_EXT_MAGIC    0x32585450u
 #define PTCF_EXT3_MAGIC   0x33585450u
 #define PTCF_EXT4_MAGIC   0x34585450u
 #define PTCF_EXT5_MAGIC   0x35585450u
 #define PTCF_EXT6_MAGIC   0x36585450u
 #define PTCF_EXT7_MAGIC   0x37585450u
+#define PTCF_EXT8_MAGIC   0x38585450u
 #define PTCF_EXT_F_LED    (1u << 0)
 #define LED_STATE_COUNT   6u
 #define PTCF_DEV_NAME_MAX 48u
 #define PTCF_HOST_NAME_MAX 32u
 #define PTCF_NTP_SRV_MAX  64u
+#define PTCF_OTA_URL_MAX  160u
 
 #define BOOT_INFO_MAGIC   0x49425450u
 #define BOOT_INFO_VERSION 1u
@@ -351,6 +355,16 @@ typedef struct __attribute__((packed)) {
     int16_t         tz_offset_min;                /* -720..+840 minutes from UTC */
     char            ntp_server[PTCF_NTP_SRV_MAX]; /* default "pool.ntp.org" */
     uint32_t        ext7_crc32;
+    uint32_t        ext8_magic;                   /* "PTX8" */
+    uint8_t         ota_mode;                     /* 0=disabled, 1=check, 2=download, 3=apply */
+    uint8_t         ota_hour;                     /* 0..23 UTC (default 4) */
+    uint8_t         ota_minute;                   /* 0..59 UTC (default 0) */
+    uint8_t         vga_show_dev_name;            /* 0="PanoTune", 1=device_name on VGA banner */
+    uint8_t         ota_gw_reboot_pending;        /* 1 if gateware flashed and awaiting power cycle */
+    uint8_t         ext8_rsv[3];
+    uint32_t        ota_gw_prev_rev;              /* REG_GW_GIT_REV prior to OTA gateware flash */
+    char            ota_url[PTCF_OTA_URL_MAX];    /* "" -> default GitHub Releases manifest URL */
+    uint32_t        ext8_crc32;
 } panotune_cfg_t;
 
 typedef struct __attribute__((packed)) {

@@ -10,7 +10,7 @@
 #include "spi_flash.h"
 #include "clock_cron.h"
 
-_Static_assert(sizeof(panotune_cfg_t) == 300u, "panotune_cfg_t size must be 300B");
+_Static_assert(sizeof(panotune_cfg_t) == 480u, "panotune_cfg_t size must be 480B");
 
 /* ------------------------------------------------------------------------- */
 /* 1 MB Mock SPI NOR Flash with authentic 256-byte page wrap & 1->0 AND      */

@@ -19,6 +19,13 @@ typedef struct {
     char     error[48];
 } https_fetch_res_t;
 
+typedef int (*https_sink_cb_t)(const uint8_t *data, uint32_t len, void *user);
+
+int https_fetch_stream(const pmod_mgr_t *mgr, const char *url,
+                       https_sink_cb_t cb, void *user,
+                       uint32_t timeout_ms, void (*yield_fn)(void),
+                       https_fetch_res_t *res_out);
+
 int https_fetch_url(const pmod_mgr_t *mgr, const char *url,
                     uint8_t *out_buf, uint32_t out_cap,
                     uint32_t timeout_ms, void (*yield_fn)(void),

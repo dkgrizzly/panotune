@@ -17,16 +17,18 @@ body{margin:0;background:var(--bg);color:var(--fg);padding:16px}
 .wrap.pg-main #c-now{grid-column:2;grid-row:1}
 .wrap.pg-main #c-ice{grid-column:2;grid-row:2}
 .wrap.pg-main #c-aud{grid-column:3;grid-row:1 / span 2}
-.wrap.pg-cfg{grid-template-rows:max-content max-content max-content 1fr}
+.wrap.pg-cfg{grid-template-rows:max-content max-content max-content max-content 1fr}
 .wrap.pg-cfg #c-dev{grid-column:1;grid-row:1}
 .wrap.pg-cfg #c-net{grid-column:1;grid-row:2}
 .wrap.pg-cfg #c-vga{grid-column:1;grid-row:3}
 .wrap.pg-cfg #c-clk{grid-column:1;grid-row:4}
-.wrap.pg-cfg #c-mod{grid-column:2 / span 2;grid-row:1 / span 4}
-.wrap.pg-cfg.no-net{grid-template-rows:max-content max-content 1fr}
+.wrap.pg-cfg #c-ota{grid-column:1;grid-row:5}
+.wrap.pg-cfg #c-mod{grid-column:2 / span 2;grid-row:1 / span 5}
+.wrap.pg-cfg.no-net{grid-template-rows:max-content max-content max-content 1fr}
 .wrap.pg-cfg.no-net #c-vga{grid-row:2}
 .wrap.pg-cfg.no-net #c-clk{grid-row:3}
-.wrap.pg-cfg.no-net #c-mod{grid-row:1 / span 3}
+.wrap.pg-cfg.no-net #c-ota{grid-row:4}
+.wrap.pg-cfg.no-net #c-mod{grid-row:1 / span 4}
 .wrap.pg-files #c-now{grid-column:1;grid-row:1}
 .wrap.pg-files #c-usb{grid-column:2 / span 2;grid-row:1}
 .wrap.pg-pl{grid-template-rows:max-content 1fr}
@@ -49,7 +51,8 @@ body{margin:0;background:var(--bg);color:var(--fg);padding:16px}
   .wrap.pg-cfg #c-net{order:2}
   .wrap.pg-cfg #c-vga{order:3}
   .wrap.pg-cfg #c-clk{order:4}
-  .wrap.pg-cfg #c-mod{order:5}
+  .wrap.pg-cfg #c-ota{order:5}
+  .wrap.pg-cfg #c-mod{order:6}
   .wrap.pg-files #c-now{order:1}
   .wrap.pg-files #c-usb{order:2}
   .wrap.pg-pl #c-now{order:1}
@@ -134,6 +137,7 @@ nav a.act{color:var(--fg);background:#1e293b;border-color:var(--bd)}
   </div>
   <span id="netpill" class="pill">connecting...</span>
 </header>
+<div id="gw-reboot-banner" class="hd" style="max-width:960px;margin:0 auto 12px;padding:10px 14px;border-radius:8px;background:#451a03;border:1px solid #f59e0b;color:#fde68a;font-size:.9rem"><strong>Power cycle required:</strong> Gateware was updated in SPI flash — please power cycle PanoTune to activate the new FPGA bitstream.</div>
 <div class="wrap" id="wrap">
   <section id="c-art" class="card hd">
     <h2 class="mq"><span id="art-title">Album Art</span></h2>
@@ -482,6 +486,31 @@ nav a.act{color:var(--fg);background:#1e293b;border-color:var(--bd)}
     <div id="clkstat" class="meta"></div>
   </section>
 
+  <section id="c-ota" class="card hd">
+    <h2>Updates <span id="ota-bdg" class="pill hd">Update</span></h2>
+    <div id="otaver" class="meta" style="margin-bottom:6px">Version: -</div>
+    <label>Automatic Update Policy
+      <select id="otamode">
+        <option value="disabled">Disabled</option>
+        <option value="check">Check for Updates Automatically</option>
+        <option value="download">Download Updates Automatically</option>
+        <option value="apply">Apply Updates Automatically</option>
+      </select>
+    </label>
+    <div class="row" style="margin:6px 0">
+      <label style="flex:1">Check Hour (UTC) <input id="otahr" type="number" min="0" max="23" value="4"></label>
+      <label style="flex:1">Minute (UTC) <input id="otamin" type="number" min="0" max="59" value="0"></label>
+    </div>
+    <div class="row">
+      <button class="pri" onclick="saveOta()">Save</button>
+      <button onclick="checkOta()">Check Now</button>
+      <button id="otadlbtn" onclick="dlOta()">Download Updates</button>
+      <button id="otaappbtn" onclick="applyOta()">Apply Updates</button>
+    </div>
+    <div class="row"><div class="bar"><div id="otabar" class="fill"></div></div></div>
+    <div id="otastat" class="meta"></div>
+  </section>
+
   <section id="c-fac" class="card hd">
     <h2>Factory Config (SPI Flash PTCF)</h2>
     <label>MAC Address <input id="cfgmac" placeholder="00:1C:02:BE:EF:99"></label>
@@ -494,6 +523,14 @@ nav a.act{color:var(--fg);background:#1e293b;border-color:var(--bd)}
       <button onclick="rebootDev()">Reboot</button>
     </div>
     <div id="cfgmsg" class="meta"></div>
+    <div style="border-top:1px solid var(--bd);margin-top:12px;padding-top:10px">
+      <label>OTA Manifest URL Override <input id="otaurl" placeholder="https://github.com/dkgrizzly/panotune/releases/latest/download/manifest.json"></label>
+      <div class="row">
+        <button onclick="saveOtaUrl(0)">Save Manifest URL</button>
+        <button onclick="saveOtaUrl(1)">Reset Default</button>
+      </div>
+      <div id="otaurlmsg" class="meta"></div>
+    </div>
   </section>
 
   <section id="c-fac-flash" class="card span2 hd">
@@ -605,6 +642,7 @@ async function post(u,obj){
 }
 function applyStatus(s){
   lastSt=s||{};
+  if(g('gw-reboot-banner'))g('gw-reboot-banner').classList.toggle('hd',!s.gw_reboot_pending);
   g('netpill').textContent=(s.ip||'-')+' ('+(s.mac||'')+')';
   document.title=(s.device_name&&s.device_name!=='PanoTune')?(s.device_name+' - PanoTune'):'PanoTune Network Audio Receiver';
   const alb=(s.album||'').trim();
@@ -1229,6 +1267,73 @@ async function syncClock(){
     setTimeout(loadClock,3000);
   }else if(g('clkstat'))g('clkstat').textContent='Sync failed: '+JSON.stringify(r);
 }
+function applyOtaUi(d){
+  if(!d||!d.ok)return;
+  if(g('otamode'))g('otamode').value=d.mode||'disabled';
+  if(g('otahr'))g('otahr').value=String(d.hour!==undefined?d.hour:4);
+  if(g('otamin'))g('otamin').value=String(d.minute!==undefined?d.minute:0);
+  if(g('otaurl'))g('otaurl').value=d.manifest_url||'';
+  if(g('ota-bdg'))g('ota-bdg').classList.toggle('hd',!d.update_available);
+  if(g('gw-reboot-banner'))g('gw-reboot-banner').classList.toggle('hd',!d.gw_reboot_pending);
+  if(g('otaver')){
+    let v='Current: v'+(d.cur_version||'?')+' (gw '+((d.cur_gw_rev||'?'))+')';
+    if(d.manifest_valid)v+=' | Latest: v'+(d.remote_version||'?')+(d.remote_git_rev?' ('+d.remote_git_rev+')':'');
+    g('otaver').textContent=v;
+  }
+  const pct=(d.progress_total>0)?Math.min(100,Math.round(d.progress_done*100/d.progress_total)):0;
+  if(g('otabar'))g('otabar').style.width=pct+'%';
+  if(g('otadlbtn'))g('otadlbtn').disabled=!d.update_available;
+  if(g('otaappbtn'))g('otaappbtn').disabled=!d.update_available;
+  if(g('otastat')){
+    let st='State: '+(d.state||'idle');
+    if(d.update_available){
+      const p=[];
+      if(d.fw_update)p.push('fw');
+      if(d.gw_update)p.push('gw');
+      if(d.pmod_updates)p.push(d.pmod_updates+' pmod');
+      st+=' ('+(d.updates_needed||0)+' pending: '+p.join('+')+(d.all_staged?', staged':'')+')';
+    }
+    if(d.error)st+=' | Error: '+d.error;
+    if(d.saved!==undefined)st+=(d.saved?' | Saved':' | Applied (no flash)');
+    g('otastat').textContent=st;
+  }
+}
+async function loadOta(){
+  try{applyOtaUi(await (await fetch('/api/ota')).json());}catch(_){}
+}
+async function saveOta(){
+  const r=await post('/api/ota',{mode:g('otamode').value,hour:+g('otahr').value,minute:+g('otamin').value});
+  if(r&&r.ok)applyOtaUi(r);else if(g('otastat'))g('otastat').textContent='Error: '+(r&&r.error?r.error:'err');
+}
+async function checkOta(){
+  if(g('otastat'))g('otastat').textContent='Checking GitHub Releases manifest...';
+  const r=await post('/api/ota/check',{});
+  if(r&&r.ok)applyOtaUi(r);else{if(g('otastat'))g('otastat').textContent='Check failed: '+(r&&r.error?r.error:'err');loadOta();}
+}
+async function dlOta(){
+  if(g('otastat'))g('otastat').textContent='Downloading & verifying updates (SHA-256)...';
+  const r=await post('/api/ota/download',{});
+  if(r&&r.ok)applyOtaUi(r);else{if(g('otastat'))g('otastat').textContent='Download failed: '+(r&&r.error?r.error:'err');loadOta();}
+}
+async function applyOta(){
+  if(g('otastat'))g('otastat').textContent='Applying verified updates...';
+  const r=await post('/api/ota/apply',{});
+  if(r&&r.ok){
+    applyOtaUi(r);
+    if(r.fw_applied&&!r.gw_applied&&g('otastat'))g('otastat').textContent='Updates applied — rebooting PanoTune...';
+  }else{
+    if(g('otastat'))g('otastat').textContent='Apply failed: '+(r&&r.error?r.error:'err');
+    loadOta();
+  }
+}
+async function saveOtaUrl(reset){
+  const u=reset?'':(g('otaurl').value||'').trim();
+  const r=await post('/api/ota',{manifest_url:u});
+  if(r&&r.ok){
+    applyOtaUi(r);
+    if(g('otaurlmsg'))g('otaurlmsg').textContent=r.saved?'Saved to PTCF flash':'Applied (no flash)';
+  }else if(g('otaurlmsg'))g('otaurlmsg').textContent='Error: '+(r&&r.error?r.error:'err');
+}
 const CPU_MAX=150;
 let cpuTot=[],cpuAud=[];
 function drawSeries(ctx,arr,l,t,w,h,stroke,fill){
@@ -1450,6 +1555,7 @@ if(pg==='/factory'){
   g('wrap').classList.add('pg-fac');
   show(['c-fac','c-fac-flash','c-fac-files']);
   loadCfg();
+  loadOta();
   loadFlashInfo();
   loadSpiFs('/');
 }else if(pg==='/diag'){
@@ -1485,11 +1591,12 @@ if(pg==='/factory'){
 }else if(pg==='/configuration'){
   g('wrap').classList.add('pg-cfg','no-net');
   g('nav-cfg').classList.add('act');
-  show(['c-dev','c-mod','c-vga','c-clk']);
+  show(['c-dev','c-mod','c-vga','c-clk','c-ota']);
   loadDevice();
   loadMods();
   loadVga();
   loadClock();
+  loadOta();
 }else{
   g('wrap').classList.add('pg-main');
   g('nav-main').classList.add('act');

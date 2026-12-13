@@ -388,13 +388,15 @@ _Static_assert(offsetof(panotune_cfg_t, ext6_crc32) == 216u, "panotune_cfg_t v6 
 _Static_assert(offsetof(panotune_cfg_t, ext7_magic) == 220u, "panotune_cfg_t ext7 offset mismatch");
 _Static_assert(offsetof(panotune_cfg_t, ntp_server) == 232u, "panotune_cfg_t ntp_server offset mismatch");
 _Static_assert(offsetof(panotune_cfg_t, ext7_crc32) == 296u, "panotune_cfg_t v7 crc offset mismatch");
-_Static_assert(sizeof(panotune_cfg_t) == 300u, "panotune_cfg_t size mismatch");
+_Static_assert(offsetof(panotune_cfg_t, ext8_magic) == 300u, "panotune_cfg_t ext8 offset mismatch");
+_Static_assert(offsetof(panotune_cfg_t, ext8_crc32) == 476u, "panotune_cfg_t v8 crc offset mismatch");
+_Static_assert(sizeof(panotune_cfg_t) == 480u, "panotune_cfg_t size mismatch");
 
 static void ptcf_set_ext7_defaults(panotune_cfg_t *c)
 {
     static const char def_srv[] = "pool.ntp.org";
     uint8_t *bytes = (uint8_t *)c;
-    for (uint32_t i = PTCF_V6_SIZE; i < (uint32_t)sizeof(*c); i++)
+    for (uint32_t i = PTCF_V6_SIZE; i < PTCF_V7_SIZE; i++)
         bytes[i] = 0u;
     c->ntp_enabled   = 0u;
     c->ntp_hour      = 3u;
@@ -404,6 +406,16 @@ static void ptcf_set_ext7_defaults(panotune_cfg_t *c)
     c->tz_offset_min = 0;
     for (uint32_t i = 0u; i < (uint32_t)(sizeof(def_srv)); i++)
         c->ntp_server[i] = def_srv[i];
+}
+
+static void ptcf_set_ext8_defaults(panotune_cfg_t *c)
+{
+    uint8_t *bytes = (uint8_t *)c;
+    for (uint32_t i = PTCF_V7_SIZE; i < (uint32_t)sizeof(*c); i++)
+        bytes[i] = 0u;
+    c->ota_mode   = 0u;
+    c->ota_hour   = 4u;
+    c->ota_minute = 0u;
 }
 
 int ptcf_load(panotune_cfg_t *cfg)
@@ -429,6 +441,7 @@ int ptcf_load(panotune_cfg_t *cfg)
          cfg->ext_size != (uint16_t)PTCF_V4_SIZE &&
          cfg->ext_size != (uint16_t)PTCF_V5_SIZE &&
          cfg->ext_size != (uint16_t)PTCF_V6_SIZE &&
+         cfg->ext_size != (uint16_t)PTCF_V7_SIZE &&
          cfg->ext_size != (uint16_t)sizeof(*cfg)) ||
         spi_flash_crc32(bytes + PTCF_V1_SIZE, ext2_len) != cfg->ext_crc32) {
         for (uint32_t i = PTCF_V1_SIZE; i < PTCF_V2_SIZE; i++)
@@ -475,7 +488,7 @@ int ptcf_load(panotune_cfg_t *cfg)
     if (cfg->vga_ui_theme >= 4u)
         cfg->vga_ui_theme = 0u;
 
-    uint32_t ext7_len = (uint32_t)sizeof(*cfg) - PTCF_V6_SIZE - 4u;
+    uint32_t ext7_len = PTCF_V7_SIZE - PTCF_V6_SIZE - 4u;
     if (cfg->ext7_magic != PTCF_EXT7_MAGIC ||
         spi_flash_crc32(bytes + PTCF_V6_SIZE, ext7_len) != cfg->ext7_crc32) {
         ptcf_set_ext7_defaults(cfg);
@@ -495,6 +508,21 @@ int ptcf_load(panotune_cfg_t *cfg)
         for (uint32_t i = 0u; i < (uint32_t)sizeof(def_srv); i++)
             cfg->ntp_server[i] = def_srv[i];
     }
+
+    uint32_t ext8_len = (uint32_t)sizeof(*cfg) - PTCF_V7_SIZE - 4u;
+    if (cfg->ext8_magic != PTCF_EXT8_MAGIC ||
+        spi_flash_crc32(bytes + PTCF_V7_SIZE, ext8_len) != cfg->ext8_crc32) {
+        ptcf_set_ext8_defaults(cfg);
+    }
+    if (cfg->ota_mode > 3u)
+        cfg->ota_mode = 0u;
+    if (cfg->ota_hour > 23u)
+        cfg->ota_hour = 4u;
+    if (cfg->ota_minute > 59u)
+        cfg->ota_minute = 0u;
+    cfg->vga_show_dev_name     = cfg->vga_show_dev_name ? 1u : 0u;
+    cfg->ota_gw_reboot_pending = cfg->ota_gw_reboot_pending ? 1u : 0u;
+    cfg->ota_url[PTCF_OTA_URL_MAX - 1u] = 0;
     return 0;
 }
 
@@ -568,7 +596,29 @@ int ptcf_save(const panotune_cfg_t *cfg_in, int dry_run)
             c.ntp_server[z++] = 0;
     }
     c.ext7_crc32 = spi_flash_crc32(((const uint8_t *)&c) + PTCF_V6_SIZE,
-                                   (uint32_t)sizeof(c) - PTCF_V6_SIZE - 4u);
+                                   PTCF_V7_SIZE - PTCF_V6_SIZE - 4u);
+    c.ext8_magic = PTCF_EXT8_MAGIC;
+    if (c.ota_mode > 3u)
+        c.ota_mode = 0u;
+    if (c.ota_hour > 23u)
+        c.ota_hour = 4u;
+    if (c.ota_minute > 59u)
+        c.ota_minute = 0u;
+    c.vga_show_dev_name     = c.vga_show_dev_name ? 1u : 0u;
+    c.ota_gw_reboot_pending = c.ota_gw_reboot_pending ? 1u : 0u;
+    c.ext8_rsv[0] = 0u;
+    c.ext8_rsv[1] = 0u;
+    c.ext8_rsv[2] = 0u;
+    c.ota_url[PTCF_OTA_URL_MAX - 1u] = 0;
+    {
+        uint32_t z = 0u;
+        while (z < PTCF_OTA_URL_MAX && c.ota_url[z] != 0)
+            z++;
+        while (z < PTCF_OTA_URL_MAX)
+            c.ota_url[z++] = 0;
+    }
+    c.ext8_crc32 = spi_flash_crc32(((const uint8_t *)&c) + PTCF_V7_SIZE,
+                                   (uint32_t)sizeof(c) - PTCF_V7_SIZE - 4u);
 
     if (dry_run)
         return 0;

@@ -117,7 +117,7 @@ LPDDR_SRCS     := \
         test-m12c-unit test-m12c-verilator test-m13-unit test-m13-verilator \
         test-m14-unit test-m14-verilator test-m15-unit test-m15-verilator \
         test-m16-unit test-m16-verilator \
-        test-m17-unit test-m17-verilator test-m18-rtl \
+        test-m17-unit test-m17-verilator test-m18-rtl test-m19-unit test-m19-verilator \
         test-img-unit test-hid-unit test-host-san soc-synth soc-bit soc-prog clean
 
 help:
@@ -389,7 +389,6 @@ LFS_SRCS    := fw/third_party/littlefs/lfs.c fw/third_party/littlefs/lfs_util.c
 
 NET_FW_HOT_SRCS := \
 	fw/net_app/net_app_start.S \
-	fw/net_app/net_app.c \
 	fw/drivers/audio_dma.c \
 	fw/kernel/pmod_loader.c \
 	fw/codecs/codec_wav.c \
@@ -398,6 +397,7 @@ NET_FW_HOT_SRCS := \
 	fw/net/stream_engine.c
 
 NET_FW_COLD_SRCS := \
+	fw/net_app/net_app.c \
 	fw/drivers/idt_ics307.c \
 	fw/drivers/wm8750.c \
 	fw/drivers/spi_flash.c \
@@ -412,7 +412,8 @@ NET_FW_COLD_SRCS := \
 	fw/kernel/pmod_usb_mgr.c \
 	fw/kernel/playlist.c \
 	fw/net/clock_cron.c \
-	fw/net/https_client.c
+	fw/net/https_client.c \
+	fw/net/ota_mgr.c
 
 NET_FW_INC := -Ifw/boot -Ifw/drivers -Ifw/third_party/littlefs -Ifw/kernel -Ifw/codecs -Ifw/net -I$(BUILD_DIR)
 
@@ -799,7 +800,7 @@ test-hid-unit: $(BUILD_DIR)
 		-o $(BUILD_DIR)/test_hid_unit
 	$(HOST_SAN_ENV) $(BUILD_DIR)/test_hid_unit
 
-test-host-san: test-m3-codecs test-m5b-unit test-m6-unit test-m9-unit test-m10-unit test-m11-unit test-m12a-unit test-m12b-unit test-m12c-unit test-m13-unit test-m14-unit test-m15-unit test-m16-unit test-m17-unit test-m18-unit test-img-unit test-hid-unit
+test-host-san: test-m3-codecs test-m5b-unit test-m6-unit test-m9-unit test-m10-unit test-m11-unit test-m12a-unit test-m12b-unit test-m12c-unit test-m13-unit test-m14-unit test-m15-unit test-m16-unit test-m17-unit test-m18-unit test-m19-unit test-img-unit test-hid-unit
 
 test-m14-unit: $(BUILD_DIR)
 	gcc -std=gnu11 -O2 -Wall -Werror $(HOST_SAN_FLAGS) -DPMOD_HOST_TEST $(LFS_DEFS) -Ifw/kernel -Ifw/drivers -Ifw/third_party/littlefs \
@@ -883,6 +884,27 @@ test-m18-verilator: fw-boot fw-audio fw-modules fw-net-m15-sim
 		-LDFLAGS "-lssl -lcrypto" \
 		--Mdir $(BUILD_DIR)/obj_m18 -o tb_soc_m18
 	$(BUILD_DIR)/obj_m18/tb_soc_m18
+
+test-m19-unit: $(BUILD_DIR)
+	gcc -std=gnu11 -O2 -Wall -Werror -Wno-nonnull-compare $(HOST_SAN_FLAGS) -DCLOCK_HOST_TEST -DPMOD_HOST_TEST -DSPI_FLASH_HOST_MOCK $(LFS_DEFS) \
+		-Ifw/boot -Ifw/drivers -Ifw/kernel -Ifw/net -Ifw/third_party/littlefs \
+		tools/test_m19_unit.c fw/net/ota_mgr.c fw/net/clock_cron.c fw/drivers/spi_flash.c \
+		fw/drivers/fat32.c fw/drivers/vfs.c $(LFS_SRCS) fw/kernel/pmod_loader.c fw/kernel/pmod_usb_mgr.c \
+		-o $(BUILD_DIR)/test_m19_unit
+	$(HOST_SAN_ENV) $(BUILD_DIR)/test_m19_unit
+
+test-m19-verilator: fw-boot fw-audio fw-modules fw-net-m15-sim
+	$(PYTHON) tools/mk_test_fat32_m18.py -o $(BUILD_DIR)/test_usb_m19.img --build-dir $(BUILD_DIR)
+	$(VERILATOR) --cc --exe --build -j 4 -Wall -Wno-fatal \
+		-DSIMULATION $(HAZARD3_INC) \
+		--top-module soc_sim_top \
+		-GFLASH_INIT_HEX=\"build/flash_sim_m15.hex\" \
+		sim/verilator/soc_sim_top.v $(SOC_RTL_SRCS) $(LPDDR_SRCS) \
+		sim/models/lpddr_model.v sim/models/m25p80_model.v \
+		sim/verilator/tb_soc_m19.cpp \
+		-LDFLAGS "-lssl -lcrypto" \
+		--Mdir $(BUILD_DIR)/obj_m19 -o tb_soc_m19
+	$(BUILD_DIR)/obj_m19/tb_soc_m19
 
 test-m13-unit: $(BUILD_DIR)
 	$(PYTHON) tools/mk_test_vorbis.py -o $(BUILD_DIR)/test_vorbis_clips.h
@@ -1068,8 +1090,8 @@ test-all: check-licenses rv32-check test-host-san test-flash-tools \
           test-m9-verilator test-m10-verilator test-m11-verilator \
           test-m12a-verilator test-m12b-verilator test-m12c-verilator \
           test-m13-verilator test-m14-verilator test-m15-verilator test-m16-verilator test-m17-verilator \
-          test-m18-rtl test-m18-verilator
-	@echo "=== ALL PANOTUNE M0-M18 REGRESSION TESTS PASSED ==="
+          test-m18-rtl test-m18-verilator test-m19-verilator
+	@echo "=== ALL PANOTUNE M0-M19 REGRESSION TESTS PASSED ==="
 
 soc-prog:
 	$(OPENFPGALOADER) -c $(CABLE) $(BUILD_DIR)/panotune_top_jtag.bit
