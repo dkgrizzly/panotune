@@ -460,9 +460,13 @@ void pmod_mgr_set_net_api(pmod_mgr_t *mgr, const pmod_kernel_api_t *net_api)
     mgr->api.img_scratch_size       = net_api->img_scratch_size;
     mgr->api.clock_now_utc          = net_api->clock_now_utc;
     mgr->api.ssl_enum_ca_files      = net_api->ssl_enum_ca_files;
-    mgr->api.tls_scratch            = net_api->tls_scratch;
-    mgr->api.tls_scratch_size       = net_api->tls_scratch_size;
-    mgr->api.hw_crypto_caps         = net_api->hw_crypto_caps;
+    mgr->api.tls_scratch                = net_api->tls_scratch;
+    mgr->api.tls_scratch_size           = net_api->tls_scratch_size;
+    mgr->api.hw_crypto_caps             = net_api->hw_crypto_caps;
+    mgr->api.stream_set_start_hold      = net_api->stream_set_start_hold;
+    mgr->api.stream_sync_adjust         = net_api->stream_sync_adjust;
+    mgr->api.stream_get_pipeline_frames = net_api->stream_get_pipeline_frames;
+    mgr->api.audio_dma_fifo_level       = net_api->audio_dma_fifo_level;
 }
 
 void pmod_mgr_set_codec_unload_cb(pmod_mgr_t *mgr, void (*cb)(const pmod_codec_ops_t *ops))

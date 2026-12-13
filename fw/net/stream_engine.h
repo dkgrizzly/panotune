@@ -11,7 +11,8 @@ typedef enum {
     STREAM_IDLE = 0,
     STREAM_BUFFERING,
     STREAM_PLAYING,
-    STREAM_PAUSED
+    STREAM_PAUSED,
+    STREAM_STANDBY
 } stream_state_t;
 
 typedef enum {
@@ -42,6 +43,9 @@ void stream_pump(void);
 
 void stream_pause(int pause_on);
 void stream_stop(void);
+void stream_set_start_hold(int hold);
+void stream_sync_adjust(int32_t delta_frames);
+uint32_t stream_get_pipeline_frames(void);
 void stream_set_mono_mode(int mono_en);
 int  stream_get_mono_mode(void);
 int  stream_play_clip(const char *name);

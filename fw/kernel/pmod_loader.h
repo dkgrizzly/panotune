@@ -103,7 +103,7 @@ typedef struct {
 } pmod_tls_ops_t;
 
 typedef struct {
-    int      state;         // 0=idle, 1=buffering, 2=playing, 3=paused
+    int      state;         // 0=idle, 1=buffering, 2=playing, 3=paused, 4=standby
     uint8_t  vol;           // 0..100
     uint8_t  mute;          // 0|1
     uint8_t  usb_mounted;   // 0|1
@@ -197,6 +197,10 @@ typedef struct {
     void    *tls_scratch;
     uint32_t tls_scratch_size;
     uint32_t hw_crypto_caps;
+    void     (*stream_set_start_hold)(int hold);
+    void     (*stream_sync_adjust)(int32_t delta_frames);
+    uint32_t (*stream_get_pipeline_frames)(void);
+    uint32_t (*audio_dma_fifo_level)(void);
 } pmod_kernel_api_t;
 
 static inline const char *pmod_api_dev_name(const pmod_kernel_api_t *api)

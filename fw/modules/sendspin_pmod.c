@@ -32,6 +32,16 @@
 #define SS_PHASE_WS_OPEN   2
 #define SS_PHASE_WAIT_CONN 3
 
+#define SS_SYNC_NONE       0
+#define SS_SYNC_WAIT_FIRST 1
+#define SS_SYNC_HOLD       2
+#define SS_SYNC_LOCKED     3
+
+#define SS_TIME_BURST_CNT  8u
+#define SS_HOLD_WINDOW_US  140000LL
+#define SS_COARSE_ERR_US   25000LL
+#define SS_COARSE_MAX_FRM  8192
+
 typedef struct {
     int64_t  offset_us;       // server_us - local_us at last_us
     int64_t  drift_ppm_q16;   // (server_rate - local_rate) in ppm * 65536
@@ -57,13 +67,18 @@ static int      g_stream_active  = 0;
 static uint32_t g_sr             = 48000u;
 static uint8_t  g_bits           = 16u;
 static uint8_t  g_ch             = 2u;
-static uint32_t g_last_time_ms   = 0u;
-static uint32_t g_last_slip_ms   = 0u;
-static uint32_t g_reconn_ms      = 0u;
-static int64_t  g_anchor_srv_us  = 0;
-static int64_t  g_anchor_loc_us  = 0;
-static int      g_have_anchor    = 0;
-static uint32_t g_slips_issued   = 0u;
+static uint32_t g_last_time_ms    = 0u;
+static uint32_t g_last_time_rx_ms = 0u;
+static uint8_t  g_time_burst_rem  = 0u;
+static uint8_t  g_time_inflight   = 0u;
+static uint32_t g_last_slip_ms    = 0u;
+static uint32_t g_reconn_ms       = 0u;
+static int      g_sync_state      = SS_SYNC_NONE;
+static int64_t  g_first_srv_ts    = 0;
+static uint32_t g_hold_start_ms   = 0u;
+static uint8_t  g_big_err_streak  = 0u;
+static uint32_t g_slips_issued    = 0u;
+static uint32_t g_resyncs_issued  = 0u;
 
 static uint32_t g_dst_ip         = 0u;
 static uint16_t g_dst_port       = SS_DEFAULT_PORT;
@@ -570,6 +585,56 @@ static int api_has_img_hooks(void)
             g_api->image_has && g_api->art_decode) ? 1 : 0;
 }
 
+static int api_has_sync_hooks(void)
+{
+    return (g_api &&
+            g_api->api_size >= (uint32_t)(__builtin_offsetof(pmod_kernel_api_t, stream_get_pipeline_frames) +
+                                          sizeof(g_api->stream_get_pipeline_frames)) &&
+            g_api->stream_set_start_hold &&
+            g_api->stream_sync_adjust &&
+            g_api->stream_get_pipeline_frames) ? 1 : 0;
+}
+
+static uint64_t ss_now_us(void)
+{
+    if (!g_api)
+        return 0ULL;
+    return g_api->time_us64 ? g_api->time_us64()
+                            : (uint64_t)(g_api->time_us ? g_api->time_us() : 0u);
+}
+
+static uint32_t ss_now_ms(void)
+{
+    return (g_api && g_api->net_now_ms) ? g_api->net_now_ms() : 0u;
+}
+
+static uint64_t ss_frames_to_us(uint32_t frames, uint32_t sr)
+{
+    if (sr == 0u || frames == 0u)
+        return 0ULL;
+    return ss_div_u64((uint64_t)frames * 1000000ULL, (uint64_t)sr);
+}
+
+static int64_t ss_us_to_frames(int64_t us, uint32_t sr)
+{
+    if (sr == 0u || us == 0)
+        return 0;
+    int64_t half = (us >= 0) ? 500000LL : -500000LL;
+    return ss_div_s64(us * (int64_t)sr + half, 1000000LL);
+}
+
+static void ss_enter_standby(void)
+{
+    g_stream_active  = 0;
+    g_sync_state     = SS_SYNC_NONE;
+    g_big_err_streak = 0u;
+    g_meta_album[0]  = 0;
+    if (api_has_sync_hooks())
+        g_api->stream_set_start_hold(0);
+    if (g_api && g_api->stream_reset)
+        g_api->stream_reset("sendspin", g_host_str[0] ? g_host_str : "Sendspin");
+}
+
 static const char *preferred_art_fmt(void)
 {
     if (!api_has_img_hooks())
@@ -707,8 +772,10 @@ static void handle_sendspin_json(const char *msg, uint32_t len)
         } else {
             send_client_state(75, 0);
         }
+        g_time_burst_rem = SS_TIME_BURST_CNT;
+        g_time_inflight  = 1u;
+        g_last_time_ms   = ss_now_ms();
         send_client_time();
-        g_last_time_ms = g_api->net_now_ms ? g_api->net_now_ms() : 0u;
         return;
     }
 
@@ -726,9 +793,12 @@ static void handle_sendspin_json(const char *msg, uint32_t len)
         if (json_get_i64(msg, len, "client_transmitted", &t1) == 0 &&
             json_get_i64(msg, len, "server_received", &t2) == 0 &&
             json_get_i64(msg, len, "server_transmitted", &t3) == 0) {
-            uint64_t t4 = g_api->time_us64 ? g_api->time_us64()
-                                            : (uint64_t)(g_api->time_us ? g_api->time_us() : 0u);
+            uint64_t t4 = ss_now_us();
             ss_kalman_update(&g_kalman, t1, t2, t3, (int64_t)t4);
+            g_time_inflight   = 0u;
+            g_last_time_rx_ms = ss_now_ms();
+            if (g_time_burst_rem > 0u)
+                g_time_burst_rem--;
         }
         return;
     }
@@ -743,8 +813,9 @@ static void handle_sendspin_json(const char *msg, uint32_t len)
         g_sr   = (sr > 0) ? (uint32_t)sr : 48000u;
         g_ch   = (ch == 1) ? 1u : 2u;
         g_bits = (bits == 24) ? 24u : 16u;
-        g_stream_active = 1;
-        g_have_anchor   = 0;
+        g_stream_active  = 1;
+        g_big_err_streak = 0u;
+        g_sync_state     = api_has_sync_hooks() ? SS_SYNC_WAIT_FIRST : SS_SYNC_LOCKED;
 
         if (g_api->stream_reset)
             g_api->stream_reset("sendspin", g_host_str[0] ? g_host_str : "Sendspin");
@@ -760,6 +831,8 @@ static void handle_sendspin_json(const char *msg, uint32_t len)
             int ctype = s_eq(codec, "flac") ? 3 /* FLAC */ : 1 /* PCM */;
             g_api->stream_set_hint(ctype, g_sr, g_bits, g_ch, 0u);
         }
+        if (api_has_sync_hooks())
+            g_api->stream_set_start_hold(1);
         char chdr_b64[1024];
         int bl = json_get_str(msg, len, "codec_header", chdr_b64, sizeof(chdr_b64));
         if (bl > 0 && g_api->stream_push_bytes) {
@@ -771,23 +844,14 @@ static void handle_sendspin_json(const char *msg, uint32_t len)
     }
 
     if (s_eq(mtype, "stream/end")) {
-        g_stream_active = 0;
-        g_have_anchor   = 0;
-        g_meta_album[0] = 0;
-        if (g_api->stream_stop)
-            g_api->stream_stop();
+        ss_enter_standby();
         sendspin_clear_art();
         return;
     }
 
     if (s_eq(mtype, "stream/clear")) {
-        if (json_clear_targets_role(msg, len, "player")) {
-            g_stream_active = 0;
-            g_have_anchor   = 0;
-            g_meta_album[0] = 0;
-            if (g_api->stream_stop)
-                g_api->stream_stop();
-        }
+        if (json_clear_targets_role(msg, len, "player"))
+            ss_enter_standby();
         if (json_clear_targets_role(msg, len, "artwork"))
             sendspin_clear_art();
         return;
@@ -849,6 +913,39 @@ static void handle_artwork_chunk(const uint8_t *pay, uint32_t len)
     (void)g_api->art_decode((len > 9u) ? (pay + 9u) : 0, len - 9u);
 }
 
+static void maybe_release_startup_hold(uint64_t now_u, uint32_t ms)
+{
+    if (g_sync_state != SS_SYNC_HOLD || !api_has_sync_hooks())
+        return;
+
+    uint32_t held_ms = (uint32_t)(ms - g_hold_start_ms);
+    if (g_kalman.count == 0u) {
+        if (held_ms < 500u)
+            return;
+        g_api->stream_set_start_hold(0);
+        g_sync_state     = SS_SYNC_LOCKED;
+        g_last_slip_ms   = ms;
+        g_big_err_streak = 0u;
+        return;
+    }
+    if (g_kalman.count < 3u && held_ms < 250u)
+        return;
+
+    int64_t target_loc = ss_kalman_server_to_local(&g_kalman, g_first_srv_ts);
+    int64_t lead_us    = target_loc - (int64_t)now_u;
+    uint32_t in_free   = g_api->stream_in_free ? g_api->stream_in_free() : 262144u;
+    if (lead_us > SS_HOLD_WINDOW_US && in_free >= 65536u)
+        return;
+
+    int64_t delta_frames = ss_us_to_frames(lead_us, g_sr);
+    if (delta_frames != 0)
+        g_api->stream_sync_adjust((int32_t)delta_frames);
+    g_api->stream_set_start_hold(0);
+    g_sync_state     = SS_SYNC_LOCKED;
+    g_last_slip_ms   = ms;
+    g_big_err_streak = 0u;
+}
+
 static void handle_audio_chunk(const uint8_t *pay, uint32_t len)
 {
     if (len < 9u || !g_stream_active)
@@ -857,38 +954,64 @@ static void handle_audio_chunk(const uint8_t *pay, uint32_t len)
     const uint8_t *audio = pay + 9u;
     uint32_t alen = len - 9u;
 
+    uint64_t now_u = ss_now_us();
+    uint32_t ms    = ss_now_ms();
+    int      has_sync = api_has_sync_hooks();
+
+    /* Sample pipeline latency BEFORE pushing this chunk so pred_play_us reflects this chunk's queue depth */
+    uint32_t pipe_frames = 0u;
+    if (has_sync)
+        pipe_frames = g_api->stream_get_pipeline_frames();
+    else if (g_api->stream_get_dma_fill)
+        pipe_frames = g_api->stream_get_dma_fill() >> 2;
+
     if (g_api->stream_push_bytes && alen > 0u)
         (void)g_api->stream_push_bytes(audio, alen);
 
-    if (g_kalman.count > 0u && g_api->audio_dma_slip && g_api->stream_get_dma_fill && g_sr > 0u) {
-        uint32_t ms = g_api->net_now_ms ? g_api->net_now_ms() : 0u;
-        if (!g_have_anchor) {
-            uint64_t now_u = g_api->time_us64 ? g_api->time_us64()
-                                              : (uint64_t)(g_api->time_us ? g_api->time_us() : 0u);
-            g_anchor_srv_us = srv_ts;
-            g_anchor_loc_us = (int64_t)now_u;
-            g_have_anchor   = 1;
-            g_last_slip_ms  = ms - 50u;
-        } else if ((uint32_t)(ms - g_last_slip_ms) >= 50u) {
+    if (g_sync_state == SS_SYNC_WAIT_FIRST) {
+        g_first_srv_ts  = srv_ts;
+        g_hold_start_ms = ms;
+        g_sync_state    = SS_SYNC_HOLD;
+    }
+    if (g_sync_state == SS_SYNC_HOLD) {
+        maybe_release_startup_hold(now_u, ms);
+        return;
+    }
+
+    if (g_kalman.count > 0u && g_sr > 0u && (g_api->audio_dma_slip || has_sync)) {
+        int64_t target_loc   = ss_kalman_server_to_local(&g_kalman, srv_ts);
+        int64_t buf_us       = (int64_t)ss_frames_to_us(pipe_frames, g_sr);
+        int64_t pred_play_us = (int64_t)now_u + buf_us;
+        int64_t phase_err    = pred_play_us - target_loc;
+        int64_t abs_err      = (phase_err < 0) ? -phase_err : phase_err;
+        uint32_t cadence_ms  = (abs_err >= 1000LL) ? 10u : 50u;
+
+        if ((uint32_t)(ms - g_last_slip_ms) >= cadence_ms) {
             g_last_slip_ms = ms;
-            uint64_t now_u = g_api->time_us64 ? g_api->time_us64()
-                                              : (uint64_t)(g_api->time_us ? g_api->time_us() : 0u);
-            int64_t target_loc = ss_kalman_server_to_local(&g_kalman, srv_ts);
-            uint32_t dma_bytes = g_api->stream_get_dma_fill();
-            uint32_t bpf = (uint32_t)g_ch * ((g_bits == 24u) ? 4u : 2u);
-            uint32_t dma_frames = (bpf > 0u) ? (dma_bytes / bpf) : 0u;
-            uint32_t m_num = dma_frames * 1000u;
-            uint32_t q_ms  = m_num / g_sr;
-            uint32_t r_ms  = m_num - q_ms * g_sr;
-            int64_t buf_us = (int64_t)q_ms * 1000LL + (int64_t)((r_ms * 1000u) / g_sr);
-            int64_t pred_play_us = (int64_t)now_u + buf_us;
-            int64_t phase_err = pred_play_us - target_loc;
-            if (phase_err > 100LL) {
-                (void)g_api->audio_dma_slip(-1); // Slightly fast/late -> drop 1 sample
-                g_slips_issued++;
-            } else if (phase_err < -100LL) {
-                (void)g_api->audio_dma_slip(+1); // Slightly early -> insert 1 sample
-                g_slips_issued++;
+            if (has_sync && abs_err > SS_COARSE_ERR_US) {
+                g_big_err_streak++;
+                if (g_big_err_streak >= 2u) {
+                    int64_t delta = ss_us_to_frames(-phase_err, g_sr);
+                    if (delta > SS_COARSE_MAX_FRM)  delta = SS_COARSE_MAX_FRM;
+                    if (delta < -SS_COARSE_MAX_FRM) delta = -SS_COARSE_MAX_FRM;
+                    if (delta != 0) {
+                        g_api->stream_sync_adjust((int32_t)delta);
+                        g_resyncs_issued++;
+                    }
+                    g_big_err_streak = 0u;
+                    return;
+                }
+            } else {
+                g_big_err_streak = 0u;
+            }
+            if (g_api->audio_dma_slip) {
+                if (phase_err > 100LL) {
+                    (void)g_api->audio_dma_slip(-1); // Behind/late -> drop 1 sample
+                    g_slips_issued++;
+                } else if (phase_err < -100LL) {
+                    (void)g_api->audio_dma_slip(+1); // Early/ahead -> insert 1 sample
+                    g_slips_issued++;
+                }
             }
         }
     }
@@ -1035,10 +1158,15 @@ static void reset_conn_state(void)
     g_frag_len     = 0u;
     g_frag_op      = 0u;
     g_noise_active = 0;
-    g_hello_sent   = 0;
-    g_server_hello = 0;
-    g_have_anchor  = 0;
-    g_meta_title[0] = 0;
+    g_hello_sent      = 0;
+    g_server_hello    = 0;
+    g_sync_state      = SS_SYNC_NONE;
+    g_big_err_streak  = 0u;
+    g_time_burst_rem  = SS_TIME_BURST_CNT;
+    g_time_inflight   = 0u;
+    g_last_time_ms    = 0u;
+    g_last_time_rx_ms = 0u;
+    g_meta_title[0]   = 0;
     ss_memzero(&g_noise, sizeof(g_noise));
     ss_kalman_init(&g_kalman);
 }
@@ -1462,6 +1590,10 @@ static void sendspin_stop(void)
 {
     g_running       = 0;
     g_stream_active = 0;
+    if (api_has_sync_hooks())
+        g_api->stream_set_start_hold(0);
+    if (g_api && g_api->stream_stop)
+        g_api->stream_stop();
     if (g_api && g_sock >= 0 && g_api->net_tcp_close)
         g_api->net_tcp_close(g_sock);
     g_sock = -1;
@@ -1477,7 +1609,7 @@ static void sendspin_poll(void)
 
     if (g_sock < 0) {
         if (g_running && g_conn_mode == SS_MODE_CONNECT && g_host_str[0]) {
-            uint32_t now = g_api->net_now_ms ? g_api->net_now_ms() : 0u;
+            uint32_t now = ss_now_ms();
             if ((uint32_t)(now - g_reconn_ms) >= 2000u && g_api->net_tcp_connect) {
                 g_reconn_ms = now;
                 (void)sendspin_open_outbound();
@@ -1491,7 +1623,10 @@ static void sendspin_poll(void)
         if (g_api->net_tcp_close)
             g_api->net_tcp_close(g_sock);
         g_sock = -1;
-        g_stream_active = 0;
+        if (g_running)
+            ss_enter_standby();
+        else
+            g_stream_active = 0;
         return;
     }
     if (st != SS_TCP_ESTABLISHED && st != SS_TCP_CLOSE_WAIT)
@@ -1508,10 +1643,25 @@ static void sendspin_poll(void)
         pump_ws_rx();
     }
 
+    if (g_sync_state == SS_SYNC_HOLD)
+        maybe_release_startup_hold(ss_now_us(), ss_now_ms());
+
     if (g_sock >= 0 && g_phase == SS_PHASE_WS_OPEN && g_server_hello) {
-        uint32_t now = g_api->net_now_ms ? g_api->net_now_ms() : 0u;
-        if ((uint32_t)(now - g_last_time_ms) >= 500u) {
-            g_last_time_ms = now;
+        uint32_t now = ss_now_ms();
+        if (g_time_burst_rem > 0u) {
+            if (g_time_inflight) {
+                if ((uint32_t)(now - g_last_time_ms) >= 200u) {
+                    g_last_time_ms = now;
+                    send_client_time();
+                }
+            } else if ((uint32_t)(now - g_last_time_rx_ms) >= 25u) {
+                g_time_inflight = 1u;
+                g_last_time_ms  = now;
+                send_client_time();
+            }
+        } else if ((uint32_t)(now - g_last_time_ms) >= 500u) {
+            g_time_inflight = 1u;
+            g_last_time_ms  = now;
             send_client_time();
         }
     }
@@ -1535,6 +1685,9 @@ void sendspin_test_inject_ws_open(int sock_id, int mode)
 
 const ss_kalman_t *sendspin_test_kalman(void) { return &g_kalman; }
 uint32_t sendspin_test_slips_issued(void) { return g_slips_issued; }
+uint32_t sendspin_test_resyncs_issued(void) { return g_resyncs_issued; }
+int      sendspin_test_sync_state(void) { return g_sync_state; }
+uint8_t  sendspin_test_time_burst_rem(void) { return g_time_burst_rem; }
 void sendspin_test_kalman_init(ss_kalman_t *k) { ss_kalman_init(k); }
 void sendspin_test_kalman_update(ss_kalman_t *k, int64_t t1, int64_t t2, int64_t t3, int64_t t4)
 {

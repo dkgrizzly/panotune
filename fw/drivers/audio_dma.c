@@ -120,3 +120,8 @@ uint32_t audio_dma_frames_played(void)
 {
     return REG_AUD_FRAMES;
 }
+
+uint32_t audio_dma_fifo_level(void)
+{
+    return REG_AUD_STATUS & 0x7FFu;
+}

@@ -1411,9 +1411,13 @@ static void init_pmod_net_api(void)
     ext.img_scratch_size        = IMG_SCRATCH_SIZE;
     ext.clock_now_utc           = k_clock_now_utc;
     ext.ssl_enum_ca_files       = k_ssl_enum_ca_files;
-    ext.tls_scratch             = (void *)TLS_SCRATCH_ADDR;
-    ext.tls_scratch_size        = TLS_SCRATCH_SIZE;
-    ext.hw_crypto_caps          = detect_hw_crypto_caps();
+    ext.tls_scratch                = (void *)TLS_SCRATCH_ADDR;
+    ext.tls_scratch_size           = TLS_SCRATCH_SIZE;
+    ext.hw_crypto_caps             = detect_hw_crypto_caps();
+    ext.stream_set_start_hold      = stream_set_start_hold;
+    ext.stream_sync_adjust         = stream_sync_adjust;
+    ext.stream_get_pipeline_frames = stream_get_pipeline_frames;
+    ext.audio_dma_fifo_level       = audio_dma_fifo_level;
     pmod_mgr_set_net_api(&g_pmod, &ext);
 }
 

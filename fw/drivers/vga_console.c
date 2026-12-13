@@ -1128,15 +1128,6 @@ static void fb_draw_box(volatile uint32_t *fb, uint32_t r0, uint32_t r1,
     }
 }
 
-static int is_speaker_proto_str(const char *p)
-{
-    return vga_str_eq_ci(p, "slimproto") ||
-           vga_str_eq_ci(p, "snapcast") ||
-           vga_str_eq_ci(p, "sendspin") ||
-           vga_str_eq_ci(p, "mpd") ||
-           vga_str_eq_ci(p, "rtp_udp");
-}
-
 static void fb_draw_card_title(volatile uint32_t *fb, uint32_t r0, uint32_t c0, uint32_t c1,
                                const char *title, uint16_t fg, uint16_t bg, uint32_t tick)
 {
@@ -1352,9 +1343,9 @@ void vga_render_ui(const vga_ui_state_t *st)
 
     const uint32_t card_yoff = (g_vga_ui_theme == VGA_UI_THEME_CABLE_MUSIC) ? 1u : 0u;
 
-    int is_idle = (!st->state_str || st->state_str[0] == 0 || st->state_str[0] == 'i');
-    int is_waiting_spk = (st->state_str && st->state_str[0] == 'b' && is_speaker_proto_str(st->proto_str));
-    int is_blank = is_idle || is_waiting_spk;
+    int is_idle = (!st->state_str || st->state_str[0] == 0 ||
+                   st->state_str[0] == 'i' || st->state_str[0] == 's');
+    int is_blank = is_idle;
 
     const char *ts = (st->title_str && st->title_str[0]) ? st->title_str : "Idle";
     const char *as = (st->artist_str && st->artist_str[0]) ? st->artist_str : "-";

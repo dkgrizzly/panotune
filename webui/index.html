@@ -621,9 +621,10 @@ function applyStatus(s){
   if(g('plrep')&&s.pl_rep)g('plrep').value=s.pl_rep;
   if(g('plshuf')&&s.pl_shuf!==undefined)g('plshuf').checked=!!s.pl_shuf;
   if(pg==='/playlists'&&curPl)renderPlEntries();
-  g('state').textContent=s.state||'-';g('proto').textContent=s.proto||'-';
+  const stDisp=(s.state==='standby')?'Standby':(s.state||'-');
+  g('state').textContent=stDisp;g('proto').textContent=s.proto||'-';
   g('codec').textContent=s.codec||'-';g('rate').textContent=s.rate||0;
-  g('d-state').textContent=s.state;g('d-proto').textContent=s.proto;
+  g('d-state').textContent=stDisp;g('d-proto').textContent=s.proto;
   g('d-codec').textContent=s.codec;g('d-rate').textContent=s.rate;
   g('frames').textContent=s.frames;g('underruns').textContent=s.underruns;
   g('rxdrops').textContent=s.rx_drops||0;

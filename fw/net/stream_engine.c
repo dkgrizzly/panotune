@@ -56,6 +56,12 @@ static int                     g_dyn_eof    = 0;
 static uint32_t                g_dyn_max_blk = 2048u;
 static int                     g_mono_mode       = 0;
 static int                     g_cur_is_mono_out = 0;
+static int                     g_start_hold      = 0;
+static int                     g_hold_used       = 0;
+static uint32_t                g_sync_drop_frames = 0u;
+static uint32_t                g_last_push_ms    = 0u;
+static uint32_t                g_dry_since_ms    = 0u;
+static uint32_t                g_frames_per_kb   = 400u;
 
 static void stream_sync_hw_mono(void)
 {
@@ -79,6 +85,16 @@ static int se_str_eq_ci(const char *a, const char *b)
             return 0;
     }
     return (*a == 0 && *b == 0);
+}
+
+static int is_speaker_proto(const char *p)
+{
+    if (!p || !p[0])
+        return 0;
+    return se_str_eq_ci(p, "sendspin") || se_str_eq_ci(p, "snapcast") ||
+           se_str_eq_ci(p, "slimproto") || se_str_eq_ci(p, "mpd") ||
+           se_str_eq_ci(p, "rtp_udp") || se_str_eq_ci(p, "rtp") ||
+           se_str_eq_ci(p, "udp");
 }
 
 static void str_copy_safe(char *dst, uint32_t max_len, const char *src)
@@ -313,11 +329,18 @@ void stream_reset(const char *proto_name, const char *url)
     g_dma_last_us   = 0u;
     g_dma_started   = 0;
     g_dec_inited    = 0;
-    g_eos           = 0;
-    g_tail_zeroed   = 0u;
-    g_state         = (proto_name && proto_name[0] &&
-                       !(proto_name[0] == 'i' && proto_name[1] == 'd'))
-                      ? STREAM_BUFFERING : STREAM_IDLE;
+    g_eos              = 0;
+    g_tail_zeroed      = 0u;
+    g_start_hold       = 0;
+    g_hold_used        = 0;
+    g_sync_drop_frames = 0u;
+    g_last_push_ms     = net_now_ms();
+    g_dry_since_ms     = 0u;
+    g_frames_per_kb    = 400u;
+    if (proto_name && proto_name[0] && !(proto_name[0] == 'i' && proto_name[1] == 'd'))
+        g_state = is_speaker_proto(proto_name) ? STREAM_STANDBY : STREAM_BUFFERING;
+    else
+        g_state = STREAM_IDLE;
     str_copy_safe(g_proto, sizeof(g_proto), proto_name);
     str_copy_safe(g_url, sizeof(g_url), url);
     str_copy_safe(g_title, sizeof(g_title), url && *url ? url : "Idle");
@@ -447,6 +470,8 @@ uint32_t stream_push_bytes(const uint8_t *data, uint32_t len)
     if (!data || len == 0u)
         return 0u;
     uint32_t pushed = 0u;
+    g_last_push_ms  = net_now_ms();
+    g_dry_since_ms  = 0u;
     if (g_skip_bytes > 0u) {
         uint32_t sk = (len < g_skip_bytes) ? len : g_skip_bytes;
         data         += sk;
@@ -454,7 +479,7 @@ uint32_t stream_push_bytes(const uint8_t *data, uint32_t len)
         g_skip_bytes -= sk;
         g_bytes_in   += sk;
         pushed       += sk;
-        if (g_state == STREAM_IDLE)
+        if (g_state == STREAM_IDLE || g_state == STREAM_STANDBY)
             g_state = STREAM_BUFFERING;
         if (len == 0u)
             return pushed;
@@ -471,7 +496,7 @@ uint32_t stream_push_bytes(const uint8_t *data, uint32_t len)
         se_copy_fast(g_in_buf, data + first, take - first);
     g_in_len   += take;
     g_bytes_in += take;
-    if (g_state == STREAM_IDLE)
+    if (take > 0u && (g_state == STREAM_IDLE || g_state == STREAM_STANDBY))
         g_state = STREAM_BUFFERING;
     return pushed + take;
 }
@@ -577,7 +602,7 @@ static uint32_t decode_pcm_chunk(uint32_t max_frames)
 
 void stream_pump(void)
 {
-    if (g_state == STREAM_IDLE || g_state == STREAM_PAUSED)
+    if (g_state == STREAM_IDLE || g_state == STREAM_PAUSED || g_state == STREAM_STANDBY || g_start_hold)
         return;
 
     /* Run at highest priority until DMA output ring is full or more input data is needed */
@@ -628,7 +653,8 @@ void stream_pump(void)
             uint32_t  contig  = STREAM_DMA_FRAMES - wr_idx;
             uint32_t *out_buf = g_pcm_tmp;
             uint32_t  out_cap = STREAM_PCM_TMP_FRAMES;
-            if (g_dec_inited && g_dyn_max_blk > 0u && g_dyn_max_blk <= 4096u && contig >= g_dyn_max_blk) {
+            if (g_sync_drop_frames == 0u && g_dec_inited &&
+                g_dyn_max_blk > 0u && g_dyn_max_blk <= 4096u && contig >= g_dyn_max_blk) {
                 direct_dma = 1;
                 out_buf    = (uint32_t *)(uintptr_t)(0x61000000u + g_dma_wr_off);
                 out_cap    = contig;
@@ -654,6 +680,12 @@ void stream_pump(void)
                 produced = (uint32_t)n;
                 g_cur_is_mono_out = cinfo.is_mono_out ? 1 : 0;
                 stream_sync_hw_mono();
+                if (dyn_cons > 0u) {
+                    uint32_t inst = (produced * 1024u) / dyn_cons;
+                    if (inst < 50u)   inst = 50u;
+                    if (inst > 8000u) inst = 8000u;
+                    g_frames_per_kb = (g_frames_per_kb * 3u + inst) >> 2;
+                }
             }
         } else if (g_codec == STREAM_CODEC_PCM) {
             produced = decode_pcm_chunk(1024u);
@@ -671,9 +703,18 @@ void stream_pump(void)
             if (g_dma_queued > STREAM_DMA_BYTES)
                 g_dma_queued = STREAM_DMA_BYTES;
         } else {
-            write_dma_frames(g_pcm_tmp, produced);
+            uint32_t off = 0u;
+            if (g_sync_drop_frames > 0u) {
+                uint32_t drop = (g_sync_drop_frames < produced) ? g_sync_drop_frames : produced;
+                g_sync_drop_frames -= drop;
+                off = drop;
+                produced -= drop;
+            }
+            if (produced > 0u)
+                write_dma_frames(g_pcm_tmp + off, produced);
         }
-        if (!g_dma_started && dma_sync_queued() >= STREAM_PREBUF_BYTES)
+        uint32_t start_thresh = g_hold_used ? 1024u : STREAM_PREBUF_BYTES;
+        if (!g_dma_started && !g_start_hold && dma_sync_queued() >= start_thresh)
             start_audio_hw(g_sr);
         net_poll_rx();
     }
@@ -683,9 +724,10 @@ void stream_pump(void)
 
     if (!g_dma_started) {
         uint32_t q = dma_sync_queued();
-        if (q >= STREAM_PREBUF_BYTES || (g_eos && q >= 32u))
+        uint32_t start_thresh = g_hold_used ? 1024u : STREAM_PREBUF_BYTES;
+        if (!g_start_hold && (q >= start_thresh || (g_eos && q >= 32u))) {
             start_audio_hw(g_sr);
-        else if (g_eos && q < 32u &&
+        } else if (g_eos && q < 32u &&
                  (stream_in_avail() == 0u || g_codec == STREAM_CODEC_AUTO ||
                   g_codec == STREAM_CODEC_WAV ||
                   (g_codec == STREAM_CODEC_DYNAMIC && g_dyn_eof))) {
@@ -715,6 +757,31 @@ void stream_pump(void)
             }
         }
     }
+
+    /* Speaker protocols without new data for > 500 ms after draining enter STREAM_STANDBY */
+    if (!g_eos && !g_start_hold && is_speaker_proto(g_proto) &&
+        (g_state == STREAM_PLAYING || g_state == STREAM_BUFFERING)) {
+        uint32_t q_now  = dma_sync_queued();
+        uint32_t now_ms = net_now_ms();
+        int is_dry = (stream_in_avail() == 0u && g_skip_bytes == 0u &&
+                      (!g_dma_started ? (q_now == 0u) : (q_now <= 4096u)));
+        if (is_dry && (uint32_t)(now_ms - g_last_push_ms) > 500u) {
+            if (g_dry_since_ms == 0u) {
+                g_dry_since_ms = now_ms;
+            } else if ((uint32_t)(now_ms - g_dry_since_ms) >= 500u) {
+                audio_dma_stop();
+                for (uint32_t i = 0u; i < 2048u; i++)
+                    STREAM_DMA_UNCACHED[i] = 0u;
+                g_dma_started  = 0;
+                g_dma_queued   = 0u;
+                g_dma_wr_off   = 0u;
+                g_dry_since_ms = 0u;
+                g_state        = STREAM_STANDBY;
+            }
+        } else {
+            g_dry_since_ms = 0u;
+        }
+    }
 }
 
 void stream_pause(int pause_on)
@@ -740,6 +807,78 @@ void stream_pause(int pause_on)
 void stream_stop(void)
 {
     stream_reset("idle", "");
+}
+
+void stream_set_start_hold(int hold)
+{
+    int prev = g_start_hold;
+    g_start_hold = hold ? 1 : 0;
+    if (g_start_hold)
+        g_hold_used = 1;
+    if (prev && !g_start_hold && !g_dma_started &&
+        (g_state == STREAM_BUFFERING || g_state == STREAM_STANDBY)) {
+        uint32_t q = dma_sync_queued();
+        if (q >= 32u) {
+            g_state = STREAM_BUFFERING;
+            start_audio_hw(g_sr);
+        } else if (stream_in_avail() > 0u) {
+            g_state = STREAM_BUFFERING;
+            stream_pump();
+        }
+    }
+}
+
+void stream_sync_adjust(int32_t delta_frames)
+{
+    if (delta_frames > 0) {
+        uint32_t q      = dma_sync_queued();
+        uint32_t max_pad = (STREAM_DMA_BYTES > q) ? ((STREAM_DMA_BYTES - q) >> 2) : 0u;
+        uint32_t pad     = (uint32_t)delta_frames;
+        if (pad > max_pad)
+            pad = max_pad;
+        if (pad > 0u) {
+            uint32_t wr_idx = g_dma_wr_off >> 2;
+            for (uint32_t i = 0u; i < pad; i++) {
+                STREAM_DMA_UNCACHED[wr_idx] = 0u;
+                wr_idx = (wr_idx + 1u) & (STREAM_DMA_FRAMES - 1u);
+            }
+            g_dma_wr_off  = wr_idx << 2;
+            g_dma_queued += pad << 2;
+            if (g_dma_queued > STREAM_DMA_BYTES)
+                g_dma_queued = STREAM_DMA_BYTES;
+        }
+    } else if (delta_frames < 0) {
+        uint32_t drop = (uint32_t)(-delta_frames);
+        if (!g_dma_started && g_dma_queued > 0u) {
+            uint32_t qf   = g_dma_queued >> 2;
+            uint32_t take = (drop < qf) ? drop : qf;
+            g_dma_queued -= take << 2;
+            g_dma_wr_off  = (g_dma_wr_off - (take << 2)) & (STREAM_DMA_BYTES - 1u);
+            drop         -= take;
+        }
+        if (drop > 0u)
+            g_sync_drop_frames += drop;
+    }
+}
+
+uint32_t stream_get_pipeline_frames(void)
+{
+    uint32_t dma_frames = dma_sync_queued() >> 2;
+    uint32_t cdc_frames = g_dma_started ? audio_dma_fifo_level() : 0u;
+    uint32_t in_frames  = 0u;
+    if (g_codec == STREAM_CODEC_PCM) {
+        uint32_t bps = (g_pcm_bits == 24u) ? 3u : 2u;
+        uint32_t bpf = bps * (g_pcm_ch ? g_pcm_ch : 2u);
+        in_frames = (bpf > 0u) ? (g_in_len / bpf) : 0u;
+    } else if (g_codec == STREAM_CODEC_DYNAMIC) {
+        in_frames = (g_in_len >> 10) * g_frames_per_kb +
+                    (((g_in_len & 1023u) * g_frames_per_kb) >> 10);
+    } else {
+        in_frames = g_in_len >> 2;
+    }
+    int64_t tot = (int64_t)dma_frames + (int64_t)cdc_frames +
+                  (int64_t)in_frames - (int64_t)g_sync_drop_frames;
+    return (tot > 0) ? (uint32_t)tot : 0u;
 }
 
 void stream_set_mono_mode(int mono_en)
@@ -809,6 +948,7 @@ const char *stream_state_name(void)
         case STREAM_BUFFERING: return "buffering";
         case STREAM_PLAYING:   return "playing";
         case STREAM_PAUSED:    return "paused";
+        case STREAM_STANDBY:   return "standby";
         default:               return "idle";
     }
 }

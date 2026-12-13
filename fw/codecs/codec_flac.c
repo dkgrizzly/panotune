@@ -251,9 +251,10 @@ int flac_init(flac_dec_t *d, const uint8_t *buf, uint32_t len)
         d->max_blocksize > FLAC_MAX_BLOCKSIZE || d->sample_rate == 0u)
         return -4;
 
-    d->buf = buf;
-    d->len = len;
-    d->pos = pos;
+    d->buf          = buf;
+    d->len          = len;
+    d->pos          = pos;
+    d->mono_downmix = 0u;
     return 0;
 }
 

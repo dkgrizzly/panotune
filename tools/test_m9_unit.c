@@ -15,6 +15,9 @@ void sendspin_pmod_exit(void);
 void sendspin_test_set_pairing(const uint8_t srv_pub[32], const uint8_t psk[32], int enable_noise);
 void sendspin_test_inject_ws_open(int sock_id, int mode);
 uint32_t sendspin_test_slips_issued(void);
+uint32_t sendspin_test_resyncs_issued(void);
+int      sendspin_test_sync_state(void);
+uint8_t  sendspin_test_time_burst_rem(void);
 void sendspin_test_kalman_init(void *k);
 void sendspin_test_kalman_update(void *k, int64_t t1, int64_t t2, int64_t t3, int64_t t4);
 int64_t sendspin_test_kalman_s2l(const void *k, int64_t srv_us);
@@ -182,6 +185,17 @@ static uint32_t m_hint_sr = 0u;
 static char     m_title[128], m_mdns_svc[64];
 static uint16_t m_mdns_port = 0u;
 static uint32_t m_dma_fill = 0u;
+static int      m_start_hold = 0;
+static int      m_hold_calls = 0;
+static int32_t  m_sync_adj_last = 0;
+static int32_t  m_sync_adj_sum  = 0;
+static int      m_sync_adj_calls = 0;
+static uint32_t m_pipe_frames = 0u;
+static uint32_t m_stream_in_free_val = 262144u;
+static char     m_last_reset_proto[32];
+static int      m_reset_cnt = 0;
+static int      m_stop_cnt  = 0;
+static int8_t   m_last_slip_dir = 0;
 static int      m_has_jpeg = 1;
 static int      m_has_png  = 1;
 static int      m_art_calls = 0;
@@ -231,7 +245,12 @@ static int mock_tcp_recv(int sock, void *out, uint32_t max_len)
 static uint32_t mock_tcp_avail(int sock) { (void)sock; return m_rx_len; }
 static int mock_tcp_state(int sock) { (void)sock; return m_tcp_state; }
 static void mock_tcp_close(int sock) { (void)sock; m_tcp_state = 0; }
-static void mock_stream_reset(const char *p, const char *u) { (void)p; (void)u; }
+static void mock_stream_reset(const char *p, const char *u)
+{
+    (void)u;
+    snprintf(m_last_reset_proto, sizeof(m_last_reset_proto), "%s", p ? p : "");
+    m_reset_cnt++;
+}
 static void mock_stream_set_title(const char *t) { snprintf(m_title, sizeof(m_title), "%s", t); }
 static void mock_stream_hint(int c, uint32_t sr, uint8_t b, uint8_t ch, uint8_t be)
 {
@@ -244,10 +263,20 @@ static uint32_t mock_push_bytes(const uint8_t *d, uint32_t len)
     m_pushed_len += len;
     return len;
 }
-static void mock_stream_stop(void) {}
+static uint32_t mock_stream_in_free(void) { return m_stream_in_free_val; }
+static void mock_stream_stop(void) { m_stop_cnt++; }
 static uint32_t mock_dma_fill(void) { return m_dma_fill; }
 static uint32_t mock_dma_size(void) { return 65536u; }
-static int mock_dma_slip(int8_t dir) { (void)dir; m_slip_cnt++; return 0; }
+static int mock_dma_slip(int8_t dir) { m_last_slip_dir = dir; m_slip_cnt++; return 0; }
+static void mock_stream_set_start_hold(int hold) { m_start_hold = hold ? 1 : 0; m_hold_calls++; }
+static void mock_stream_sync_adjust(int32_t delta_frames)
+{
+    m_sync_adj_last = delta_frames;
+    m_sync_adj_sum += delta_frames;
+    m_sync_adj_calls++;
+}
+static uint32_t mock_stream_get_pipeline_frames(void) { return m_pipe_frames; }
+static uint32_t mock_audio_dma_fifo_level(void) { return 0u; }
 static int mock_wm_vol(uint8_t pct) { m_vol = pct; return 0; }
 static int mock_wm_mute(int mute) { m_mute = mute; return 0; }
 static int mock_player_info(pmod_player_info_t *out)
@@ -606,6 +635,262 @@ static void test_sendspin_plaintext_music_assistant(void)
     sendspin_pmod_exit();
 }
 
+static void test_sendspin_sync_and_standby(void)
+{
+    pmod_kernel_api_t api;
+    memset(&api, 0, sizeof(api));
+    api.abi_ver                    = PMOD_ABI_VER;
+    api.api_size                   = (uint32_t)sizeof(api);
+    api.log_puts                   = mock_log;
+    api.time_us                    = mock_time_us;
+    api.time_us64                  = mock_time_us64;
+    api.net_now_ms                 = mock_now_ms;
+    api.net_get_mac                = mock_get_mac;
+    api.register_proto             = mock_reg_proto;
+    api.net_tcp_listen             = mock_tcp_listen;
+    api.net_tcp_unlisten           = mock_tcp_unlisten;
+    api.net_tcp_send               = mock_tcp_send;
+    api.net_tcp_recv               = mock_tcp_recv;
+    api.net_tcp_avail              = mock_tcp_avail;
+    api.net_tcp_state              = mock_tcp_state;
+    api.net_tcp_close              = mock_tcp_close;
+    api.stream_reset               = mock_stream_reset;
+    api.stream_set_title           = mock_stream_set_title;
+    api.stream_set_hint            = mock_stream_hint;
+    api.stream_push_bytes          = mock_push_bytes;
+    api.stream_in_free             = mock_stream_in_free;
+    api.stream_stop                = mock_stream_stop;
+    api.stream_get_dma_fill        = mock_dma_fill;
+    api.stream_get_dma_size        = mock_dma_size;
+    api.audio_dma_slip             = mock_dma_slip;
+    api.wm8750_set_volume          = mock_wm_vol;
+    api.wm8750_set_mute            = mock_wm_mute;
+    api.player_get_info            = mock_player_info;
+    api.net_mdns_register_svc      = mock_mdns_reg;
+    api.stream_set_start_hold      = mock_stream_set_start_hold;
+    api.stream_sync_adjust         = mock_stream_sync_adjust;
+    api.stream_get_pipeline_frames = mock_stream_get_pipeline_frames;
+    api.audio_dma_fifo_level       = mock_audio_dma_fifo_level;
+
+    m_accept_cb = 0; m_rx_len = m_tx_len = 0u; m_tcp_state = 5;
+    m_time_us = 10000000ULL;
+    m_start_hold = 0; m_hold_calls = 0;
+    m_sync_adj_last = 0; m_sync_adj_sum = 0; m_sync_adj_calls = 0;
+    m_pipe_frames = 0u; m_stream_in_free_val = 262144u;
+    m_reset_cnt = 0; m_stop_cnt = 0; m_slip_cnt = 0;
+    m_last_reset_proto[0] = 0;
+
+    assert(sendspin_pmod_init(&api) == 0);
+    m_accept_cb(4, 0);
+    const char *ws_req =
+        "GET /sendspin HTTP/1.1\r\nHost: 192.0.2.199:8927\r\n"
+        "Upgrade: websocket\r\nConnection: Upgrade\r\n"
+        "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n";
+    memcpy(m_rx_buf, ws_req, strlen(ws_req));
+    m_rx_len = (uint32_t)strlen(ws_req);
+    m_proto->poll();
+
+    uint8_t out[2048];
+    m_tx_buf[m_tx_len] = 0;
+    char *ws_start = strstr((char *)m_tx_buf, "\r\n\r\n");
+    assert(ws_start != 0);
+    uint32_t http_len = (uint32_t)((ws_start + 4) - (char *)m_tx_buf);
+    memmove(m_tx_buf, m_tx_buf + http_len, m_tx_len - http_len);
+    m_tx_len -= http_len;
+    assert(pop_ws_frame_from_tx(out) > 0u); /* client/hello */
+
+    /* 1) Initial 8-probe fast client/time burst (200 ms retry on drop, 25 ms post-reply pacing) -> 500 ms steady */
+    const char *sh = "{\"type\":\"server/hello\",\"payload\":{\"server_id\":\"srv\",\"version\":1,\"active_roles\":[\"player@v1\"]}}";
+    push_ws_frame_to_rx(0x01u, (const uint8_t *)sh, (uint32_t)strlen(sh));
+    m_proto->poll();
+    assert(pop_ws_frame_from_tx(out) > 0u); /* client/state */
+    uint32_t tl = pop_ws_frame_from_tx(out);
+    out[tl] = 0;
+    assert(strstr((char *)out, "\"type\":\"client/time\"") != 0);
+    assert(sendspin_test_time_burst_rem() == 8u);
+
+    /* Before 200 ms retry timeout: no retry sent; at 200 ms: retry emitted */
+    m_time_us += 199000ULL;
+    m_proto->poll();
+    assert(m_tx_len == 0u);
+    m_time_us += 1000ULL;
+    m_proto->poll();
+    assert(m_tx_len > 0u);
+    tl = pop_ws_frame_from_tx(out); out[tl] = 0;
+    assert(strstr((char *)out, "\"type\":\"client/time\"") != 0);
+
+    /* Answer probe #1, verify 25 ms pacing for remaining 7 burst probes (exact +1,000,000 us server offset) */
+    const int64_t srv_off = 1000000LL;
+    for (int i = 0; i < 8; i++) {
+        char stime[192];
+        int64_t t1 = (int64_t)m_time_us - (i == 0 ? 1000LL : 0LL);
+        int64_t tsrv = t1 + srv_off;
+        snprintf(stime, sizeof(stime),
+                 "{\"type\":\"server/time\",\"payload\":{\"client_transmitted\":%lld,\"server_received\":%lld,\"server_transmitted\":%lld}}",
+                 (long long)t1, (long long)tsrv, (long long)tsrv);
+        push_ws_frame_to_rx(0x01u, (const uint8_t *)stime, (uint32_t)strlen(stime));
+        m_proto->poll();
+        assert(sendspin_test_time_burst_rem() == (uint8_t)(7 - i));
+        if (i < 7) {
+            m_time_us += 24000ULL;
+            m_proto->poll();
+            assert(m_tx_len == 0u);
+            m_time_us += 1000ULL;
+            m_proto->poll();
+            tl = pop_ws_frame_from_tx(out); out[tl] = 0;
+            assert(strstr((char *)out, "\"type\":\"client/time\"") != 0);
+        }
+    }
+    assert(sendspin_test_time_burst_rem() == 0u);
+    /* Steady-state 500 ms cadence after burst */
+    m_time_us += 490000ULL;
+    m_proto->poll();
+    assert(m_tx_len == 0u);
+    m_time_us += 10000ULL;
+    m_proto->poll();
+    tl = pop_ws_frame_from_tx(out); out[tl] = 0;
+    assert(strstr((char *)out, "\"type\":\"client/time\"") != 0);
+
+    /* 2) Startup hold on +600 ms early stream, release at +100 ms with exact 4800-frame silence pad */
+    const char *ss = "{\"type\":\"stream/start\",\"payload\":{\"player\":{\"codec\":\"pcm\",\"sample_rate\":48000,\"channels\":2,\"bit_depth\":16}}}";
+    push_ws_frame_to_rx(0x01u, (const uint8_t *)ss, (uint32_t)strlen(ss));
+    m_proto->poll();
+    assert(m_start_hold == 1 && sendspin_test_sync_state() == 1);
+
+    uint8_t ach[200];
+    ach[0] = 0x04u;
+    memset(ach + 9, 0x11, 160u);
+    int64_t first_srv_ts = (int64_t)m_time_us + srv_off + 600000LL;
+    ss_wr32be(ach + 1, (uint32_t)((uint64_t)first_srv_ts >> 32));
+    ss_wr32be(ach + 5, (uint32_t)(uint64_t)first_srv_ts);
+    push_ws_frame_to_rx(0x02u, ach, 169u);
+    m_proto->poll();
+    assert(m_start_hold == 1 && sendspin_test_sync_state() == 2); /* Still held at +600 ms lead */
+
+    m_time_us += 400000ULL; /* +200 ms lead > 140 ms */
+    m_proto->poll();
+    assert(m_start_hold == 1);
+
+    m_time_us += 100000ULL; /* +100 ms lead <= 140 ms -> pad +4800 frames & release */
+    m_proto->poll();
+    assert(m_start_hold == 0 && sendspin_test_sync_state() == 3);
+    assert(m_sync_adj_calls == 1 && m_sync_adj_last == 4800);
+
+    /* 3) stream/end -> STREAM_STANDBY via stream_reset("sendspin", ...) */
+    int prev_rst = m_reset_cnt;
+    const char *se = "{\"type\":\"stream/end\",\"payload\":{}}";
+    push_ws_frame_to_rx(0x01u, (const uint8_t *)se, (uint32_t)strlen(se));
+    m_proto->poll();
+    assert(m_reset_cnt == prev_rst + 1 && strcmp(m_last_reset_proto, "sendspin") == 0);
+
+    /* 4) Late arrival (-120 ms lead) drops exact 5760 leading frames immediately */
+    m_sync_adj_calls = 0; m_sync_adj_last = 0;
+    push_ws_frame_to_rx(0x01u, (const uint8_t *)ss, (uint32_t)strlen(ss));
+    m_proto->poll();
+    assert(m_start_hold == 1);
+    int64_t late_srv_ts = (int64_t)m_time_us + srv_off - 120000LL;
+    ss_wr32be(ach + 1, (uint32_t)((uint64_t)late_srv_ts >> 32));
+    ss_wr32be(ach + 5, (uint32_t)(uint64_t)late_srv_ts);
+    push_ws_frame_to_rx(0x02u, ach, 169u);
+    m_proto->poll();
+    assert(m_start_hold == 0 && sendspin_test_sync_state() == 3);
+    assert(m_sync_adj_calls == 1 && m_sync_adj_last == -5760);
+
+    /* 5) Adaptive micro-slip (10 ms for >= 1 ms err vs 50 ms for < 1 ms err) & >25 ms mid-stream resync */
+    m_pipe_frames = 4800u; /* 100 ms pipeline */
+    m_slip_cnt = 0;
+    m_time_us += 10000ULL;
+    int64_t err2ms_ts = (int64_t)m_time_us + srv_off + 98000LL; /* +2 ms late */
+    ss_wr32be(ach + 1, (uint32_t)((uint64_t)err2ms_ts >> 32));
+    ss_wr32be(ach + 5, (uint32_t)(uint64_t)err2ms_ts);
+    push_ws_frame_to_rx(0x02u, ach, 169u);
+    m_proto->poll();
+    assert(m_slip_cnt == 1 && m_last_slip_dir == -1);
+
+    /* < 1 ms error should NOT slip at 10 ms, only at 50 ms */
+    m_time_us += 10000ULL;
+    int64_t err500us_ts = (int64_t)m_time_us + srv_off + 99500LL; /* +500 us late */
+    ss_wr32be(ach + 1, (uint32_t)((uint64_t)err500us_ts >> 32));
+    ss_wr32be(ach + 5, (uint32_t)(uint64_t)err500us_ts);
+    push_ws_frame_to_rx(0x02u, ach, 169u);
+    m_proto->poll();
+    assert(m_slip_cnt == 1);
+
+    m_time_us += 40000ULL;
+    err500us_ts = (int64_t)m_time_us + srv_off + 99500LL;
+    ss_wr32be(ach + 1, (uint32_t)((uint64_t)err500us_ts >> 32));
+    ss_wr32be(ach + 5, (uint32_t)(uint64_t)err500us_ts);
+    push_ws_frame_to_rx(0x02u, ach, 169u);
+    m_proto->poll();
+    assert(m_slip_cnt == 2 && m_last_slip_dir == -1);
+
+    /* Sustained +60 ms error over 2 consecutive checks triggers coarse stream_sync_adjust(-2880) */
+    m_sync_adj_calls = 0; m_sync_adj_last = 0;
+    for (int k = 0; k < 2; k++) {
+        m_time_us += 15000ULL;
+        int64_t big_ts = (int64_t)m_time_us + srv_off + 40000LL; /* pred=now+100ms, err=+60ms */
+        ss_wr32be(ach + 1, (uint32_t)((uint64_t)big_ts >> 32));
+        ss_wr32be(ach + 5, (uint32_t)(uint64_t)big_ts);
+        push_ws_frame_to_rx(0x02u, ach, 169u);
+        m_proto->poll();
+    }
+    assert(sendspin_test_resyncs_issued() == 1u);
+    assert(m_sync_adj_calls == 1 && m_sync_adj_last == -2880);
+
+    /* 6) stream/clear(player) -> standby reset; exit -> stream_stop */
+    prev_rst = m_reset_cnt;
+    const char *sc = "{\"type\":\"stream/clear\",\"payload\":{\"roles\":[\"player\"]}}";
+    push_ws_frame_to_rx(0x01u, (const uint8_t *)sc, (uint32_t)strlen(sc));
+    m_proto->poll();
+    assert(m_reset_cnt == prev_rst + 1 && strcmp(m_last_reset_proto, "sendspin") == 0);
+
+    int prev_stop = m_stop_cnt;
+    sendspin_pmod_exit();
+    assert(m_stop_cnt >= prev_stop + 1);
+}
+
+static void test_wm8750_reverse_log_lut(void)
+{
+    FILE *fp = fopen("fw/drivers/wm8750.c", "r");
+    assert(fp != 0);
+    fseek(fp, 0, SEEK_END);
+    long sz = ftell(fp);
+    assert(sz > 0 && sz < 131072);
+    rewind(fp);
+    char *src = (char *)malloc((size_t)sz + 1u);
+    assert(src != 0);
+    size_t nr = fread(src, 1u, (size_t)sz, fp);
+    fclose(fp);
+    src[nr] = 0;
+
+    const char *p = strstr(src, "k_vol_lut[101]");
+    assert(p != 0);
+    p = strchr(p, '{');
+    assert(p != 0);
+    p++;
+
+    uint8_t lut[101];
+    int idx = 0;
+    while (*p && *p != '}' && idx < 101) {
+        if (p[0] == '0' && (p[1] == 'x' || p[1] == 'X')) {
+            lut[idx++] = (uint8_t)strtoul(p, (char **)&p, 16);
+        } else {
+            p++;
+        }
+    }
+    free(src);
+    assert(idx == 101);
+    assert(lut[0] == 0x00u);
+    for (int i = 0; i < 100; i++)
+        assert(lut[i] <= lut[i + 1]);
+    assert(lut[1] == 0x37u);
+    assert(lut[10] == 0x58u);
+    assert(lut[25] == 0x65u);
+    assert(lut[50] == 0x6Fu);
+    assert(lut[75] == 0x75u);
+    assert(lut[100] == 0x79u);
+}
+
 int main(void)
 {
     test_sha256_vector();
@@ -614,6 +899,8 @@ int main(void)
     test_kalman_convergence();
     test_sendspin_pmod_session();
     test_sendspin_plaintext_music_assistant();
-    printf("ALL M9 HOST UNIT TESTS PASSED (Crypto, Noise KKpsk2, Kalman, sendspin.pmod)\n");
+    test_sendspin_sync_and_standby();
+    test_wm8750_reverse_log_lut();
+    printf("ALL M9 HOST UNIT TESTS PASSED (Crypto, Noise KKpsk2, Kalman, Sync/Standby, Vol LUT, sendspin.pmod)\n");
     return 0;
 }
