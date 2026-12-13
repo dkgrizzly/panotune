@@ -38,6 +38,7 @@ void http_ws_compute_accept(const char *sec_key, char out[32]);
 // Reusable JSON field helpers (for compact bare-metal REST handlers)
 int http_json_get_str(const char *json, const char *key, char *out, uint32_t max_out);
 int http_json_get_int(const char *json, const char *key, int32_t *out);
+int http_json_get_bool(const char *json, const char *key, int *out);
 int http_query_get_param(const char *query, const char *key, char *out, uint32_t max_out);
 
 #endif

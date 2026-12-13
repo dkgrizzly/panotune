@@ -823,6 +823,27 @@ int http_json_get_int(const char *json, const char *key, int32_t *out)
     return 0;
 }
 
+int http_json_get_bool(const char *json, const char *key, int *out)
+{
+    const char *v = find_json_key(json, key);
+    if (!v || !out)
+        return -1;
+    if (v[0] == 't' && v[1] == 'r' && v[2] == 'u' && v[3] == 'e') {
+        *out = 1;
+        return 0;
+    }
+    if (v[0] == 'f' && v[1] == 'a' && v[2] == 'l' && v[3] == 's' && v[4] == 'e') {
+        *out = 0;
+        return 0;
+    }
+    int32_t iv = 0;
+    if (http_json_get_int(json, key, &iv) == 0) {
+        *out = (iv != 0) ? 1 : 0;
+        return 0;
+    }
+    return -1;
+}
+
 static int hex_nibble(char c)
 {
     if (c >= '0' && c <= '9') return (int)(c - '0');

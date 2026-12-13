@@ -1348,6 +1348,7 @@ void vga_render_ui(const vga_ui_state_t *st)
     mh = fnv_u32(mh, (uint32_t)g_vga_ui_theme);
     mh = fnv_u32(mh, (uint32_t)st->vu_mode);
     mh = fnv_u32(mh, (uint32_t)hue_shift);
+    mh = fnv_str(mh, st->clock_str);
 
     const uint32_t card_yoff = (g_vga_ui_theme == VGA_UI_THEME_CABLE_MUSIC) ? 1u : 0u;
 
@@ -1410,6 +1411,10 @@ void vga_render_ui(const vga_ui_state_t *st)
         fb[4u * VGA_COLS + 77u] = vga_cell(st->usb_mounted ? C_USB_OK : C_USB_NO,
                                            C_HDR_BG, 0u,
                                            st->usb_mounted ? VGA_GLYPH_CHECK : VGA_GLYPH_CROSS);
+    } else if (!st->show_net_info && st->clock_str && st->clock_str[0]) {
+        uint32_t clen = fb_strlen(st->clock_str);
+        if (clen > 12u) clen = 12u;
+        fb_puts_fixed(fb, 4u, 78u - clen, st->clock_str, C_HDR_FG, C_HDR_BG, clen);
     }
 
     /* Album Art Frame (rows 7..24, cols 2..36; 256x256 sprite at y=128, x=28 inside rows 8..23, cols 3..35) */

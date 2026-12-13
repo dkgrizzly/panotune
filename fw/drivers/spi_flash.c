@@ -4,12 +4,41 @@
 #include <stddef.h>
 #include "spi_flash.h"
 
+#ifdef SPI_FLASH_HOST_MOCK
+extern uint8_t host_spi_xfer(uint8_t v);
+extern void    host_spi_cs(int assert);
+
+static inline uint8_t flash_xfer8(uint8_t v)
+{
+    return host_spi_xfer(v);
+}
+
+static inline uint32_t flash_now_us(void)
+{
+    return 0u;
+}
+
+static inline void flash_delay_us(uint32_t us)
+{
+    (void)us;
+}
+
+static inline void flash_cs(int assert)
+{
+    host_spi_cs(assert);
+}
+#else
 static inline uint8_t flash_xfer8(uint8_t v)
 {
     REG_SPI_TXRX = (uint32_t)v;
     while (REG_SPI_STATUS & SPI_BUSY) {
     }
     return (uint8_t)REG_SPI_TXRX;
+}
+
+static inline uint32_t flash_now_us(void)
+{
+    return REG_TIME_US_LO;
 }
 
 static inline void flash_delay_us(uint32_t us)
@@ -25,6 +54,7 @@ static inline void flash_cs(int assert)
     if (!assert)
         flash_delay_us(1u);
 }
+#endif
 
 static int g_flash_woken = 0;
 
@@ -140,11 +170,11 @@ static void flash_wren(void)
 
 static int flash_wait_ready(uint32_t timeout_us)
 {
-    uint32_t t0 = REG_TIME_US_LO;
+    uint32_t t0 = flash_now_us();
     for (;;) {
         if ((flash_rdsr() & 0x01u) == 0u)
             return 0;
-        if ((REG_TIME_US_LO - t0) > timeout_us)
+        if ((flash_now_us() - t0) > timeout_us)
             return -1;
     }
 }
@@ -355,7 +385,26 @@ _Static_assert(offsetof(panotune_cfg_t, ext5_magic) == 192u, "panotune_cfg_t ext
 _Static_assert(offsetof(panotune_cfg_t, ext5_crc32) == 204u, "panotune_cfg_t v5 crc offset mismatch");
 _Static_assert(offsetof(panotune_cfg_t, ext6_magic) == 208u, "panotune_cfg_t ext6 offset mismatch");
 _Static_assert(offsetof(panotune_cfg_t, ext6_crc32) == 216u, "panotune_cfg_t v6 crc offset mismatch");
-_Static_assert(sizeof(panotune_cfg_t) == 220u, "panotune_cfg_t size mismatch");
+_Static_assert(offsetof(panotune_cfg_t, ext7_magic) == 220u, "panotune_cfg_t ext7 offset mismatch");
+_Static_assert(offsetof(panotune_cfg_t, ntp_server) == 232u, "panotune_cfg_t ntp_server offset mismatch");
+_Static_assert(offsetof(panotune_cfg_t, ext7_crc32) == 296u, "panotune_cfg_t v7 crc offset mismatch");
+_Static_assert(sizeof(panotune_cfg_t) == 300u, "panotune_cfg_t size mismatch");
+
+static void ptcf_set_ext7_defaults(panotune_cfg_t *c)
+{
+    static const char def_srv[] = "pool.ntp.org";
+    uint8_t *bytes = (uint8_t *)c;
+    for (uint32_t i = PTCF_V6_SIZE; i < (uint32_t)sizeof(*c); i++)
+        bytes[i] = 0u;
+    c->ntp_enabled   = 0u;
+    c->ntp_hour      = 3u;
+    c->ntp_minute    = 0u;
+    c->vga_clock_en  = 0u;
+    c->vga_clock_24h = 1u;
+    c->tz_offset_min = 0;
+    for (uint32_t i = 0u; i < (uint32_t)(sizeof(def_srv)); i++)
+        c->ntp_server[i] = def_srv[i];
+}
 
 int ptcf_load(panotune_cfg_t *cfg)
 {
@@ -379,6 +428,7 @@ int ptcf_load(panotune_cfg_t *cfg)
          cfg->ext_size != (uint16_t)PTCF_V3_SIZE &&
          cfg->ext_size != (uint16_t)PTCF_V4_SIZE &&
          cfg->ext_size != (uint16_t)PTCF_V5_SIZE &&
+         cfg->ext_size != (uint16_t)PTCF_V6_SIZE &&
          cfg->ext_size != (uint16_t)sizeof(*cfg)) ||
         spi_flash_crc32(bytes + PTCF_V1_SIZE, ext2_len) != cfg->ext_crc32) {
         for (uint32_t i = PTCF_V1_SIZE; i < PTCF_V2_SIZE; i++)
@@ -416,14 +466,35 @@ int ptcf_load(panotune_cfg_t *cfg)
         cfg->vga_vu_theme = 0u;
     cfg->vga_vu_led_theme = cfg->vga_vu_led_theme ? 1u : 0u;
 
-    uint32_t ext6_len = (uint32_t)sizeof(*cfg) - PTCF_V5_SIZE - 4u;
+    uint32_t ext6_len = PTCF_V6_SIZE - PTCF_V5_SIZE - 4u;
     if (cfg->ext6_magic != PTCF_EXT6_MAGIC ||
         spi_flash_crc32(bytes + PTCF_V5_SIZE, ext6_len) != cfg->ext6_crc32) {
-        for (uint32_t i = PTCF_V5_SIZE; i < (uint32_t)sizeof(*cfg); i++)
+        for (uint32_t i = PTCF_V5_SIZE; i < PTCF_V6_SIZE; i++)
             bytes[i] = 0u;
     }
     if (cfg->vga_ui_theme >= 4u)
         cfg->vga_ui_theme = 0u;
+
+    uint32_t ext7_len = (uint32_t)sizeof(*cfg) - PTCF_V6_SIZE - 4u;
+    if (cfg->ext7_magic != PTCF_EXT7_MAGIC ||
+        spi_flash_crc32(bytes + PTCF_V6_SIZE, ext7_len) != cfg->ext7_crc32) {
+        ptcf_set_ext7_defaults(cfg);
+    }
+    cfg->ntp_enabled   = cfg->ntp_enabled ? 1u : 0u;
+    if (cfg->ntp_hour > 23u)
+        cfg->ntp_hour = 3u;
+    if (cfg->ntp_minute > 59u)
+        cfg->ntp_minute = 0u;
+    cfg->vga_clock_en  = cfg->vga_clock_en ? 1u : 0u;
+    cfg->vga_clock_24h = cfg->vga_clock_24h ? 1u : 0u;
+    if (cfg->tz_offset_min < -720 || cfg->tz_offset_min > 840)
+        cfg->tz_offset_min = 0;
+    cfg->ntp_server[PTCF_NTP_SRV_MAX - 1u] = 0;
+    if (cfg->ntp_server[0] == 0) {
+        static const char def_srv[] = "pool.ntp.org";
+        for (uint32_t i = 0u; i < (uint32_t)sizeof(def_srv); i++)
+            cfg->ntp_server[i] = def_srv[i];
+    }
     return 0;
 }
 
@@ -472,7 +543,32 @@ int ptcf_save(const panotune_cfg_t *cfg_in, int dry_run)
     c.ext6_rsv[1]  = 0u;
     c.ext6_rsv[2]  = 0u;
     c.ext6_crc32   = spi_flash_crc32(((const uint8_t *)&c) + PTCF_V5_SIZE,
-                                     (uint32_t)sizeof(c) - PTCF_V5_SIZE - 4u);
+                                     PTCF_V6_SIZE - PTCF_V5_SIZE - 4u);
+    c.ext7_magic   = PTCF_EXT7_MAGIC;
+    c.ntp_enabled  = c.ntp_enabled ? 1u : 0u;
+    if (c.ntp_hour > 23u)
+        c.ntp_hour = 3u;
+    if (c.ntp_minute > 59u)
+        c.ntp_minute = 0u;
+    c.vga_clock_en  = c.vga_clock_en ? 1u : 0u;
+    c.vga_clock_24h = c.vga_clock_24h ? 1u : 0u;
+    c.ext7_rsv0     = 0u;
+    if (c.tz_offset_min < -720 || c.tz_offset_min > 840)
+        c.tz_offset_min = 0;
+    c.ntp_server[PTCF_NTP_SRV_MAX - 1u] = 0;
+    if (c.ntp_server[0] == 0) {
+        static const char def_srv[] = "pool.ntp.org";
+        for (uint32_t i = 0u; i < (uint32_t)sizeof(def_srv); i++)
+            c.ntp_server[i] = def_srv[i];
+    } else {
+        uint32_t z = 0u;
+        while (z < PTCF_NTP_SRV_MAX && c.ntp_server[z] != 0)
+            z++;
+        while (z < PTCF_NTP_SRV_MAX)
+            c.ntp_server[z++] = 0;
+    }
+    c.ext7_crc32 = spi_flash_crc32(((const uint8_t *)&c) + PTCF_V6_SIZE,
+                                   (uint32_t)sizeof(c) - PTCF_V6_SIZE - 4u);
 
     if (dry_run)
         return 0;
@@ -486,8 +582,19 @@ int ptcf_save(const panotune_cfg_t *cfg_in, int dry_run)
     if (flash_erase_sector_64k(addr) != 0)
         return -2;
 
-    if (flash_program_page(addr, (const uint8_t *)&c, (uint32_t)sizeof(c)) != 0)
-        return -3;
+    const uint8_t *src = (const uint8_t *)&c;
+    uint32_t done = 0u;
+    const uint32_t total = (uint32_t)sizeof(c);
+    while (done < total) {
+        uint32_t cur = addr + done;
+        uint32_t page_rem = 256u - (cur & 0xFFu);
+        uint32_t chunk = total - done;
+        if (chunk > page_rem)
+            chunk = page_rem;
+        if (flash_program_page(cur, src + done, chunk) != 0)
+            return -3;
+        done += chunk;
+    }
 
     panotune_cfg_t rb;
     if (ptcf_load(&rb) != 0)

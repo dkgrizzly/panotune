@@ -21,6 +21,7 @@
 #include "led_fx.h"
 #include "net_stack.h"
 #include "http_server.h"
+#include "clock_cron.h"
 #include "stream_engine.h"
 #include "webui_assets.h"
 
@@ -152,24 +153,28 @@ static uint32_t jesc(char *dst, uint32_t pos, uint32_t max, const char *s)
     return pos;
 }
 
-static uint32_t ji32(char *dst, uint32_t pos, uint32_t max, int32_t v)
+static uint32_t ju32(char *dst, uint32_t pos, uint32_t max, uint32_t v)
 {
     char tmp[16];
     int n = 0;
-    if (v < 0 && pos + 1u < max) {
-        dst[pos++] = '-';
-        v = -v;
-    }
-    uint32_t uv = (uint32_t)v;
-    if (uv == 0u) tmp[n++] = '0';
-    while (uv > 0u) {
-        tmp[n++] = (char)('0' + (uv % 10u));
-        uv /= 10u;
+    if (v == 0u) tmp[n++] = '0';
+    while (v > 0u) {
+        tmp[n++] = (char)('0' + (v % 10u));
+        v /= 10u;
     }
     while (n > 0 && pos + 1u < max)
         dst[pos++] = tmp[--n];
     dst[pos] = 0;
     return pos;
+}
+
+static uint32_t ji32(char *dst, uint32_t pos, uint32_t max, int32_t v)
+{
+    if (v < 0 && pos + 1u < max) {
+        dst[pos++] = '-';
+        v = -v;
+    }
+    return ju32(dst, pos, max, (uint32_t)v);
 }
 
 static uint32_t jip(char *dst, uint32_t pos, uint32_t max, uint32_t ip)
@@ -678,6 +683,15 @@ static void fill_cfg_common(panotune_cfg_t *nc)
     nc->vga_vu_led_theme = (uint8_t)vga_get_vu_led_theme();
     nc->ext6_magic       = PTCF_EXT6_MAGIC;
     nc->vga_ui_theme     = (uint8_t)vga_get_ui_theme();
+    nc->ext7_magic       = PTCF_EXT7_MAGIC;
+    nc->ntp_enabled      = (uint8_t)clock_is_ntp_enabled();
+    nc->ntp_hour         = clock_get_sched_hour();
+    nc->ntp_minute       = clock_get_sched_minute();
+    nc->vga_clock_en     = (uint8_t)clock_vga_enabled();
+    nc->vga_clock_24h    = (uint8_t)clock_vga_24h();
+    nc->ext7_rsv0        = 0u;
+    nc->tz_offset_min    = clock_get_tz_offset_min();
+    (void)jstr(nc->ntp_server, 0u, sizeof(nc->ntp_server), clock_get_server());
 }
 
 static const char *k_device_get_name(void)
@@ -1447,6 +1461,19 @@ static int eth_phy_link_up(void)
     return (bmsr & (1u << 2)) ? 1 : 0;
 }
 
+#ifdef SIM_M17_FAST_BANNER
+#define VGA_STATUS_BANNER_MS 120u
+#else
+#define VGA_STATUS_BANNER_MS 15000u
+#endif
+
+static void build_vga_clock_text(uint32_t ms_now, char out[12])
+{
+    out[0] = 0;
+    if (clock_vga_enabled() && clock_is_synced() && !g_vga_net_info_vis && !g_vga_usb_info_vis)
+        clock_format_vga((int64_t)clock_now_utc(ms_now), clock_get_tz_offset_min(), clock_vga_24h(), out);
+}
+
 static void poll_eth_net_info(uint32_t ms_now, int force)
 {
     if (force || (int32_t)(ms_now - g_eth_link_next_ms) >= 0) {
@@ -1454,7 +1481,7 @@ static void poll_eth_net_info(uint32_t ms_now, int force)
         int link = eth_phy_link_up();
         if (!g_eth_link_up && link) {
             g_vga_net_info_vis   = 1;
-            g_vga_net_info_until = ms_now + 15000u;
+            g_vga_net_info_until = ms_now + VGA_STATUS_BANNER_MS;
         }
         g_eth_link_up = link;
     }
@@ -1464,7 +1491,7 @@ static void poll_eth_net_info(uint32_t ms_now, int force)
         g_eth_last_ip = cur_ip;
         if (cur_ip != 0u) {
             g_vga_net_info_vis   = 1;
-            g_vga_net_info_until = ms_now + 15000u;
+            g_vga_net_info_until = ms_now + VGA_STATUS_BANNER_MS;
         }
     }
 
@@ -1479,7 +1506,7 @@ static void poll_eth_net_info(uint32_t ms_now, int force)
         if (!g_usb_last_mounted) {
             g_usb_last_mounted   = 1;
             g_vga_usb_info_vis   = 1;
-            g_vga_usb_info_until = ms_now + 15000u;
+            g_vga_usb_info_until = ms_now + VGA_STATUS_BANNER_MS;
         }
         if (g_vga_usb_info_vis && (int32_t)(ms_now - g_vga_usb_info_until) >= 0)
             g_vga_usb_info_vis = 0;
@@ -1489,6 +1516,8 @@ static void poll_eth_net_info(uint32_t ms_now, int force)
 static int get_vga_json(char *out, uint32_t max_len)
 {
     uint32_t st = REG_VGA_STATUS;
+    char clk_s[12];
+    build_vga_clock_text(net_now_ms(), clk_s);
     uint32_t p = jstr(out, 0u, max_len, "{\"ok\":true,\"enabled\":");
     p = jstr(out, p, max_len, vga_is_enabled() ? "true" : "false");
     p = jstr(out, p, max_len, ",\"ddc\":");
@@ -1515,6 +1544,8 @@ static int get_vga_json(char *out, uint32_t max_len)
     p = jstr(out, p, max_len, g_vga_net_info_vis ? "true" : "false");
     p = jstr(out, p, max_len, ",\"usb_info_visible\":");
     p = jstr(out, p, max_len, g_vga_usb_info_vis ? "true" : "false");
+    p = jstr(out, p, max_len, ",\"vga_clock_visible\":");
+    p = jstr(out, p, max_len, (clk_s[0] != 0) ? "true" : "false");
     p = jstr(out, p, max_len, ",\"phy_addr\":");
     p = ji32(out, p, max_len, (g_eth_phy_addr == 0xFFu) ? -1 : (int32_t)g_eth_phy_addr);
     p = jstr(out, p, max_len, ",\"vu_mode\":\"");
@@ -1525,6 +1556,83 @@ static int get_vga_json(char *out, uint32_t max_len)
     p = jstr(out, p, max_len, vga_vu_theme_name(vga_get_vu_theme()));
     p = jstr(out, p, max_len, "\",\"vu_hue\":");
     p = ji32(out, p, max_len, (int32_t)vga_get_vu_hue());
+    return (int)jstr(out, p, max_len, "}");
+}
+
+static int get_clock_json(char *out, uint32_t max_len, int saved_flag, int flash_rc)
+{
+    uint32_t now_ms = net_now_ms();
+    int synced = clock_is_synced();
+    uint64_t utc = synced ? clock_now_utc(now_ms) : 0ull;
+    char utc_iso[26] = "";
+    char loc_iso[26] = "";
+    char clk_s[12]   = "";
+    if (synced) {
+        clock_format_iso((int64_t)utc, 0, 1, utc_iso);
+        clock_format_iso((int64_t)utc, clock_get_tz_offset_min(), 0, loc_iso);
+    }
+    build_vga_clock_text(now_ms, clk_s);
+
+    uint32_t p = jstr(out, 0u, max_len, "{\"ok\":true,\"synced\":");
+    p = jstr(out, p, max_len, synced ? "true" : "false");
+    p = jstr(out, p, max_len, ",\"utc_epoch\":");
+    p = ju32(out, p, max_len, (uint32_t)utc);
+    p = jstr(out, p, max_len, ",\"utc_iso\":\"");
+    p = jesc(out, p, max_len, utc_iso);
+    p = jstr(out, p, max_len, "\",\"local_iso\":\"");
+    p = jesc(out, p, max_len, loc_iso);
+    p = jstr(out, p, max_len, "\",\"enabled\":");
+    p = jstr(out, p, max_len, clock_is_ntp_enabled() ? "true" : "false");
+    p = jstr(out, p, max_len, ",\"server\":\"");
+    p = jesc(out, p, max_len, clock_get_server());
+    p = jstr(out, p, max_len, "\",\"hour\":");
+    p = ji32(out, p, max_len, (int32_t)clock_get_sched_hour());
+    p = jstr(out, p, max_len, ",\"minute\":");
+    p = ji32(out, p, max_len, (int32_t)clock_get_sched_minute());
+    p = jstr(out, p, max_len, ",\"tz_offset_min\":");
+    p = ji32(out, p, max_len, (int32_t)clock_get_tz_offset_min());
+    p = jstr(out, p, max_len, ",\"vga_clock_en\":");
+    p = jstr(out, p, max_len, clock_vga_enabled() ? "true" : "false");
+    p = jstr(out, p, max_len, ",\"vga_clock_24h\":");
+    p = jstr(out, p, max_len, clock_vga_24h() ? "true" : "false");
+    p = jstr(out, p, max_len, ",\"vga_clock_visible\":");
+    p = jstr(out, p, max_len, (clk_s[0] != 0) ? "true" : "false");
+    p = jstr(out, p, max_len, ",\"vga_clock_text\":\"");
+    p = jesc(out, p, max_len, clk_s);
+    p = jstr(out, p, max_len, "\",\"sync_state\":\"");
+    p = jstr(out, p, max_len, clock_sync_state_name(clock_sync_state()));
+    p = jstr(out, p, max_len, "\",\"sync_count\":");
+    p = ju32(out, p, max_len, clock_sync_count());
+    p = jstr(out, p, max_len, ",\"last_sync_ago_s\":");
+    p = ji32(out, p, max_len, clock_last_sync_ago_s(now_ms));
+    p = jstr(out, p, max_len, ",\"tasks\":[");
+    int first = 1;
+    for (uint32_t i = 0u; i < CRON_MAX_TASKS; i++) {
+        const cron_task_t *t = cron_task_get((int)i);
+        if (!t) continue;
+        if (!first) p = jstr(out, p, max_len, ",");
+        first = 0;
+        p = jstr(out, p, max_len, "{\"name\":\"");
+        p = jesc(out, p, max_len, t->name);
+        p = jstr(out, p, max_len, "\",\"enabled\":");
+        p = jstr(out, p, max_len, t->enabled ? "true" : "false");
+        p = jstr(out, p, max_len, ",\"minute\":");
+        p = ji32(out, p, max_len, (int32_t)t->minute);
+        p = jstr(out, p, max_len, ",\"hour\":");
+        p = ji32(out, p, max_len, (int32_t)t->hour);
+        p = jstr(out, p, max_len, ",\"runs\":");
+        p = ju32(out, p, max_len, t->run_count);
+        p = jstr(out, p, max_len, "}");
+    }
+    p = jstr(out, p, max_len, "]");
+    if (saved_flag >= 0) {
+        p = jstr(out, p, max_len, ",\"saved\":");
+        p = jstr(out, p, max_len, saved_flag ? "true" : "false");
+        if (!saved_flag) {
+            p = jstr(out, p, max_len, ",\"flash_rc\":");
+            p = ji32(out, p, max_len, (int32_t)flash_rc);
+        }
+    }
     return (int)jstr(out, p, max_len, "}");
 }
 
@@ -1620,6 +1728,9 @@ static void update_vga_display(uint32_t ms_now)
     vs.show_net_info = (uint8_t)(g_vga_net_info_vis ? 1u : 0u);
     vs.show_usb_info = (uint8_t)(g_vga_usb_info_vis ? 1u : 0u);
     vs.uptime_s      = ms_now / 1000u;
+    char clk_s[12];
+    build_vga_clock_text(ms_now, clk_s);
+    vs.clock_str     = clk_s;
     vga_render_ui(&vs);
 }
 
@@ -3007,6 +3118,67 @@ static int handle_api(const char *method, const char *path, const char *query,
         return (int)jstr(json_out, p, max_json, "}");
     }
 
+    if (str_eq(method, "GET") && str_eq(path, "/api/clock"))
+        return get_clock_json(json_out, max_json, -1, 0);
+
+    if (str_eq(method, "POST") && str_eq(path, "/api/clock")) {
+        int en = clock_is_ntp_enabled();
+        int vga_en = clock_vga_enabled();
+        int vga_24 = clock_vga_24h();
+        int32_t hr = (int32_t)clock_get_sched_hour();
+        int32_t mn = (int32_t)clock_get_sched_minute();
+        int32_t tz = (int32_t)clock_get_tz_offset_min();
+        char srv[PTCF_NTP_SRV_MAX];
+        (void)jstr(srv, 0u, sizeof(srv), clock_get_server());
+
+        (void)http_json_get_bool(jb, "enabled", &en);
+        (void)http_json_get_bool(jb, "vga_clock_en", &vga_en);
+        (void)http_json_get_bool(jb, "vga_clock_24h", &vga_24);
+        if (http_json_get_int(jb, "hour", &hr) == 0 && (hr < 0 || hr > 23)) {
+            *status_code_out = 400;
+            return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"bad_hour\"}");
+        }
+        if (http_json_get_int(jb, "minute", &mn) == 0 && (mn < 0 || mn > 59)) {
+            *status_code_out = 400;
+            return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"bad_minute\"}");
+        }
+        if (http_json_get_int(jb, "tz_offset_min", &tz) == 0 && (tz < -720 || tz > 840)) {
+            *status_code_out = 400;
+            return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"bad_tz\"}");
+        }
+        if (http_json_get_str(jb, "server", srv, sizeof(srv)) >= 0) {
+            if (srv[0] == 0)
+                (void)jstr(srv, 0u, sizeof(srv), "pool.ntp.org");
+        }
+        clock_cron_apply_cfg(en, srv, (uint8_t)hr, (uint8_t)mn, (int16_t)tz, vga_en, vga_24);
+        int do_sync = 0;
+        if (http_json_get_bool(jb, "sync", &do_sync) == 0 && do_sync)
+            (void)clock_sntp_sync_now(net_now_ms(), 0);
+
+        panotune_cfg_t nc;
+        fill_cfg_common(&nc);
+        int rc = ptcf_save(&nc, 0);
+        if (rc == 0 && ptcf_load(&g_cfg) == 0)
+            g_cfg_valid = 1;
+        update_vga_display(net_now_ms());
+        return get_clock_json(json_out, max_json, (rc == 0) ? 1 : 0, rc);
+    }
+
+    if (str_eq(method, "POST") && str_eq(path, "/api/clock/sync")) {
+        char srv[PTCF_NTP_SRV_MAX] = "";
+        (void)http_json_get_str(jb, "server", srv, sizeof(srv));
+        int rc = clock_sntp_sync_now(net_now_ms(), srv[0] ? srv : 0);
+        if (rc != 0) {
+            *status_code_out = 400;
+            uint32_t p = jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"sync_failed\",\"rc\":");
+            p = ji32(json_out, p, max_json, (int32_t)rc);
+            p = jstr(json_out, p, max_json, ",\"sync_state\":\"");
+            p = jstr(json_out, p, max_json, clock_sync_state_name(clock_sync_state()));
+            return (int)jstr(json_out, p, max_json, "\"}");
+        }
+        return get_clock_json(json_out, max_json, -1, 0);
+    }
+
     if (str_eq(method, "POST") && str_eq(path, "/api/system/reboot")) {
         uint32_t t = net_now_ms() + 200u;
         g_reboot_at_ms = t ? t : 1u;
@@ -3580,6 +3752,15 @@ void app_main(void)
     else
         app_log("SPIFS INIT ERR\n");
     led_fx_init((g_cfg_valid && ((g_cfg.ext_flags & PTCF_EXT_F_LED) != 0u)) ? g_cfg.led_states : 0);
+    clock_cron_init(net_now_ms());
+    if (g_cfg_valid) {
+        clock_cron_apply_cfg(g_cfg.ntp_enabled, g_cfg.ntp_server,
+                             g_cfg.ntp_hour, g_cfg.ntp_minute,
+                             g_cfg.tz_offset_min,
+                             g_cfg.vga_clock_en, g_cfg.vga_clock_24h);
+    } else {
+        clock_cron_apply_cfg(0, "pool.ntp.org", 3u, 0u, 0, 0, 1);
+    }
     apply_device_identity(g_cfg_valid ? g_cfg.device_name : "", g_cfg_valid ? g_cfg.hostname : "", 0);
     if (g_cfg_valid) {
         memcpy(mac, g_cfg.mac, 6u);
@@ -3730,6 +3911,7 @@ void app_main(void)
         if ((int32_t)(ms_now - next_vu_ms) >= 0) {
             t0 = REG_TIME_US_LO;
             poll_eth_net_info(ms_now, 0);
+            clock_cron_poll(ms_now, net_is_ready());
             poll_hp_detect();
             audio_dma_get_peaks_ex(&g_vu_l, &g_vu_r,
                                    &g_vu_bass_l, &g_vu_bass_r,

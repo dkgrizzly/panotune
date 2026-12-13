@@ -64,6 +64,9 @@ int      net_udp_send(uint32_t dst_ip, uint16_t src_port, uint16_t dst_port,
                       const uint8_t *data, uint32_t len);
 int      net_parse_ipv4(const char *s, uint32_t *ip_out);
 int      net_dns_resolve(const char *host, uint32_t *ip_out, uint32_t timeout_ms);
+int      net_dns_start(const char *host, uint32_t *ip_immediate);
+int      net_dns_poll(uint32_t *ip_out);
+void     net_dns_cancel(void);
 void     net_mdns_set_identity(const char *hostname, const char *instance_name);
 void     net_mdns_register_svc(const char *svc_type, uint16_t port, const char *txt);
 

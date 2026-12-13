@@ -372,12 +372,19 @@ test-m5a-netboot: fw-boot
 LFS_DEFS    := -DLFS_CONFIG=vfs_lfs_config.h
 LFS_SRCS    := fw/third_party/littlefs/lfs.c fw/third_party/littlefs/lfs_util.c
 
-NET_FW_SRCS := \
+NET_FW_HOT_SRCS := \
 	fw/net_app/net_app_start.S \
 	fw/net_app/net_app.c \
+	fw/drivers/audio_dma.c \
+	fw/kernel/pmod_loader.c \
+	fw/codecs/codec_wav.c \
+	fw/net/net_stack.c \
+	fw/net/http_server.c \
+	fw/net/stream_engine.c
+
+NET_FW_COLD_SRCS := \
 	fw/drivers/idt_ics307.c \
 	fw/drivers/wm8750.c \
-	fw/drivers/audio_dma.c \
 	fw/drivers/spi_flash.c \
 	fw/drivers/usb_isp1760.c \
 	fw/drivers/usb_msc.c \
@@ -387,36 +394,42 @@ NET_FW_SRCS := \
 	fw/drivers/usb_hid.c \
 	fw/drivers/vga_console.c \
 	fw/drivers/led_fx.c \
-	fw/kernel/pmod_loader.c \
 	fw/kernel/pmod_usb_mgr.c \
 	fw/kernel/playlist.c \
-	fw/codecs/codec_wav.c \
-	fw/net/net_stack.c \
-	fw/net/http_server.c \
-	fw/net/stream_engine.c
+	fw/net/clock_cron.c
+
+NET_FW_INC := -Ifw/boot -Ifw/drivers -Ifw/third_party/littlefs -Ifw/kernel -Ifw/codecs -Ifw/net -I$(BUILD_DIR)
+
+define build_net_fw
+	@mkdir -p $(2) && rm -f $(2)/*.o
+	@for f in $(NET_FW_COLD_SRCS); do \
+		$(RV_GCC) $(RV_ARCH) -Os -Wall -Werror -ffreestanding -nostdlib $(3) $(PT_FW_DEFS) $(LFS_DEFS) \
+			$(NET_FW_INC) -c $$f -o $(2)/$$(basename $$f .c).o || exit 1; \
+	done
+	$(RV_GCC) $(RV_ARCH) -O2 -Wall -Werror -ffreestanding -nostdlib $(3) $(PT_FW_DEFS) $(LFS_DEFS) \
+		$(NET_FW_INC) -Wl,-T,fw/net_app/net_app.ld \
+		$(NET_FW_HOT_SRCS) $(2)/*.o -o $(BUILD_DIR)/$(1).elf
+	$(RV_OBJCOPY) -O binary $(BUILD_DIR)/$(1).elf $(BUILD_DIR)/$(1).bin
+endef
 
 fw-net: $(BUILD_DIR)
 	$(PYTHON) tools/mk_webui.py webui/index.html -o $(BUILD_DIR)/webui_assets.h
-	$(RV_GCC) $(RV_ARCH) -O2 -Wall -Werror -ffreestanding -nostdlib $(PT_FW_DEFS) $(LFS_DEFS) \
-		-Ifw/boot -Ifw/drivers -Ifw/third_party/littlefs -Ifw/kernel -Ifw/codecs -Ifw/net -I$(BUILD_DIR) -Wl,-T,fw/net_app/net_app.ld \
-		$(NET_FW_SRCS) -o $(BUILD_DIR)/net_app.elf
-	$(RV_OBJCOPY) -O binary $(BUILD_DIR)/net_app.elf $(BUILD_DIR)/net_app.bin
+	$(call build_net_fw,net_app,$(BUILD_DIR)/net_objs,)
 	$(RV_SIZE) $(BUILD_DIR)/net_app.elf
 	$(PYTHON) tools/pack_fw.py $(BUILD_DIR)/net_app.bin -o $(BUILD_DIR)/net_app.ptfw
-	$(RV_GCC) $(RV_ARCH) -O2 -Wall -Werror -ffreestanding -nostdlib -DSIM_M5B_SELFTEST $(PT_FW_DEFS) $(LFS_DEFS) \
-		-Ifw/boot -Ifw/drivers -Ifw/third_party/littlefs -Ifw/kernel -Ifw/codecs -Ifw/net -I$(BUILD_DIR) -Wl,-T,fw/net_app/net_app.ld \
-		$(NET_FW_SRCS) -o $(BUILD_DIR)/net_app_sim.elf
-	$(RV_OBJCOPY) -O binary $(BUILD_DIR)/net_app_sim.elf $(BUILD_DIR)/net_app_sim.bin
+	$(call build_net_fw,net_app_sim,$(BUILD_DIR)/net_sim_objs,-DSIM_M5B_SELFTEST)
 	$(PYTHON) tools/pack_fw.py $(BUILD_DIR)/net_app_sim.bin -o $(BUILD_DIR)/net_app_sim.ptfw \
 		--flash-hex $(BUILD_DIR)/flash_sim_m5b.hex
 
 fw-net-m15-sim: fw-boot fw-net
-	$(RV_GCC) $(RV_ARCH) -O2 -Wall -Werror -ffreestanding -nostdlib -DSIM_M4_SELFTEST -DSIM_M5B_SELFTEST -DSIM_M15_USB $(PT_FW_DEFS) $(LFS_DEFS) \
-		-Ifw/boot -Ifw/drivers -Ifw/third_party/littlefs -Ifw/kernel -Ifw/codecs -Ifw/net -I$(BUILD_DIR) -Wl,-T,fw/net_app/net_app.ld \
-		$(NET_FW_SRCS) -o $(BUILD_DIR)/net_app_m15_sim.elf
-	$(RV_OBJCOPY) -O binary $(BUILD_DIR)/net_app_m15_sim.elf $(BUILD_DIR)/net_app_m15_sim.bin
+	$(call build_net_fw,net_app_m15_sim,$(BUILD_DIR)/net_m15_objs,-DSIM_M4_SELFTEST -DSIM_M5B_SELFTEST -DSIM_M15_USB)
 	$(PYTHON) tools/pack_fw.py $(BUILD_DIR)/net_app_m15_sim.bin -o $(BUILD_DIR)/net_app_m15_sim.ptfw \
 		--flash-hex $(BUILD_DIR)/flash_sim_m15.hex
+
+fw-net-m17-sim: fw-boot fw-net
+	$(call build_net_fw,net_app_m17_sim,$(BUILD_DIR)/net_m17_objs,-DSIM_M4_SELFTEST -DSIM_M5B_SELFTEST -DSIM_M15_USB -DSIM_M17_FAST_BANNER)
+	$(PYTHON) tools/pack_fw.py $(BUILD_DIR)/net_app_m17_sim.bin -o $(BUILD_DIR)/net_app_m17_sim.ptfw \
+		--flash-hex $(BUILD_DIR)/flash_sim_m17.hex
 
 test-m15-verilator: fw-boot fw-modules fw-net-m15-sim
 	$(PYTHON) tools/mk_test_fat32_m15.py -o $(BUILD_DIR)/test_usb_m15.img --build-dir $(BUILD_DIR)
@@ -680,7 +693,7 @@ test-hid-unit: $(BUILD_DIR)
 		-o $(BUILD_DIR)/test_hid_unit
 	$(HOST_SAN_ENV) $(BUILD_DIR)/test_hid_unit
 
-test-host-san: test-m3-codecs test-m5b-unit test-m6-unit test-m9-unit test-m10-unit test-m11-unit test-m12a-unit test-m12b-unit test-m12c-unit test-m13-unit test-m14-unit test-m15-unit test-m16-unit test-img-unit test-hid-unit
+test-host-san: test-m3-codecs test-m5b-unit test-m6-unit test-m9-unit test-m10-unit test-m11-unit test-m12a-unit test-m12b-unit test-m12c-unit test-m13-unit test-m14-unit test-m15-unit test-m16-unit test-m17-unit test-img-unit test-hid-unit
 
 test-m14-unit: $(BUILD_DIR)
 	gcc -std=gnu11 -O2 -Wall -Werror $(HOST_SAN_FLAGS) -DPMOD_HOST_TEST $(LFS_DEFS) -Ifw/kernel -Ifw/drivers -Ifw/third_party/littlefs \
@@ -725,6 +738,24 @@ test-m16-verilator: fw-boot fw-modules fw-net-m15-sim
 		sim/verilator/tb_soc_m16.cpp \
 		--Mdir $(BUILD_DIR)/obj_m16 -o tb_soc_m16
 	$(BUILD_DIR)/obj_m16/tb_soc_m16
+
+test-m17-unit: $(BUILD_DIR)
+	gcc -std=gnu11 -O2 -Wall -Werror $(HOST_SAN_FLAGS) -DCLOCK_HOST_TEST -DSPI_FLASH_HOST_MOCK -Ifw/boot -Ifw/drivers -Ifw/net -Ifw/third_party/littlefs \
+		tools/test_m17_unit.c fw/net/clock_cron.c fw/drivers/spi_flash.c \
+		-o $(BUILD_DIR)/test_m17_unit
+	$(HOST_SAN_ENV) $(BUILD_DIR)/test_m17_unit
+
+test-m17-verilator: fw-boot fw-modules fw-net-m17-sim
+	$(PYTHON) tools/mk_test_fat32_m16.py -o $(BUILD_DIR)/test_usb_m17.img --build-dir $(BUILD_DIR)
+	$(VERILATOR) --cc --exe --build -j 4 -Wall -Wno-fatal \
+		-DSIMULATION $(HAZARD3_INC) \
+		--top-module soc_sim_top \
+		-GFLASH_INIT_HEX=\"build/flash_sim_m17.hex\" \
+		sim/verilator/soc_sim_top.v $(SOC_RTL_SRCS) $(LPDDR_SRCS) \
+		sim/models/lpddr_model.v sim/models/m25p80_model.v \
+		sim/verilator/tb_soc_m17.cpp \
+		--Mdir $(BUILD_DIR)/obj_m17 -o tb_soc_m17
+	$(BUILD_DIR)/obj_m17/tb_soc_m17
 
 test-m13-unit: $(BUILD_DIR)
 	$(PYTHON) tools/mk_test_vorbis.py -o $(BUILD_DIR)/test_vorbis_clips.h
@@ -904,8 +935,8 @@ test-all: check-licenses rv32-check test-host-san test-flash-tools \
           test-m6-verilator test-m7-rtl test-m7-verilator \
           test-m9-verilator test-m10-verilator test-m11-verilator \
           test-m12a-verilator test-m12b-verilator test-m12c-verilator \
-          test-m13-verilator test-m14-verilator test-m15-verilator test-m16-verilator
-	@echo "=== ALL PANOTUNE M0-M16 REGRESSION TESTS PASSED ==="
+          test-m13-verilator test-m14-verilator test-m15-verilator test-m16-verilator test-m17-verilator
+	@echo "=== ALL PANOTUNE M0-M17 REGRESSION TESTS PASSED ==="
 
 soc-prog:
 	$(OPENFPGALOADER) -c $(CABLE) $(BUILD_DIR)/panotune_top_jtag.bit

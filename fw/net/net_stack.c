@@ -1056,22 +1056,15 @@ int net_parse_ipv4(const char *s, uint32_t *ip_out)
     return 0;
 }
 
-int net_dns_resolve(const char *host, uint32_t *ip_out, uint32_t timeout_ms)
+static int dns_send_query(const char *host, uint16_t id, uint16_t src_p)
 {
-    if (!host || !ip_out)
-        return -1;
-    if (net_parse_ipv4(host, ip_out) == 0)
-        return 0;
     uint32_t srv = g_dns ? g_dns : g_gw;
-    if (srv == 0u || g_ip == 0u)
+    if (!host || !*host || srv == 0u || g_ip == 0u)
         return -1;
 
     uint8_t q[280];
     mem_set(q, 0u, sizeof(q));
-    g_dns_id++;
-    g_dns_pending = 1;
-    g_dns_ans_ip  = 0u;
-    wr16be(q + 0, g_dns_id);
+    wr16be(q + 0, id);
     wr16be(q + 2, 0x0100u); // RD=1
     wr16be(q + 4, 1u);
 
@@ -1091,9 +1084,66 @@ int net_dns_resolve(const char *host, uint32_t *ip_out, uint32_t timeout_ms)
     wr16be(q + o, 1u); o += 2u; // QTYPE A
     wr16be(q + o, 1u); o += 2u; // QCLASS IN
 
-    uint16_t src_p = (uint16_t)(54000u + (g_dns_id & 0x0FFFu));
-    (void)net_udp_send(srv, src_p, DNS_PORT, q, o);
+    return net_udp_send(srv, src_p, DNS_PORT, q, o);
+}
 
+int net_dns_start(const char *host, uint32_t *ip_immediate)
+{
+    if (!host || !*host)
+        return -1;
+    uint32_t ip = 0u;
+    if (net_parse_ipv4(host, &ip) == 0) {
+        if (ip_immediate)
+            *ip_immediate = ip;
+        return 1;
+    }
+    uint32_t srv = g_dns ? g_dns : g_gw;
+    if (srv == 0u || g_ip == 0u)
+        return -1;
+    g_dns_id++;
+    g_dns_pending = 1;
+    g_dns_ans_ip  = 0u;
+    uint16_t src_p = (uint16_t)(54000u + (g_dns_id & 0x0FFFu));
+    if (dns_send_query(host, g_dns_id, src_p) != 0) {
+        g_dns_pending = 0;
+        return -1;
+    }
+    return 0;
+}
+
+int net_dns_poll(uint32_t *ip_out)
+{
+    if (!g_dns_pending && g_dns_ans_ip != 0u) {
+        if (ip_out)
+            *ip_out = g_dns_ans_ip;
+        g_dns_ans_ip = 0u;
+        return 1;
+    }
+    if (g_dns_pending)
+        return 0;
+    return -1;
+}
+
+void net_dns_cancel(void)
+{
+    g_dns_pending = 0;
+    g_dns_ans_ip  = 0u;
+}
+
+int net_dns_resolve(const char *host, uint32_t *ip_out, uint32_t timeout_ms)
+{
+    if (!host || !ip_out)
+        return -1;
+    uint32_t ip = 0u;
+    int st = net_dns_start(host, &ip);
+    if (st < 0)
+        return -1;
+    if (st > 0) {
+        *ip_out = ip;
+        return 0;
+    }
+
+    uint16_t src_p = (uint16_t)(54000u + (g_dns_id & 0x0FFFu));
     uint32_t deadline = net_now_ms() + timeout_ms;
     uint32_t retry    = net_now_ms() + 300u;
     while (g_dns_pending) {
@@ -1102,15 +1152,15 @@ int net_dns_resolve(const char *host, uint32_t *ip_out, uint32_t timeout_ms)
         if ((int32_t)(now - deadline) >= 0)
             break;
         if ((int32_t)(now - retry) >= 0) {
-            (void)net_udp_send(srv, src_p, DNS_PORT, q, o);
+            (void)dns_send_query(host, g_dns_id, src_p);
             retry = now + 300u;
         }
     }
-    if (!g_dns_pending && g_dns_ans_ip != 0u) {
-        *ip_out = g_dns_ans_ip;
+    if (net_dns_poll(&ip) > 0) {
+        *ip_out = ip;
         return 0;
     }
-    g_dns_pending = 0;
+    net_dns_cancel();
     return -1;
 }
 

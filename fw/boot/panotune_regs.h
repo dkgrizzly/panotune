@@ -227,15 +227,18 @@
 #define PTCF_V3_SIZE      180u
 #define PTCF_V4_SIZE      192u
 #define PTCF_V5_SIZE      208u
+#define PTCF_V6_SIZE      220u
 #define PTCF_EXT_MAGIC    0x32585450u
 #define PTCF_EXT3_MAGIC   0x33585450u
 #define PTCF_EXT4_MAGIC   0x34585450u
 #define PTCF_EXT5_MAGIC   0x35585450u
 #define PTCF_EXT6_MAGIC   0x36585450u
+#define PTCF_EXT7_MAGIC   0x37585450u
 #define PTCF_EXT_F_LED    (1u << 0)
 #define LED_STATE_COUNT   6u
 #define PTCF_DEV_NAME_MAX 48u
 #define PTCF_HOST_NAME_MAX 32u
+#define PTCF_NTP_SRV_MAX  64u
 
 #define BOOT_INFO_MAGIC   0x49425450u
 #define BOOT_INFO_VERSION 1u
@@ -298,6 +301,16 @@ typedef struct __attribute__((packed)) {
     uint8_t         vga_ui_theme; /* 0 = PanoTune Default, 1 = Cable Music, 2 = Green Phosphor, 3 = Gas Plasma */
     uint8_t         ext6_rsv[3];
     uint32_t        ext6_crc32;
+    uint32_t        ext7_magic;                   /* "PTX7" */
+    uint8_t         ntp_enabled;                  /* 0 = disabled (default), 1 = daily auto-sync */
+    uint8_t         ntp_hour;                     /* 0..23 UTC */
+    uint8_t         ntp_minute;                   /* 0..59 UTC */
+    uint8_t         vga_clock_en;                 /* 0 = off, 1 = show clock on VGA when USB & Net hidden */
+    uint8_t         vga_clock_24h;                /* 0 = 12h AM/PM, 1 = 24h */
+    uint8_t         ext7_rsv0;                    /* 0 */
+    int16_t         tz_offset_min;                /* -720..+840 minutes from UTC */
+    char            ntp_server[PTCF_NTP_SRV_MAX]; /* default "pool.ntp.org" */
+    uint32_t        ext7_crc32;
 } panotune_cfg_t;
 
 typedef struct __attribute__((packed)) {

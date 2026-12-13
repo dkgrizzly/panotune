@@ -79,6 +79,7 @@ typedef struct {
     uint8_t     show_net_info;
     uint8_t     show_usb_info;
     uint32_t    uptime_s;
+    const char *clock_str;
 } vga_ui_state_t;
 
 void vga_init(void);
