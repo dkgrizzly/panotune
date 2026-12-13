@@ -576,6 +576,10 @@ int main(int argc, char **argv)
         S_DHCP,
         S_FLASH_INFO_USB,
         S_SYNC_USB,
+        S_SPIFS_LIST_WHILE_USB,
+        S_SPIFS_MKDIR,
+        S_SPIFS_LIST_ROOT,
+        S_SPIFS_DELETE,
         S_RESCAN_FALLBACK,
         S_LIST_SSL,
         S_FMT_REJECT,
@@ -700,6 +704,38 @@ int main(int argc, char **argv)
                 r.find("\"files_copied\":4") == std::string::npos ||
                 r.find("\"ssl_present\":true") == std::string::npos) {
                 std::fprintf(stderr, "FAIL sync_from_usb: %s\n", r.c_str()); delete top; return 1;
+            }
+            st = S_SPIFS_LIST_WHILE_USB;
+            send_http_req("GET /api/flash/fs/files?path=/pmods HTTP/1.0\r\n\r\n");
+        } else if (st == S_SPIFS_LIST_WHILE_USB && !http_cli.active) {
+            std::string r(http_cli.rx.begin(), http_cli.rx.end());
+            if (r.find("\"mounted\":true") == std::string::npos ||
+                r.find("icecast.pmod") == std::string::npos ||
+                r.find("snapcast.pmod") == std::string::npos) {
+                std::fprintf(stderr, "FAIL spifs list while USB mounted: %s\n", r.c_str()); delete top; return 1;
+            }
+            st = S_SPIFS_MKDIR;
+            std::string jb = "{\"path\":\"/custom\"}";
+            send_http_req("POST /api/flash/fs/mkdir HTTP/1.0\r\nContent-Length: " + std::to_string(jb.size()) + "\r\n\r\n" + jb);
+        } else if (st == S_SPIFS_MKDIR && !http_cli.active) {
+            std::string r(http_cli.rx.begin(), http_cli.rx.end());
+            if (r.find("\"ok\":true") == std::string::npos) {
+                std::fprintf(stderr, "FAIL spifs mkdir: %s\n", r.c_str()); delete top; return 1;
+            }
+            st = S_SPIFS_LIST_ROOT;
+            send_http_req("GET /api/flash/fs/files?path=/ HTTP/1.0\r\n\r\n");
+        } else if (st == S_SPIFS_LIST_ROOT && !http_cli.active) {
+            std::string r(http_cli.rx.begin(), http_cli.rx.end());
+            if (r.find("\"name\":\"custom\"") == std::string::npos) {
+                std::fprintf(stderr, "FAIL spifs list root custom: %s\n", r.c_str()); delete top; return 1;
+            }
+            st = S_SPIFS_DELETE;
+            std::string jb = "{\"path\":\"/custom\"}";
+            send_http_req("POST /api/flash/fs/delete HTTP/1.0\r\nContent-Length: " + std::to_string(jb.size()) + "\r\n\r\n" + jb);
+        } else if (st == S_SPIFS_DELETE && !http_cli.active) {
+            std::string r(http_cli.rx.begin(), http_cli.rx.end());
+            if (r.find("\"ok\":true") == std::string::npos) {
+                std::fprintf(stderr, "FAIL spifs delete: %s\n", r.c_str()); delete top; return 1;
             }
             hub2513.attached = false;
             usb_bus.port_status[1] = 0x00010500u;

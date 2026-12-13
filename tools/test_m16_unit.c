@@ -250,6 +250,14 @@ static int dummy_play_local(const char *p, const char *t, void *u) { (void)p; (v
 static int dummy_play_http(const char *p, const char *t, void *u) { (void)p; (void)t; (void)u; return 0; }
 static void dummy_stop(void *u) { (void)u; }
 
+static int count_spifs_cb(const vfs_dirent_t *ent, void *user)
+{
+    (void)ent;
+    int *cnt = (int *)user;
+    (*cnt)++;
+    return 0;
+}
+
 int main(void)
 {
     ram_disk_t disk;
@@ -417,6 +425,20 @@ int main(void)
     usb_fs.mounted = 1u;
     vfs_refresh_active(&vfs2);
     assert(vfs2.active_backend == VFS_USB);
+
+    /* 6. Direct SPIFS APIs operate on SPI flash even while USB is active primary */
+    assert(vfs_spi_mkdir(&vfs2, "/direct_dir") == 0);
+    assert(vfs_spi_mkdir(&vfs2, "/..") < 0);
+    vfs_file_t spf;
+    assert(vfs_spi_create(&vfs2, "/direct_dir/note.txt", &spf) == 0);
+    assert(vfs_write(&vfs2, &spf, "SPI", 3u) == 3);
+    assert(vfs_close(&vfs2, &spf) == 0);
+    int spi_cnt = 0;
+    assert(vfs_spi_list_dir(&vfs2, "/direct_dir", count_spifs_cb, &spi_cnt) == 1 && spi_cnt == 1);
+    assert(fat32_list_dir(&usb_fs, "/direct_dir", NULL, NULL) < 0); /* USB untouched */
+    assert(vfs_spi_delete_recursive(&vfs2, "/direct_dir") == 0);
+    spi_cnt = 0;
+    assert(vfs_spi_list_dir(&vfs2, "/direct_dir", count_spifs_cb, &spi_cnt) < 0);
 
     free(nor.mem);
     free(disk.img);

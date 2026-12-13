@@ -1341,6 +1341,21 @@ static void build_child_path(char *out, uint32_t max_len, const char *dir_path, 
     (void)jstr(out, p, max_len, name);
 }
 
+static int path_has_dotdot(const char *p)
+{
+    if (!p)
+        return 1;
+    while (*p) {
+        while (*p == '/') p++;
+        if (!*p) break;
+        const char *seg = p;
+        while (*p && *p != '/') p++;
+        if ((p - seg) == 2 && seg[0] == '.' && seg[1] == '.')
+            return 1;
+    }
+    return 0;
+}
+
 static int usb_json_list_cb(const vfs_dirent_t *ent, void *user)
 {
     usb_json_ctx_t *jc = (usb_json_ctx_t *)user;
@@ -2968,6 +2983,87 @@ static int handle_api(const char *method, const char *path, const char *query,
         return (int)jstr(json_out, p, max_json, "}");
     }
 
+    if (str_eq(method, "GET") && str_eq(path, "/api/flash/fs/files")) {
+        char dir_path[128] = "/";
+        if (http_query_get_param(query, "path", dir_path, sizeof(dir_path)) <= 0) {
+            dir_path[0] = '/';
+            dir_path[1] = 0;
+        }
+        if (dir_path[0] != '/' || path_has_dotdot(dir_path)) {
+            *status_code_out = 400;
+            return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"bad_path\"}");
+        }
+        uint32_t sp_tot = 0u, sp_used = 0u, sp_free = 0u;
+        (void)vfs_spi_stats(&g_vfs, &sp_tot, &sp_used, &sp_free);
+        uint32_t p = jstr(json_out, 0u, max_json, "{\"ok\":true,\"supported\":");
+        p = jstr(json_out, p, max_json, g_vfs.spi_present ? "true" : "false");
+        p = jstr(json_out, p, max_json, ",\"mounted\":");
+        p = jstr(json_out, p, max_json, g_vfs.spi_mounted ? "true" : "false");
+        p = jstr(json_out, p, max_json, ",\"path\":\"");
+        p = jesc(json_out, p, max_json, dir_path);
+        p = jstr(json_out, p, max_json, "\",\"total\":");
+        p = ji32(json_out, p, max_json, (int32_t)sp_tot);
+        p = jstr(json_out, p, max_json, ",\"used\":");
+        p = ji32(json_out, p, max_json, (int32_t)sp_used);
+        p = jstr(json_out, p, max_json, ",\"free\":");
+        p = ji32(json_out, p, max_json, (int32_t)sp_free);
+        p = jstr(json_out, p, max_json, ",\"entries\":[");
+        if (g_vfs.spi_mounted) {
+            usb_json_ctx_t jc = { json_out, p, max_json - 32u, dir_path, 1, 1 };
+            (void)vfs_spi_list_dir(&g_vfs, dir_path, usb_json_list_cb, &jc);
+            p = jc.pos;
+        }
+        return (int)jstr(json_out, p, max_json, "]}");
+    }
+
+    if (str_eq(method, "POST") && str_eq(path, "/api/flash/fs/mkdir")) {
+        char tpath[160] = "";
+        if (http_json_get_str(jb, "path", tpath, sizeof(tpath)) <= 1 ||
+            tpath[0] != '/' || str_eq(tpath, "/") || path_has_dotdot(tpath)) {
+            *status_code_out = 400;
+            return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"bad_path\"}");
+        }
+        if (!g_vfs.spi_mounted) {
+            *status_code_out = 400;
+            return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"spifs_unavailable\"}");
+        }
+        int rc = vfs_spi_mkdir(&g_vfs, tpath);
+        if (rc != 0) {
+            *status_code_out = 400;
+            uint32_t p = jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"mkdir_failed\",\"rc\":");
+            p = ji32(json_out, p, max_json, rc);
+            return (int)jstr(json_out, p, max_json, "}");
+        }
+        uint32_t p = jstr(json_out, 0u, max_json, "{\"ok\":true,\"path\":\"");
+        p = jesc(json_out, p, max_json, tpath);
+        return (int)jstr(json_out, p, max_json, "\"}");
+    }
+
+    if (str_eq(method, "POST") && str_eq(path, "/api/flash/fs/delete")) {
+        char tpath[160] = "";
+        if (http_json_get_str(jb, "path", tpath, sizeof(tpath)) <= 1 ||
+            tpath[0] != '/' || str_eq(tpath, "/") || path_has_dotdot(tpath)) {
+            *status_code_out = 400;
+            return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"bad_path\"}");
+        }
+        if (!g_vfs.spi_mounted) {
+            *status_code_out = 400;
+            return (int)jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"spifs_unavailable\"}");
+        }
+        if (g_usb_playing && g_usb_file.open && g_usb_file.is_lfs)
+            stop_active_streams();
+        int rc = vfs_spi_delete_recursive(&g_vfs, tpath);
+        if (rc != 0) {
+            *status_code_out = 400;
+            uint32_t p = jstr(json_out, 0u, max_json, "{\"ok\":false,\"error\":\"delete_failed\",\"rc\":");
+            p = ji32(json_out, p, max_json, rc);
+            return (int)jstr(json_out, p, max_json, "}");
+        }
+        uint32_t p = jstr(json_out, 0u, max_json, "{\"ok\":true,\"path\":\"");
+        p = jesc(json_out, p, max_json, tpath);
+        return (int)jstr(json_out, p, max_json, "\"}");
+    }
+
     if (str_eq(method, "POST") && str_eq(path, "/api/flash/fs/format")) {
         int32_t cfm_i = 0;
         int cfm = (http_json_get_int(jb, "confirm", &cfm_i) == 0 && cfm_i == 1);
@@ -3444,6 +3540,9 @@ static void ws_abort_cleanup(void)
     if (g_up_kind == 1 && vfs_is_mounted(&g_vfs)) {
         (void)vfs_close(&g_vfs, &g_up_file);
         (void)vfs_delete_recursive(&g_vfs, g_up_path);
+    } else if (g_up_kind == 3 && g_vfs.spi_mounted) {
+        (void)vfs_close(&g_vfs, &g_up_file);
+        (void)vfs_spi_delete_recursive(&g_vfs, g_up_path);
     }
     g_up_active    = 0;
     g_up_kind      = 0;
@@ -3457,7 +3556,7 @@ static void ws_finalize_upload(void)
 {
     char msg[256];
     int conn = g_up_conn;
-    if (g_up_kind == 1) {
+    if (g_up_kind == 1 || g_up_kind == 3) {
         if (vfs_close(&g_vfs, &g_up_file) != 0) {
             ws_abort_cleanup();
             ws_send_err(conn, "close_failed");
@@ -3534,6 +3633,24 @@ static void ws_on_frame(int conn_id, uint8_t opcode, const uint8_t *payload, uin
                     return;
                 }
                 g_up_kind   = 2;
+                g_up_active = 1;
+            } else if (str_eq(kind, "spifs")) {
+                char upath[160] = "";
+                if (http_json_get_str(jb, "path", upath, sizeof(upath)) <= 1 ||
+                    upath[0] != '/' || str_eq(upath, "/") || path_has_dotdot(upath)) {
+                    ws_send_err(conn_id, "bad_path");
+                    return;
+                }
+                if (!g_vfs.spi_mounted) {
+                    ws_send_err(conn_id, "spifs_unavailable");
+                    return;
+                }
+                (void)jstr(g_up_path, 0u, sizeof(g_up_path), upath);
+                if (vfs_spi_create(&g_vfs, g_up_path, &g_up_file) != 0) {
+                    ws_send_err(conn_id, "create_failed");
+                    return;
+                }
+                g_up_kind   = 3;
                 g_up_active = 1;
             } else {
                 char upath[160] = "";
@@ -3623,8 +3740,9 @@ static int upload_service_pump(void)
         uint32_t cap  = (st == STREAM_PLAYING) ? 512u : 4096u;
         uint32_t take = (rem < cap) ? rem : cap;
 
-        if (g_up_kind == 1) {
-            if (!vfs_is_mounted(&g_vfs) || vfs_write(&g_vfs, &g_up_file, g_up_buf + g_up_pend_off, take) < 0) {
+        if (g_up_kind == 1 || g_up_kind == 3) {
+            int mounted_ok = (g_up_kind == 1) ? vfs_is_mounted(&g_vfs) : (g_vfs.spi_mounted ? 1 : 0);
+            if (!mounted_ok || vfs_write(&g_vfs, &g_up_file, g_up_buf + g_up_pend_off, take) < 0) {
                 int conn = g_up_conn;
                 ws_abort_cleanup();
                 ws_send_err(conn, "write_failed");

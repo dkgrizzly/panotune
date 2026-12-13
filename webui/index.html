@@ -34,8 +34,10 @@ body{margin:0;background:var(--bg);color:var(--fg);padding:16px}
 .wrap.pg-pl #c-pl-list{grid-column:1;grid-row:2}
 .wrap.pg-pl #c-pl-edit{grid-column:2 / span 2;grid-row:1 / span 2}
 .wrap.pg-diag #c-diag{grid-column:1 / -1}
-.wrap.pg-fac #c-fac{grid-column:1}
-.wrap.pg-fac #c-fac-flash{grid-column:2 / span 2}
+.wrap.pg-fac{grid-template-rows:max-content 1fr}
+.wrap.pg-fac #c-fac{grid-column:1;grid-row:1 / span 2}
+.wrap.pg-fac #c-fac-flash{grid-column:2 / span 2;grid-row:1}
+.wrap.pg-fac #c-fac-files{grid-column:2 / span 2;grid-row:2}
 @media (max-width:899px){
   .wrap,.wrap.pg-main,.wrap.pg-cfg,.wrap.pg-cfg.no-net,.wrap.pg-files,.wrap.pg-pl,.wrap.pg-diag,.wrap.pg-fac{grid-template-columns:1fr;grid-template-rows:auto}
   .wrap.pg-main>.card,.wrap.pg-cfg>.card,.wrap.pg-files>.card,.wrap.pg-pl>.card,.wrap.pg-diag>.card,.wrap.pg-fac>.card,.span2{grid-column:auto;grid-row:auto}
@@ -53,6 +55,9 @@ body{margin:0;background:var(--bg);color:var(--fg);padding:16px}
   .wrap.pg-pl #c-now{order:1}
   .wrap.pg-pl #c-pl-list{order:2}
   .wrap.pg-pl #c-pl-edit{order:3}
+  .wrap.pg-fac #c-fac{order:1}
+  .wrap.pg-fac #c-fac-flash{order:2}
+  .wrap.pg-fac #c-fac-files{order:3}
 }
 header{max-width:960px;margin:0 auto 14px;display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:10px}
 h1{font-size:1.25rem;margin:0;color:var(--acc);display:flex;align-items:center;gap:6px}
@@ -503,6 +508,27 @@ nav a.act{color:var(--fg);background:#1e293b;border-color:var(--bd)}
     <div id="facfsmsg" class="meta"></div>
   </section>
 
+  <section id="c-fac-files" class="card span2 hd">
+    <h2>SPI Flash Files</h2>
+    <div id="spifsstat" class="meta"></div>
+    <div class="row">
+      <button id="spifsup" onclick="upSpiFs()">Up</button>
+      <button onclick="loadSpiFs()">Refresh</button>
+      <button id="spifsdirbtn" onclick="mkdirSpiFs()">+ Folder</button>
+      <span id="spifspath" class="pill">/</span>
+    </div>
+    <label>Upload to Current Flash Folder
+      <input id="spifsfile" type="file" multiple>
+    </label>
+    <div class="row">
+      <button class="pri" id="spifsupbtn" onclick="uploadSpiFs()">Upload</button>
+      <button id="spifscanbtn" class="hd" onclick="cancelUp()">Cancel</button>
+    </div>
+    <div class="row"><div class="bar"><div id="spifsupbar" class="fill"></div></div></div>
+    <div id="spifsupstat" class="meta"></div>
+    <ul id="spifslist"></ul>
+  </section>
+
   <section id="c-lightshow" class="card hd" style="grid-column:1 / -1">
     <h2>LED Lightshow State Mapping</h2>
     <div id="ls-info" class="meta"></div>
@@ -537,7 +563,7 @@ nav a.act{color:var(--fg);background:#1e293b;border-color:var(--bd)}
 </div>
 <script>
 const g=id=>document.getElementById(id);
-let muted=0,userForceMono=false,hpDetected=false,usbPath='/media',delTarget=null,activeWs=null,upCancel=false,upBusy=false,audTmr=null,audHold=0,artRev=-1,artBusy=false,audioExts=['wav','pcm'];
+let muted=0,userForceMono=false,hpDetected=false,usbPath='/media',spiFsPath='/',delTarget=null,activeWs=null,upCancel=false,upBusy=false,audTmr=null,audHold=0,artRev=-1,artBusy=false,audioExts=['wav','pcm'];
 const usbSel=new Map();
 let usbCurAudio=[],plNames=[],curPl=null,lastSt={};
 const TRASH_SVG='<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4h6v2"/></svg>';
@@ -772,11 +798,12 @@ async function confirmDel(){
   g('delgo').disabled=true;g('delcan').disabled=true;g('delerr').textContent='Deleting...';
   const r=(delTarget.kind==='pl')
     ?await post('/api/playlists/delete',{name:delTarget.name})
-    :await post('/api/usb/delete',{path:delTarget.path});
+    :await post((delTarget.kind==='spifs')?'/api/flash/fs/delete':'/api/usb/delete',{path:delTarget.path});
   if(r.ok){
-    const wasPl=(delTarget.kind==='pl'),nm=delTarget.name;
+    const k=delTarget.kind,nm=delTarget.name;
     closeDel();
-    if(wasPl){if(curPl&&curPl.name===nm){curPl=null;renderPlEntries();}loadPlaylists();}
+    if(k==='pl'){if(curPl&&curPl.name===nm){curPl=null;renderPlEntries();}loadPlaylists();}
+    else if(k==='spifs'){loadSpiFs(spiFsPath);loadFlashInfo();}
     else loadUsb(usbPath,0);
   }else{
     g('delerr').textContent='Delete failed: '+(r.error||'err')+(r.rc!==undefined?' (rc='+r.rc+')':'');
@@ -1023,6 +1050,7 @@ async function syncFlashFs(){
     m.textContent='Copy failed: '+(r&&r.error?r.error:'err')+(r&&r.rc!==undefined?' (rc='+r.rc+')':'');
   }
   loadFlashInfo();
+  loadSpiFs(spiFsPath);
 }
 async function formatFlashFs(){
   if(!confirm('Format internal 3 MB SPI Flash filesystem (0x100000..0x3FFFFF)?\nThis erases all internal /pmods, /pmods-disabled, /ssl, /media, and /playlists. Gateware, firmware, and config sector are NOT affected.'))return;
@@ -1032,6 +1060,58 @@ async function formatFlashFs(){
   const r=await post('/api/flash/fs/format',{confirm:true});
   m.textContent=(r&&r.ok)?'Internal 3 MB SPI Flash filesystem formatted cleanly.':('Format failed: '+(r&&r.error?r.error:'err'));
   loadFlashInfo();
+  loadSpiFs('/');
+}
+async function loadSpiFs(path){
+  if(path)spiFsPath=path;
+  if(g('spifspath'))g('spifspath').textContent=spiFsPath;
+  const ul=g('spifslist');if(!ul)return;
+  ul.innerHTML='';
+  const d=await (await fetch('/api/flash/fs/files?path='+encodeURIComponent(spiFsPath))).json();
+  if(!d||!d.ok||!d.mounted){
+    g('spifsstat').textContent=(d&&!d.supported)?'Internal FS unavailable on 1 MB flash (4 MB SPI flash required)':'Internal SPI Flash FS not mounted';
+    if(g('spifsup'))g('spifsup').disabled=true;
+    if(g('spifsupbtn'))g('spifsupbtn').disabled=true;
+    if(g('spifsdirbtn'))g('spifsdirbtn').disabled=true;
+    ul.innerHTML='<li>Unavailable</li>';
+    return;
+  }
+  const usedK=Math.round((d.used||0)/1024),totK=Math.round((d.total||0)/1024);
+  g('spifsstat').textContent='Internal 3 MB LittleFS ('+usedK+' KB / '+totK+' KB used) — '+(d.path||'/');
+  if(g('spifsup'))g('spifsup').disabled=(spiFsPath==='/');
+  if(g('spifsupbtn'))g('spifsupbtn').disabled=false;
+  if(g('spifsdirbtn'))g('spifsdirbtn').disabled=false;
+  const ents=(d.entries||[]).slice().sort((a,b)=>(b.dir?1:0)-(a.dir?1:0)||a.name.localeCompare(b.name));
+  if(!ents.length){ul.innerHTML='<li>(empty directory)</li>';return;}
+  for(const e of ents){
+    const li=document.createElement('li');
+    const lbl=document.createElement('span');
+    lbl.textContent=e.dir?('[DIR] '+e.name):(e.name+' ('+fmtSz(e.size||0)+')');
+    const acts=document.createElement('span');acts.className='acts';
+    if(e.dir){const ob=document.createElement('button');ob.textContent='Open';ob.onclick=()=>loadSpiFs(e.path);acts.append(ob);}
+    const db=document.createElement('button');db.className='del';db.title='Delete';db.setAttribute('aria-label','Delete '+e.name);db.innerHTML=TRASH_SVG;
+    db.onclick=()=>askDel({kind:'spifs',dir:e.dir,path:e.path});
+    acts.append(db);
+    li.append(lbl,acts);ul.append(li);
+  }
+}
+function upSpiFs(){
+  if(spiFsPath==='/')return;
+  const pts=spiFsPath.split('/').filter(Boolean);pts.pop();
+  loadSpiFs('/'+pts.join('/'));
+}
+async function mkdirSpiFs(){
+  const nm=(prompt('New folder name inside '+spiFsPath+':')||'').trim().replace(/^\/+|\/+$/g,'');
+  if(!nm||nm.includes('..'))return;
+  const np=(spiFsPath==='/')?('/'+nm):(spiFsPath+'/'+nm);
+  const r=await post('/api/flash/fs/mkdir',{path:np});
+  if(r&&r.ok){loadSpiFs(spiFsPath);loadFlashInfo();}
+  else if(g('spifsupstat'))g('spifsupstat').textContent='Folder failed: '+(r&&r.error?r.error:'err');
+}
+function uploadSpiFs(){
+  const inp=g('spifsfile');
+  runUploadQueue('spifs',inp.files,f=>(spiFsPath==='/')?('/'+f.name):(spiFsPath+'/'+f.name),
+    'spifsupbtn','spifscanbtn','spifsupbar','spifsupstat',null,()=>{inp.value='';loadSpiFs(spiFsPath);loadFlashInfo();});
 }
 const LS_PRESET_LBL={off:'Off',solid:'Solid Color',breathe_slow:'Slow Breathing',breathe_fast:'Fast Breathing',plasma_slow:'Slow Plasma',plasma_fast:'Fast Plasma',candle:'Flickering Candle',blink_slow:'Slow Blink',blink_fast:'Fast Blink',vu_pulse:'Audio VU Pulse'};
 const LS_STATE_LBL={idle:'Idle',buffering:'Buffering',playing:'Playback',paused:'Paused',error:'Error',net_down:'Network Down'};
@@ -1366,9 +1446,10 @@ const show=ids=>ids.forEach(id=>g(id).classList.remove('hd'));
 fetch('/api/status').then(r=>r.json()).then(applyStatus).catch(()=>{});
 if(pg==='/factory'){
   g('wrap').classList.add('pg-fac');
-  show(['c-fac','c-fac-flash']);
+  show(['c-fac','c-fac-flash','c-fac-files']);
   loadCfg();
   loadFlashInfo();
+  loadSpiFs('/');
 }else if(pg==='/diag'){
   g('wrap').classList.add('pg-diag');
   show(['c-diag']);

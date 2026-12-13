@@ -152,6 +152,21 @@ static const char *norm_lfs_path(const char *path)
     return path;
 }
 
+static int v_has_dotdot(const char *p)
+{
+    if (!p)
+        return 1;
+    while (*p) {
+        while (*p == '/') p++;
+        if (!*p) break;
+        const char *seg = p;
+        while (*p && *p != '/') p++;
+        if ((p - seg) == 2 && seg[0] == '.' && seg[1] == '.')
+            return 1;
+    }
+    return 0;
+}
+
 uint32_t vfs_detect_flash_bytes(uint32_t rdid)
 {
     if (rdid == 0u || rdid == 0xFFFFFFu)
@@ -389,14 +404,10 @@ static int fat_list_wrap_cb(const fat32_dirent_t *ent, void *user)
     return w->cb(&ve, w->user);
 }
 
-int vfs_list_dir(vfs_fs_t *vfs, const char *path, vfs_dir_cb_t cb, void *user)
+int vfs_spi_list_dir(vfs_fs_t *vfs, const char *path, vfs_dir_cb_t cb, void *user)
 {
-    if (!vfs || !vfs->mounted || !cb)
+    if (!vfs || !vfs->spi_mounted || !cb || v_has_dotdot(path ? path : "/"))
         return -1;
-    if (vfs->active_backend == VFS_USB) {
-        fat_list_wrap_t w = { cb, user };
-        return fat32_list_dir(vfs->usb_fs, path, fat_list_wrap_cb, &w);
-    }
     lfs_dir_t dir;
     if (lfs_dir_open(&vfs->lfs, &dir, norm_lfs_path(path)) < 0)
         return -1;
@@ -422,6 +433,17 @@ int vfs_list_dir(vfs_fs_t *vfs, const char *path, vfs_dir_cb_t cb, void *user)
     }
     (void)lfs_dir_close(&vfs->lfs, &dir);
     return cnt;
+}
+
+int vfs_list_dir(vfs_fs_t *vfs, const char *path, vfs_dir_cb_t cb, void *user)
+{
+    if (!vfs || !vfs->mounted || !cb)
+        return -1;
+    if (vfs->active_backend == VFS_USB) {
+        fat_list_wrap_t w = { cb, user };
+        return fat32_list_dir(vfs->usb_fs, path, fat_list_wrap_cb, &w);
+    }
+    return vfs_spi_list_dir(vfs, path, cb, user);
 }
 
 int vfs_stat(vfs_fs_t *vfs, const char *path, uint8_t *is_dir_out, uint32_t *size_out)
@@ -513,12 +535,27 @@ int vfs_read(vfs_fs_t *vfs, vfs_file_t *file, void *dst, uint32_t len)
     return (int)n;
 }
 
+int vfs_spi_create(vfs_fs_t *vfs, const char *path, vfs_file_t *file)
+{
+    if (!vfs || !vfs->spi_mounted || !path || !path[0] || !file || v_eq(path, "/") || v_has_dotdot(path))
+        return -1;
+    v_zero(file, sizeof(*file));
+    if (lfs_open_with_cfg(&vfs->lfs, file, path, LFS_O_WRONLY | LFS_O_CREAT | LFS_O_TRUNC) < 0)
+        return -2;
+    file->is_lfs  = 1u;
+    file->open    = 1u;
+    file->writing = 1u;
+    file->size    = 0u;
+    file->pos     = 0u;
+    return 0;
+}
+
 int vfs_create(vfs_fs_t *vfs, const char *path, vfs_file_t *file)
 {
     if (!vfs || !vfs->mounted || !path || !file)
         return -1;
-    v_zero(file, sizeof(*file));
     if (vfs->active_backend == VFS_USB) {
+        v_zero(file, sizeof(*file));
         if (fat32_create(vfs->usb_fs, path, &file->fat) != 0)
             return -1;
         file->is_lfs  = 0u;
@@ -528,14 +565,7 @@ int vfs_create(vfs_fs_t *vfs, const char *path, vfs_file_t *file)
         file->pos     = 0u;
         return 0;
     }
-    if (lfs_open_with_cfg(&vfs->lfs, file, path, LFS_O_WRONLY | LFS_O_CREAT | LFS_O_TRUNC) < 0)
-        return -2;
-    file->is_lfs  = 1u;
-    file->open    = 1u;
-    file->writing = 1u;
-    file->size    = 0u;
-    file->pos     = 0u;
-    return 0;
+    return vfs_spi_create(vfs, path, file);
 }
 
 int vfs_write(vfs_fs_t *vfs, vfs_file_t *file, const void *src, uint32_t len)
@@ -617,13 +647,27 @@ static int lfs_remove_recursive(lfs_t *lfs, const char *path, int depth)
     return (lfs_remove(lfs, path) >= 0) ? 0 : -4;
 }
 
+int vfs_spi_delete_recursive(vfs_fs_t *vfs, const char *path)
+{
+    if (!vfs || !vfs->spi_mounted || !path || !path[0] || v_eq(path, "/") || v_has_dotdot(path))
+        return -1;
+    return lfs_remove_recursive(&vfs->lfs, path, 0);
+}
+
+int vfs_spi_mkdir(vfs_fs_t *vfs, const char *path)
+{
+    if (!vfs || !vfs->spi_mounted || !path || !path[0] || v_eq(path, "/") || v_has_dotdot(path))
+        return -1;
+    return lfs_mkdir_p(&vfs->lfs, path);
+}
+
 int vfs_delete_recursive(vfs_fs_t *vfs, const char *path)
 {
     if (!vfs || !vfs->mounted || !path || !path[0] || v_eq(path, "/"))
         return -1;
     if (vfs->active_backend == VFS_USB)
         return fat32_delete_recursive(vfs->usb_fs, path);
-    return lfs_remove_recursive(&vfs->lfs, path, 0);
+    return vfs_spi_delete_recursive(vfs, path);
 }
 
 int vfs_mkdir(vfs_fs_t *vfs, const char *path)
@@ -632,7 +676,7 @@ int vfs_mkdir(vfs_fs_t *vfs, const char *path)
         return -1;
     if (vfs->active_backend == VFS_USB)
         return fat32_mkdir(vfs->usb_fs, path);
-    return lfs_mkdir_p(&vfs->lfs, path);
+    return vfs_spi_mkdir(vfs, path);
 }
 
 int vfs_move(vfs_fs_t *vfs, const char *src_path, const char *dst_path)

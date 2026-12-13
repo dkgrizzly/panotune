@@ -95,6 +95,11 @@ int vfs_delete_recursive(vfs_fs_t *vfs, const char *path);
 int vfs_mkdir(vfs_fs_t *vfs, const char *path);
 int vfs_move(vfs_fs_t *vfs, const char *src_path, const char *dst_path);
 
+int vfs_spi_list_dir(vfs_fs_t *vfs, const char *path, vfs_dir_cb_t cb, void *user);
+int vfs_spi_create(vfs_fs_t *vfs, const char *path, vfs_file_t *file);
+int vfs_spi_mkdir(vfs_fs_t *vfs, const char *path);
+int vfs_spi_delete_recursive(vfs_fs_t *vfs, const char *path);
+
 int vfs_spi_sync_from_usb(vfs_fs_t *vfs, uint8_t *io_buf, uint32_t io_cap, vfs_sync_stats_t *stats_out);
 
 #endif

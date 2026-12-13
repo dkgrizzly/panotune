@@ -32,3 +32,4 @@
   - Displays detected JEDEC RDID, capacity (`1 MB` vs `4 MB`), status register, Gateware version (`REG_GW_VERSION` + `REG_GW_GIT_REV`), and Firmware version (`PT_FW_VERSION` + `PT_FW_GIT_REV`).
   - `Copy from USB` mirrors `/pmods`, `/pmods-disabled`, and `/ssl` from USB FAT32 to internal LittleFS (overwriting matching files and removing stale files inside those three directories).
   - `Format` requires explicit user confirmation before re-initializing the `0x100000..0x3FFFFF` LittleFS region.
+  - **Direct SPI Flash File Browser (`/factory`, `#c-fac-files`)**: `GET /api/flash/fs/files`, `POST /api/flash/fs/mkdir`, `POST /api/flash/fs/delete`, and WebSocket `/ws/upload` (`kind:"spifs"`) browse, create folders, upload multi-file queues, and delete files/folders directly on internal 3 MB LittleFS (`vfs_spi_list_dir`/`vfs_spi_create`/`vfs_spi_mkdir`/`vfs_spi_delete_recursive`) even when a USB drive is mounted as active primary storage.
