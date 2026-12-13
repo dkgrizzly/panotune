@@ -670,13 +670,13 @@ fw-modules: $(BUILD_DIR)
 		-c fw/modules/maxmod_pmod.c -o $(BUILD_DIR)/maxmod.o
 	@test -z "$$($(RV_PREFIX)nm -u $(BUILD_DIR)/maxmod.o)" || (echo "ERROR: Undefined symbols in maxmod.o:" && $(RV_PREFIX)nm -u $(BUILD_DIR)/maxmod.o && exit 1)
 	$(PYTHON) tools/pack_pmod.py $(BUILD_DIR)/maxmod.o -o $(BUILD_DIR)/maxmod.pmod
-	$(RV_GCC) $(RV_ARCH) -O2 -Wall -Werror -ffreestanding -nostdlib -fno-pic -mno-relax \
-		-fno-jump-tables -fno-asynchronous-unwind-tables -Ifw/kernel -Ifw/codecs \
+	$(RV_GCC) $(RV_ARCH) -O3 -Wall -Werror -ffreestanding -nostdlib -fno-builtin -fno-tree-loop-distribute-patterns \
+		-fno-pic -mno-relax -fno-jump-tables -fno-asynchronous-unwind-tables -Ifw/kernel -Ifw/codecs \
 		-c fw/modules/flac_pmod.c -o $(BUILD_DIR)/flac.o
 	@test -z "$$($(RV_PREFIX)nm -u $(BUILD_DIR)/flac.o)" || (echo "ERROR: Undefined symbols in flac.o:" && $(RV_PREFIX)nm -u $(BUILD_DIR)/flac.o && exit 1)
 	$(PYTHON) tools/pack_pmod.py $(BUILD_DIR)/flac.o -o $(BUILD_DIR)/flac.pmod
-	$(RV_GCC) $(RV_ARCH) -O2 -Wall -Werror -ffreestanding -nostdlib -fno-pic -mno-relax \
-		-fno-jump-tables -fno-asynchronous-unwind-tables -Ifw/kernel -Ifw/codecs \
+	$(RV_GCC) $(RV_ARCH) -O3 -Wall -Werror -ffreestanding -nostdlib -fno-builtin -fno-tree-loop-distribute-patterns \
+		-fno-pic -mno-relax -fno-jump-tables -fno-asynchronous-unwind-tables -Ifw/kernel -Ifw/codecs \
 		-c fw/modules/mp3_pmod.c -o $(BUILD_DIR)/mp3.o
 	@test -z "$$($(RV_PREFIX)nm -u $(BUILD_DIR)/mp3.o)" || (echo "ERROR: Undefined symbols in mp3.o:" && $(RV_PREFIX)nm -u $(BUILD_DIR)/mp3.o && exit 1)
 	$(PYTHON) tools/pack_pmod.py $(BUILD_DIR)/mp3.o -o $(BUILD_DIR)/mp3.pmod

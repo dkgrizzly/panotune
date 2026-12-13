@@ -791,7 +791,7 @@ int main(int argc, char **argv)
     std::string fw_sha = sha256_hex(srv_tls.ptfw_buf);
     std::string pmod_sha = sha256_hex(srv_tls.pmod_buf);
     std::string man_s = std::string("{") +
-        "\"schema_version\":1,\"target\":\"panologic-g1\",\"version\":\"0.8.1\",\"git_rev\":\"feedbeef\",\"dirty\":false," +
+        "\"schema_version\":1,\"target\":\"panologic-g1\",\"version\":\"99.0.0\",\"git_rev\":\"feedbeef\",\"dirty\":false," +
         "\"gateware\":{\"filename\":\"gateware.bin\",\"size\":0,\"crc32\":\"00000000\",\"sha256\":\"\",\"url\":\"https://radio.panotune.test/gateware.bin\"}," +
         "\"firmware\":{\"filename\":\"net_app.ptfw\",\"size\":" + std::to_string(srv_tls.ptfw_buf.size()) +
         ",\"crc32\":\"00000000\",\"sha256\":\"" + fw_sha + "\",\"url\":\"https://radio.panotune.test/net_app.ptfw\"}," +
@@ -1032,7 +1032,7 @@ int main(int argc, char **argv)
         } else if (st == S_OTA_CHECK && !http_cli.active && http_cli.peer_fin) {
             std::string rb(http_cli.rx.begin(), http_cli.rx.end());
             if (rb.find("\"update_available\":true") == std::string::npos ||
-                rb.find("\"remote_version\":\"0.8.1\"") == std::string::npos ||
+                rb.find("\"remote_version\":\"99.0.0\"") == std::string::npos ||
                 rb.find("\"fw_update\":true") == std::string::npos) {
                 std::fprintf(stderr, "FAIL POST /api/ota/check: %s\n", rb.c_str());
                 srv_tls.close_ssl(); SSL_CTX_free(sctx); delete top; return 1;

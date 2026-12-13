@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Loadable Clean-Room Fixed-Point RFC 9639 FLAC Codec Plugin (flac.pmod, M12a / REQ-AUD-006)
 
+#define PANOTUNE_PMOD 1
+
 #include "pmod_loader.h"
 #include "codec_flac.c"
 

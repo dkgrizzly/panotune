@@ -1390,7 +1390,12 @@ void vga_render_ui(const vga_ui_state_t *st)
             fb[r * VGA_COLS + c] = hdr_fill;
     }
     fb[4u * VGA_COLS + 3u] = vga_cell(C_TITLE, C_HDR_BG, 0u, VGA_GLYPH_NOTE);
-    fb_puts_fixed(fb, 4u, 5u,  "PanoTune", C_HDR_FG, C_HDR_BG, 8u);
+    if (st->show_dev_name && st->dev_name_str && st->dev_name_str[0]) {
+        uint32_t nw = st->show_net_info ? 12u : 32u;
+        fb_puts_fixed(fb, 4u, 5u, st->dev_name_str, C_HDR_FG, C_HDR_BG, nw);
+    } else {
+        fb_puts_fixed(fb, 4u, 5u, "PanoTune", C_HDR_FG, C_HDR_BG, 8u);
+    }
     if (st->show_net_info) {
         fb_puts_fixed(fb, 4u, 18u, "IP:", C_HDR_LBL, C_HDR_BG, 3u);
         fb_puts_fixed(fb, 4u, 21u, st->ip_str ? st->ip_str : "-", C_HDR_FG, C_HDR_BG, 15u);

@@ -78,6 +78,8 @@ typedef struct {
     int         usb_mounted;
     uint8_t     show_net_info;
     uint8_t     show_usb_info;
+    uint8_t     show_dev_name;
+    const char *dev_name_str;
     uint32_t    uptime_s;
     const char *clock_str;
 } vga_ui_state_t;

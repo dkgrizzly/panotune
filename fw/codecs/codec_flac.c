@@ -83,8 +83,16 @@ static const uint8_t g_clz8[256] = {
 
 static uint16_t crc16_update(uint16_t crc, const uint8_t *p, uint32_t n)
 {
-    for (uint32_t i = 0u; i < n; i++)
+    uint32_t i = 0u;
+    while (i + 4u <= n) {
         crc = (uint16_t)((crc << 8) ^ g_crc16_tab[((crc >> 8) ^ p[i]) & 0xFFu]);
+        crc = (uint16_t)((crc << 8) ^ g_crc16_tab[((crc >> 8) ^ p[i + 1u]) & 0xFFu]);
+        crc = (uint16_t)((crc << 8) ^ g_crc16_tab[((crc >> 8) ^ p[i + 2u]) & 0xFFu]);
+        crc = (uint16_t)((crc << 8) ^ g_crc16_tab[((crc >> 8) ^ p[i + 3u]) & 0xFFu]);
+        i += 4u;
+    }
+    while (i < n)
+        crc = (uint16_t)((crc << 8) ^ g_crc16_tab[((crc >> 8) ^ p[i++]) & 0xFFu]);
     return crc;
 }
 
@@ -406,7 +414,7 @@ static int decode_residual(bs_t *bs, int32_t *out, uint32_t blk_size, uint32_t o
     return 0;
 }
 
-static int decode_subframe(bs_t *bs, int32_t *out, uint32_t blk_size, int bps)
+static __attribute__((used, noinline)) int decode_subframe(bs_t *bs, int32_t *out, uint32_t blk_size, int bps)
 {
     uint32_t hdr = 0u;
     if (bs_read_u(bs, 8, &hdr) < 0 || (hdr & 0x80u) != 0u)
@@ -444,17 +452,27 @@ static int decode_subframe(bs_t *bs, int32_t *out, uint32_t blk_size, int bps)
         }
         if (decode_residual(bs, out, blk_size, order) < 0)
             return -8;
-        for (uint32_t i = order; i < blk_size; i++) {
-            int32_t p = 0;
-            switch (order) {
-                case 0u: p = 0; break;
-                case 1u: p = out[i - 1u]; break;
-                case 2u: p = 2 * out[i - 1u] - out[i - 2u]; break;
-                case 3u: p = 3 * (out[i - 1u] - out[i - 2u]) + out[i - 3u]; break;
-                case 4u: p = 4 * (out[i - 1u] + out[i - 3u]) - 6 * out[i - 2u] - out[i - 4u]; break;
-                default: break;
-            }
-            out[i] += p;
+        switch (order) {
+            case 0u:
+                break;
+            case 1u:
+                for (uint32_t i = 1u; i < blk_size; i++)
+                    out[i] += out[i - 1u];
+                break;
+            case 2u:
+                for (uint32_t i = 2u; i < blk_size; i++)
+                    out[i] += 2 * out[i - 1u] - out[i - 2u];
+                break;
+            case 3u:
+                for (uint32_t i = 3u; i < blk_size; i++)
+                    out[i] += 3 * (out[i - 1u] - out[i - 2u]) + out[i - 3u];
+                break;
+            case 4u:
+                for (uint32_t i = 4u; i < blk_size; i++)
+                    out[i] += 4 * (out[i - 1u] + out[i - 3u]) - 6 * out[i - 2u] - out[i - 4u];
+                break;
+            default:
+                break;
         }
     } else if (stype >= 32u) { // LPC
         uint32_t order = stype - 31u;
@@ -483,28 +501,100 @@ static int decode_subframe(bs_t *bs, int32_t *out, uint32_t blk_size, int bps)
         if ((bps <= 16 && prec <= 12 && order <= 16u) ||
             (bps <= 16 && prec == 13 && order <= 8u) ||
             (bps == 17 && prec <= 12 && order <= 15u)) {
-            for (uint32_t blk = order; blk < blk_size; ) {
-                uint32_t end = blk + 512u;
-                if (end > blk_size)
-                    end = blk_size;
-                for (uint32_t i = blk; i < end; i++) {
-                    int32_t sum = 0;
-                    uint32_t j = 0u;
-                    while (j + 4u <= order) {
-                        sum += coef[j] * out[i - 1u - j]
-                             + coef[j + 1u] * out[i - 2u - j]
-                             + coef[j + 2u] * out[i - 3u - j]
-                             + coef[j + 3u] * out[i - 4u - j];
-                        j += 4u;
+            if (order == 8u) {
+                int32_t c0 = coef[0], c1 = coef[1], c2 = coef[2], c3 = coef[3];
+                int32_t c4 = coef[4], c5 = coef[5], c6 = coef[6], c7 = coef[7];
+                for (uint32_t blk = 8u; blk < blk_size; ) {
+                    uint32_t end = blk + 512u;
+                    if (end > blk_size) end = blk_size;
+                    for (uint32_t i = blk; i < end; i++) {
+                        int32_t sum = c0 * out[i - 1u] + c1 * out[i - 2u]
+                                    + c2 * out[i - 3u] + c3 * out[i - 4u]
+                                    + c4 * out[i - 5u] + c5 * out[i - 6u]
+                                    + c6 * out[i - 7u] + c7 * out[i - 8u];
+                        out[i] += (sum >> shift);
                     }
-                    while (j < order) {
-                        sum += coef[j] * out[i - 1u - j];
-                        j++;
-                    }
-                    out[i] += (sum >> shift);
+                    flac_yield();
+                    blk = end;
                 }
-                flac_yield();
-                blk = end;
+            } else if (order == 10u) {
+                int32_t c0 = coef[0], c1 = coef[1], c2 = coef[2], c3 = coef[3], c4 = coef[4];
+                int32_t c5 = coef[5], c6 = coef[6], c7 = coef[7], c8 = coef[8], c9 = coef[9];
+                for (uint32_t blk = 10u; blk < blk_size; ) {
+                    uint32_t end = blk + 512u;
+                    if (end > blk_size) end = blk_size;
+                    for (uint32_t i = blk; i < end; i++) {
+                        int32_t sum = c0 * out[i - 1u] + c1 * out[i - 2u]
+                                    + c2 * out[i - 3u] + c3 * out[i - 4u]
+                                    + c4 * out[i - 5u] + c5 * out[i - 6u]
+                                    + c6 * out[i - 7u] + c7 * out[i - 8u]
+                                    + c8 * out[i - 9u] + c9 * out[i - 10u];
+                        out[i] += (sum >> shift);
+                    }
+                    flac_yield();
+                    blk = end;
+                }
+            } else if (order == 12u) {
+                int32_t c0 = coef[0], c1 = coef[1], c2 = coef[2], c3 = coef[3];
+                int32_t c4 = coef[4], c5 = coef[5], c6 = coef[6], c7 = coef[7];
+                int32_t c8 = coef[8], c9 = coef[9], c10 = coef[10], c11 = coef[11];
+                for (uint32_t blk = 12u; blk < blk_size; ) {
+                    uint32_t end = blk + 512u;
+                    if (end > blk_size) end = blk_size;
+                    for (uint32_t i = blk; i < end; i++) {
+                        int32_t sum = c0 * out[i - 1u]  + c1 * out[i - 2u]
+                                    + c2 * out[i - 3u]  + c3 * out[i - 4u]
+                                    + c4 * out[i - 5u]  + c5 * out[i - 6u]
+                                    + c6 * out[i - 7u]  + c7 * out[i - 8u]
+                                    + c8 * out[i - 9u]  + c9 * out[i - 10u]
+                                    + c10 * out[i - 11u] + c11 * out[i - 12u];
+                        out[i] += (sum >> shift);
+                    }
+                    flac_yield();
+                    blk = end;
+                }
+            } else if (order <= 4u) {
+                int32_t c0 = coef[0];
+                int32_t c1 = (order > 1u) ? coef[1] : 0;
+                int32_t c2 = (order > 2u) ? coef[2] : 0;
+                int32_t c3 = (order > 3u) ? coef[3] : 0;
+                for (uint32_t blk = order; blk < blk_size; ) {
+                    uint32_t end = blk + 512u;
+                    if (end > blk_size) end = blk_size;
+                    for (uint32_t i = blk; i < end; i++) {
+                        int32_t sum = c0 * out[i - 1u];
+                        if (order > 1u) sum += c1 * out[i - 2u];
+                        if (order > 2u) sum += c2 * out[i - 3u];
+                        if (order > 3u) sum += c3 * out[i - 4u];
+                        out[i] += (sum >> shift);
+                    }
+                    flac_yield();
+                    blk = end;
+                }
+            } else {
+                for (uint32_t blk = order; blk < blk_size; ) {
+                    uint32_t end = blk + 512u;
+                    if (end > blk_size)
+                        end = blk_size;
+                    for (uint32_t i = blk; i < end; i++) {
+                        int32_t sum = 0;
+                        uint32_t j = 0u;
+                        while (j + 4u <= order) {
+                            sum += coef[j] * out[i - 1u - j]
+                                 + coef[j + 1u] * out[i - 2u - j]
+                                 + coef[j + 2u] * out[i - 3u - j]
+                                 + coef[j + 3u] * out[i - 4u - j];
+                            j += 4u;
+                        }
+                        while (j < order) {
+                            sum += coef[j] * out[i - 1u - j];
+                            j++;
+                        }
+                        out[i] += (sum >> shift);
+                    }
+                    flac_yield();
+                    blk = end;
+                }
             }
         } else {
             for (uint32_t blk = order; blk < blk_size; ) {
@@ -532,11 +622,35 @@ static int decode_subframe(bs_t *bs, int32_t *out, uint32_t blk_size, int bps)
     return 0;
 }
 
+#if defined(__riscv) && defined(PANOTUNE_PMOD)
+#define FLAC_BRAM_CH ((int32_t *)0x30000000u)
+
+__attribute__((naked)) static int flac_subframe_bram_stack(
+    bs_t *bs __attribute__((unused)), int32_t *out __attribute__((unused)),
+    uint32_t blk_size __attribute__((unused)), int bps __attribute__((unused)))
+{
+    __asm__ volatile (
+        "addi sp, sp, -16\n\t"
+        "sw   ra, 12(sp)\n\t"
+        "sw   s0, 8(sp)\n\t"
+        "mv   s0, sp\n\t"
+        "lui  sp, 0x30004\n\t"
+        "call decode_subframe\n\t"
+        "mv   sp, s0\n\t"
+        "lw   s0, 8(sp)\n\t"
+        "lw   ra, 12(sp)\n\t"
+        "addi sp, sp, 16\n\t"
+        "ret\n\t"
+    );
+}
+#endif
+
 // -----------------------------------------------------------------------------
 // Frame Decode
 // -----------------------------------------------------------------------------
 static int flac_decode_subframes(flac_dec_t *d, uint32_t max_frames,
-                                 uint32_t *ch_assign_out, int *bps_out)
+                                 uint32_t *ch_assign_out, int *bps_out,
+                                 const int32_t **ch0_out, const int32_t **ch1_out)
 {
     if (!d)
         return -1;
@@ -615,16 +729,43 @@ static int flac_decode_subframes(flac_dec_t *d, uint32_t max_frames,
 
     int ch0_bps = (ch_assign == 9u) ? (bps + 1) : bps;
     int ch1_bps = (ch_assign == 8u || ch_assign == 10u) ? (bps + 1) : bps;
+    int is_stereo = (ch_assign == 1u || (ch_assign >= 8u && ch_assign <= 10u)) ? 1 : 0;
+    if (!is_stereo && ch_assign != 0u)
+        return -12;
 
+#if defined(__riscv) && defined(PANOTUNE_PMOD)
+    int32_t *bram_ch = FLAC_BRAM_CH;
+    int rc0 = (blk_size <= 3072u)
+              ? flac_subframe_bram_stack(&bs, bram_ch, blk_size, ch0_bps)
+              : decode_subframe(&bs, bram_ch, blk_size, ch0_bps);
+    if (rc0 < 0)
+        return -10;
+    flac_yield();
+    if (is_stereo) {
+        for (uint32_t i = 0u; i < blk_size; i++)
+            d->ch0[i] = bram_ch[i];
+        int rc1 = (blk_size <= 3072u)
+                  ? flac_subframe_bram_stack(&bs, bram_ch, blk_size, ch1_bps)
+                  : decode_subframe(&bs, bram_ch, blk_size, ch1_bps);
+        if (rc1 < 0)
+            return -11;
+        *ch0_out = d->ch0;
+        *ch1_out = bram_ch;
+    } else {
+        *ch0_out = bram_ch;
+        *ch1_out = bram_ch;
+    }
+#else
     if (decode_subframe(&bs, d->ch0, blk_size, ch0_bps) < 0)
         return -10;
     flac_yield();
-    if (ch_assign == 1u || (ch_assign >= 8u && ch_assign <= 10u)) {
+    if (is_stereo) {
         if (decode_subframe(&bs, d->ch1, blk_size, ch1_bps) < 0)
             return -11;
-    } else if (ch_assign != 0u) {
-        return -12;
     }
+    *ch0_out = d->ch0;
+    *ch1_out = d->ch1;
+#endif
 
     // Zero-pad to byte boundary and check CRC-16 footer
     if (bs.bit_cnt & 7) {
@@ -657,7 +798,8 @@ int flac_decode_frame(flac_dec_t *d, int32_t *out_l, int32_t *out_r, uint32_t ma
         return -1;
     uint32_t ch_assign = 0u;
     int bps = 16;
-    int r = flac_decode_subframes(d, max_frames, &ch_assign, &bps);
+    const int32_t *c0 = 0, *c1 = 0;
+    int r = flac_decode_subframes(d, max_frames, &ch_assign, &bps, &c0, &c1);
     if (r <= 0)
         return r;
     uint32_t blk_size = (uint32_t)r;
@@ -665,26 +807,26 @@ int flac_decode_frame(flac_dec_t *d, int32_t *out_l, int32_t *out_r, uint32_t ma
     // Channel assignment / decorrelation
     if (ch_assign == 0u) {
         for (uint32_t i = 0u; i < blk_size; i++)
-            out_l[i] = out_r[i] = d->ch0[i];
+            out_l[i] = out_r[i] = c0[i];
     } else if (ch_assign == 1u) {
         for (uint32_t i = 0u; i < blk_size; i++) {
-            out_l[i] = d->ch0[i];
-            out_r[i] = d->ch1[i];
+            out_l[i] = c0[i];
+            out_r[i] = c1[i];
         }
     } else if (ch_assign == 8u) {
         for (uint32_t i = 0u; i < blk_size; i++) {
-            out_l[i] = d->ch0[i];
-            out_r[i] = d->ch0[i] - d->ch1[i];
+            out_l[i] = c0[i];
+            out_r[i] = c0[i] - c1[i];
         }
     } else if (ch_assign == 9u) {
         for (uint32_t i = 0u; i < blk_size; i++) {
-            out_l[i] = d->ch0[i] + d->ch1[i];
-            out_r[i] = d->ch1[i];
+            out_l[i] = c0[i] + c1[i];
+            out_r[i] = c1[i];
         }
     } else { // 10: Mid-Side
         for (uint32_t i = 0u; i < blk_size; i++) {
-            int32_t mid  = d->ch0[i];
-            int32_t side = d->ch1[i];
+            int32_t mid  = c0[i];
+            int32_t side = c1[i];
             mid = (int32_t)(((uint32_t)mid << 1) | (uint32_t)(side & 1));
             out_l[i] = (mid + side) >> 1;
             out_r[i] = (mid - side) >> 1;
@@ -699,7 +841,8 @@ int flac_decode_frame_16b(flac_dec_t *d, uint32_t *out_lr16, uint32_t max_frames
         return -1;
     uint32_t ch_assign = 0u;
     int bps = 16;
-    int r = flac_decode_subframes(d, max_frames, &ch_assign, &bps);
+    const int32_t *c0 = 0, *c1 = 0;
+    int r = flac_decode_subframes(d, max_frames, &ch_assign, &bps, &c0, &c1);
     if (r <= 0)
         return r;
     uint32_t blk_size = (uint32_t)r;
@@ -707,53 +850,53 @@ int flac_decode_frame_16b(flac_dec_t *d, uint32_t *out_lr16, uint32_t max_frames
 
     if (ch_assign == 0u || (d->mono_downmix && ch_assign == 10u)) {
         for (uint32_t i = 0u; i < blk_size; i++) {
-            uint16_t s = (uint16_t)(int16_t)(d->ch0[i] >> sh);
+            uint16_t s = (uint16_t)(int16_t)(c0[i] >> sh);
             out_lr16[i] = (uint32_t)s | ((uint32_t)s << 16);
         }
     } else if (d->mono_downmix) {
         if (ch_assign == 1u) {
             for (uint32_t i = 0u; i < blk_size; i++) {
-                int32_t m = (d->ch0[i] + d->ch1[i]) >> 1;
+                int32_t m = (c0[i] + c1[i]) >> 1;
                 uint16_t s = (uint16_t)(int16_t)(m >> sh);
                 out_lr16[i] = (uint32_t)s | ((uint32_t)s << 16);
             }
         } else if (ch_assign == 8u) {
             for (uint32_t i = 0u; i < blk_size; i++) {
-                int32_t m = d->ch0[i] - (d->ch1[i] >> 1);
+                int32_t m = c0[i] - (c1[i] >> 1);
                 uint16_t s = (uint16_t)(int16_t)(m >> sh);
                 out_lr16[i] = (uint32_t)s | ((uint32_t)s << 16);
             }
         } else { /* ch_assign == 9u */
             for (uint32_t i = 0u; i < blk_size; i++) {
-                int32_t m = d->ch1[i] + (d->ch0[i] >> 1);
+                int32_t m = c1[i] + (c0[i] >> 1);
                 uint16_t s = (uint16_t)(int16_t)(m >> sh);
                 out_lr16[i] = (uint32_t)s | ((uint32_t)s << 16);
             }
         }
     } else if (ch_assign == 1u) {
         for (uint32_t i = 0u; i < blk_size; i++) {
-            uint16_t l = (uint16_t)(int16_t)(d->ch0[i] >> sh);
-            uint16_t rv = (uint16_t)(int16_t)(d->ch1[i] >> sh);
+            uint16_t l = (uint16_t)(int16_t)(c0[i] >> sh);
+            uint16_t rv = (uint16_t)(int16_t)(c1[i] >> sh);
             out_lr16[i] = (uint32_t)l | ((uint32_t)rv << 16);
         }
     } else if (ch_assign == 8u) {
         for (uint32_t i = 0u; i < blk_size; i++) {
-            int32_t c0 = d->ch0[i];
-            uint16_t l = (uint16_t)(int16_t)(c0 >> sh);
-            uint16_t rv = (uint16_t)(int16_t)((c0 - d->ch1[i]) >> sh);
+            int32_t s0 = c0[i];
+            uint16_t l = (uint16_t)(int16_t)(s0 >> sh);
+            uint16_t rv = (uint16_t)(int16_t)((s0 - c1[i]) >> sh);
             out_lr16[i] = (uint32_t)l | ((uint32_t)rv << 16);
         }
     } else if (ch_assign == 9u) {
         for (uint32_t i = 0u; i < blk_size; i++) {
-            int32_t c1 = d->ch1[i];
-            uint16_t l = (uint16_t)(int16_t)((d->ch0[i] + c1) >> sh);
-            uint16_t rv = (uint16_t)(int16_t)(c1 >> sh);
+            int32_t s1 = c1[i];
+            uint16_t l = (uint16_t)(int16_t)((c0[i] + s1) >> sh);
+            uint16_t rv = (uint16_t)(int16_t)(s1 >> sh);
             out_lr16[i] = (uint32_t)l | ((uint32_t)rv << 16);
         }
     } else { // 10: Mid-Side
         for (uint32_t i = 0u; i < blk_size; i++) {
-            int32_t mid  = d->ch0[i];
-            int32_t side = d->ch1[i];
+            int32_t mid  = c0[i];
+            int32_t side = c1[i];
             mid = (int32_t)(((uint32_t)mid << 1) | (uint32_t)(side & 1));
             uint16_t l = (uint16_t)(int16_t)(((mid + side) >> 1) >> sh);
             uint16_t rv = (uint16_t)(int16_t)(((mid - side) >> 1) >> sh);

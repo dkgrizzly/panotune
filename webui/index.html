@@ -229,6 +229,7 @@ nav a.act{color:var(--fg);background:#1e293b;border-color:var(--bd)}
     <h2>Device Name</h2>
     <div class="row"><input id="devname" maxlength="47" placeholder="device name" autocomplete="off"></div>
     <div class="row"><input id="devhost" maxlength="31" placeholder="hostname" autocomplete="off"></div>
+    <label class="chk" style="margin-top:8px"><input id="devvga" type="checkbox"> Show on VGA</label>
     <div class="row">
       <button class="pri" onclick="saveDevice()">Save</button>
       <span id="devstat" class="meta"></span>
@@ -1218,13 +1219,15 @@ async function loadDevice(){
     const d=await (await fetch('/api/device')).json();
     if(g('devname'))g('devname').value=d.name||'';
     if(g('devhost'))g('devhost').value=d.hostname||'';
+    if(g('devvga'))g('devvga').checked=!!d.vga_show_dev_name;
   }catch(_){}
 }
 async function saveDevice(){
-  const r=await post('/api/device',{name:g('devname').value,hostname:g('devhost').value});
+  const r=await post('/api/device',{name:g('devname').value,hostname:g('devhost').value,vga_show_dev_name:!!(g('devvga')&&g('devvga').checked)});
   if(r&&r.ok){
     g('devname').value=r.name||'';
     g('devhost').value=r.hostname||'';
+    if(g('devvga'))g('devvga').checked=!!r.vga_show_dev_name;
     g('devstat').textContent=r.saved?'Saved':'Applied (no flash)';
     fetch('/api/status').then(x=>x.json()).then(applyStatus).catch(()=>{});
   }else{

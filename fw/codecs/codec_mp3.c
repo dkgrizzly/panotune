@@ -1277,13 +1277,23 @@ static __attribute__((noinline)) void polyphase_synth(
         uint32_t *dhi = dst_lr_row + 31;
         const int16_t *plo = pcm_l_row + 1;
         const int16_t *phi = pcm_l_row + 31;
-        uint32_t prev_hi = 0u;
-        for (int p = 1; p < 16; p++, ep++, op--, dp += 32, dlo++, dhi--, plo++, phi--) {
+        uint32_t prev_hi;
+        {
             int32_t acc_lo = 0;
             int32_t acc_hi = 0;
             SYN_TAP(0); SYN_TAP(1); SYN_TAP(2); SYN_TAP(3);
-            if (p > 1)
-                dhi[1] = prev_hi;
+            SYN_TAP(4); SYN_TAP(5); SYN_TAP(6); SYN_TAP(7);
+            int16_t vlo = sat16_fast((acc_lo + (1 << 12)) >> 13);
+            *dlo = ((uint32_t)(uint16_t)vlo << 16) | (uint32_t)(uint16_t)(*plo);
+            int16_t vhi = sat16_fast((acc_hi + (1 << 12)) >> 13);
+            prev_hi = ((uint32_t)(uint16_t)vhi << 16) | (uint32_t)(uint16_t)(*phi);
+            ep++; op--; dp += 32; dlo++; dhi--; plo++; phi--;
+        }
+        for (int p = 2; p < 16; p++, ep++, op--, dp += 32, dlo++, dhi--, plo++, phi--) {
+            int32_t acc_lo = 0;
+            int32_t acc_hi = 0;
+            SYN_TAP(0); SYN_TAP(1); SYN_TAP(2); SYN_TAP(3);
+            dhi[1] = prev_hi;
             SYN_TAP(4); SYN_TAP(5); SYN_TAP(6); SYN_TAP(7);
             int16_t vlo = sat16_fast((acc_lo + (1 << 12)) >> 13);
             *dlo = ((uint32_t)(uint16_t)vlo << 16) | (uint32_t)(uint16_t)(*plo);

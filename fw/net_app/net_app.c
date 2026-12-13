@@ -121,6 +121,7 @@ static char           g_dev_name_cfg[PTCF_DEV_NAME_MAX]  = "";
 static char           g_host_cfg[PTCF_HOST_NAME_MAX]     = "";
 static char           g_dev_name_eff[PTCF_DEV_NAME_MAX]  = "PanoTune";
 static char           g_host_eff[PTCF_HOST_NAME_MAX]     = "panotune";
+static uint8_t        g_vga_show_dev_name                = 0u;
 
 static char           g_logbuf[2048];
 static uint32_t       g_log_wr    = 0u;
@@ -700,7 +701,7 @@ static void fill_cfg_common(panotune_cfg_t *nc)
     nc->ota_mode              = os->mode;
     nc->ota_hour              = os->sched_hour;
     nc->ota_minute            = os->sched_minute;
-    nc->vga_show_dev_name     = g_cfg_valid ? g_cfg.vga_show_dev_name : 0u;
+    nc->vga_show_dev_name     = g_vga_show_dev_name ? 1u : 0u;
     nc->ota_gw_reboot_pending = os->gw_reboot_pending;
     nc->ext8_rsv[0]           = 0u;
     nc->ext8_rsv[1]           = 0u;
@@ -729,7 +730,8 @@ static int get_device_json(char *out, uint32_t max_len, int saved_flag, int flas
     p = jesc(out, p, max_len, g_dev_name_eff);
     p = jstr(out, p, max_len, "\",\"effective_hostname\":\"");
     p = jesc(out, p, max_len, g_host_eff);
-    p = jstr(out, p, max_len, "\"");
+    p = jstr(out, p, max_len, "\",\"vga_show_dev_name\":");
+    p = jstr(out, p, max_len, g_vga_show_dev_name ? "true" : "false");
     if (saved_flag >= 0) {
         p = jstr(out, p, max_len, ",\"saved\":");
         p = jstr(out, p, max_len, saved_flag ? "true" : "false");
@@ -1858,6 +1860,8 @@ static void update_vga_display(uint32_t ms_now)
     vs.usb_mounted   = g_fs.mounted ? 1 : 0;
     vs.show_net_info = (uint8_t)(g_vga_net_info_vis ? 1u : 0u);
     vs.show_usb_info = (uint8_t)(g_vga_usb_info_vis ? 1u : 0u);
+    vs.show_dev_name = g_vga_show_dev_name ? 1u : 0u;
+    vs.dev_name_str  = g_dev_name_eff;
     vs.uptime_s      = ms_now / 1000u;
     char clk_s[12];
     build_vga_clock_text(ms_now, clk_s);
@@ -2512,6 +2516,9 @@ static int handle_api(const char *method, const char *path, const char *query,
         (void)jstr(dhost, 0u, sizeof(dhost), g_host_cfg);
         (void)http_json_get_str(jb, "name", dname, sizeof(dname));
         (void)http_json_get_str(jb, "hostname", dhost, sizeof(dhost));
+        int show_vga = (int)g_vga_show_dev_name;
+        if (http_json_get_bool(jb, "vga_show_dev_name", &show_vga) == 0)
+            g_vga_show_dev_name = show_vga ? 1u : 0u;
         apply_device_identity(dname, dhost, 1);
 
         panotune_cfg_t nc;
@@ -2519,6 +2526,7 @@ static int handle_api(const char *method, const char *path, const char *query,
         int rc = ptcf_save(&nc, 0);
         if (rc == 0 && ptcf_load(&g_cfg) == 0)
             g_cfg_valid = 1;
+        update_vga_display(net_now_ms());
         return get_device_json(json_out, max_json, (rc == 0) ? 1 : 0, rc);
     }
 
@@ -4272,6 +4280,7 @@ void app_main(void)
     } else {
         ota_mgr_apply_cfg(OTA_MODE_DISABLED, 4u, 0u, OTA_DEFAULT_URL, 0u, 0u);
     }
+    g_vga_show_dev_name = (g_cfg_valid && g_cfg.vga_show_dev_name) ? 1u : 0u;
     apply_device_identity(g_cfg_valid ? g_cfg.device_name : "", g_cfg_valid ? g_cfg.hostname : "", 0);
     if (g_cfg_valid) {
         memcpy(mac, g_cfg.mac, 6u);
