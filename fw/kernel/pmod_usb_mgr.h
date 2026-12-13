@@ -6,7 +6,7 @@
 
 #include <stdint.h>
 #include "pmod_loader.h"
-#include "fat32.h"
+#include "vfs.h"
 
 #define PMOD_USB_DIR_ENABLED  "/pmods"
 #define PMOD_USB_DIR_DISABLED "/pmods-disabled"
@@ -23,7 +23,7 @@ typedef int (*pmod_usb_load_fn_t)(pmod_mgr_t *mgr, const char *name, const uint8
 
 typedef struct {
     pmod_mgr_t         *mgr;
-    fat32_fs_t         *fs;
+    vfs_fs_t           *fs;
     uint8_t            *stage_buf;
     uint32_t            stage_cap;
     pmod_usb_load_fn_t  load_fn;

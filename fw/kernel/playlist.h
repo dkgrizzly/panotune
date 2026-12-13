@@ -5,7 +5,7 @@
 #define PLAYLIST_H
 
 #include <stdint.h>
-#include "fat32.h"
+#include "vfs.h"
 
 #define PLAYLIST_DIR         "/playlists"
 #define PLAYLIST_MAX_ENTRIES 64u
@@ -38,7 +38,7 @@ typedef struct {
 } pl_list_item_t;
 
 typedef struct {
-    fat32_fs_t *fs;
+    vfs_fs_t   *fs;
     uint8_t    *io_buf;
     uint32_t    io_cap;
     int       (*play_local_fn)(const char *path, const char *title, void *user);
@@ -66,13 +66,13 @@ int         pl_parse_m3u(const uint8_t *data, uint32_t len, pl_doc_t *doc);
 int         pl_serialize_m3u(const pl_doc_t *doc, uint8_t *out, uint32_t cap);
 int         pl_parse_json_entries(const char *json, pl_doc_t *doc, int append_mode);
 
-uint32_t    pl_list(fat32_fs_t *fs, pl_list_item_t *items, uint32_t max_items);
-int         pl_load(fat32_fs_t *fs, const char *name, pl_doc_t *doc, uint8_t *io_buf, uint32_t io_cap);
-int         pl_save(fat32_fs_t *fs, const char *name, const pl_doc_t *doc, uint8_t *io_buf, uint32_t io_cap);
-int         pl_delete(fat32_fs_t *fs, const char *name);
-int         pl_rename(fat32_fs_t *fs, const char *old_name, const char *new_name);
+uint32_t    pl_list(vfs_fs_t *fs, pl_list_item_t *items, uint32_t max_items);
+int         pl_load(vfs_fs_t *fs, const char *name, pl_doc_t *doc, uint8_t *io_buf, uint32_t io_cap);
+int         pl_save(vfs_fs_t *fs, const char *name, const pl_doc_t *doc, uint8_t *io_buf, uint32_t io_cap);
+int         pl_delete(vfs_fs_t *fs, const char *name);
+int         pl_rename(vfs_fs_t *fs, const char *old_name, const char *new_name);
 
-void        pl_mgr_init(pl_mgr_t *mgr, fat32_fs_t *fs, uint8_t *io_buf, uint32_t io_cap);
+void        pl_mgr_init(pl_mgr_t *mgr, vfs_fs_t *fs, uint8_t *io_buf, uint32_t io_cap);
 void        pl_deactivate(pl_mgr_t *mgr);
 void        pl_set_repeat(pl_mgr_t *mgr, pl_repeat_t rep);
 const char *pl_repeat_name(pl_repeat_t rep);

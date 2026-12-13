@@ -1,6 +1,6 @@
 # SPEC-014: 4 MB (32 Mbit) SPI Flash Internal Filesystem & `/factory` Provisioning (M16)
 
-- **Status**: Planned (Milestone 16)
+- **Status**: Complete (Milestone 16 — Hardware Verified)
 - **License**: `GPL-3.0-or-later` (LittleFS library: `BSD-3-Clause` isolated in `fw/third_party/littlefs/`)
 - **Target Hardware**: Panologic G1 Zero Client equipped with a `4 MB` (`32 Mbit`, JEDEC capacity byte `0x16`) SPI NOR Flash (e.g. `25Q32` / `W25Q32` / `MX25L32`), with safe fallback on `1 MB` (`M25P80`) boards.
 

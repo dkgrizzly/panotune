@@ -224,26 +224,28 @@ int main(void)
     fat32_fs_t fs;
     assert(fat32_mount(&fs, ram_read, &disk) == 0);
     fat32_set_write_fn(&fs, ram_write);
+    vfs_fs_t vfs;
+    vfs_init(&vfs, &fs);
 
     pl_list_item_t list_items[PLAYLIST_MAX_LIST];
-    assert(pl_list(&fs, list_items, PLAYLIST_MAX_LIST) == 0u);
+    assert(pl_list(&vfs, list_items, PLAYLIST_MAX_LIST) == 0u);
 
-    assert(pl_save(&fs, "Zebra", &doc, io_buf, sizeof(io_buf)) == 0);
-    assert(pl_save(&fs, "alpha", &doc2, io_buf, sizeof(io_buf)) == 0);
+    assert(pl_save(&vfs, "Zebra", &doc, io_buf, sizeof(io_buf)) == 0);
+    assert(pl_save(&vfs, "alpha", &doc2, io_buf, sizeof(io_buf)) == 0);
 
-    uint32_t lcnt = pl_list(&fs, list_items, PLAYLIST_MAX_LIST);
+    uint32_t lcnt = pl_list(&vfs, list_items, PLAYLIST_MAX_LIST);
     assert(lcnt == 2u);
     assert(strcmp(list_items[0].name, "alpha") == 0);
     assert(strcmp(list_items[1].name, "Zebra") == 0);
 
-    assert(pl_rename(&fs, "Zebra", "Morning Mix") == 0);
-    lcnt = pl_list(&fs, list_items, PLAYLIST_MAX_LIST);
+    assert(pl_rename(&vfs, "Zebra", "Morning Mix") == 0);
+    lcnt = pl_list(&vfs, list_items, PLAYLIST_MAX_LIST);
     assert(lcnt == 2u);
     assert(strcmp(list_items[0].name, "alpha") == 0);
     assert(strcmp(list_items[1].name, "Morning Mix") == 0);
 
     static pl_doc_t loaded;
-    assert(pl_load(&fs, "Morning Mix", &loaded, io_buf, sizeof(io_buf)) == 0);
+    assert(pl_load(&vfs, "Morning Mix", &loaded, io_buf, sizeof(io_buf)) == 0);
     assert(loaded.count == 3u);
     assert(strcmp(loaded.entries[0].uri, "/media/a.wav") == 0);
     assert(strcmp(loaded.entries[2].uri, "http://ice.local:8000/radio") == 0);
@@ -254,7 +256,7 @@ int main(void)
     memset(&mp, 0, sizeof(mp));
     mp.icecast_loaded = 1;
 
-    pl_mgr_init(&mgr, &fs, io_buf, sizeof(io_buf));
+    pl_mgr_init(&mgr, &vfs, io_buf, sizeof(io_buf));
     mgr.play_local_fn = mock_play_local;
     mgr.play_http_fn  = mock_play_http;
     mgr.stop_fn       = mock_stop;
@@ -266,7 +268,7 @@ int main(void)
     strcpy(doc.entries[0].uri, "/media/t1.wav"); strcpy(doc.entries[0].title, "T1");
     strcpy(doc.entries[1].uri, "/media/t2.wav"); strcpy(doc.entries[1].title, "T2");
     strcpy(doc.entries[2].uri, "/media/t3.wav"); strcpy(doc.entries[2].title, "T3");
-    assert(pl_save(&fs, "SeqTest", &doc, io_buf, sizeof(io_buf)) == 0);
+    assert(pl_save(&vfs, "SeqTest", &doc, io_buf, sizeof(io_buf)) == 0);
 
     /* Repeat Off sequential EOS */
     pl_set_repeat(&mgr, PL_REPEAT_OFF);
@@ -333,18 +335,18 @@ int main(void)
     memset(&doc, 0, sizeof(doc));
     doc.count = 1u;
     strcpy(doc.entries[0].uri, "http://ice.local:8000/radio");
-    assert(pl_save(&fs, "HttpOnly", &doc, io_buf, sizeof(io_buf)) == 0);
+    assert(pl_save(&vfs, "HttpOnly", &doc, io_buf, sizeof(io_buf)) == 0);
     mp.icecast_loaded = 0;
     assert(pl_start(&mgr, "HttpOnly", 0u, 1u) == -10);
     assert(mgr.active == 0);
     assert(strcmp(mgr.last_error, "icecast_not_loaded") == 0);
 
     /* Delete cleanup */
-    assert(pl_delete(&fs, "alpha") == 0);
-    assert(pl_delete(&fs, "Morning Mix") == 0);
-    assert(pl_delete(&fs, "SeqTest") == 0);
-    assert(pl_delete(&fs, "HttpOnly") == 0);
-    assert(pl_list(&fs, list_items, PLAYLIST_MAX_LIST) == 0u);
+    assert(pl_delete(&vfs, "alpha") == 0);
+    assert(pl_delete(&vfs, "Morning Mix") == 0);
+    assert(pl_delete(&vfs, "SeqTest") == 0);
+    assert(pl_delete(&vfs, "HttpOnly") == 0);
+    assert(pl_list(&vfs, list_items, PLAYLIST_MAX_LIST) == 0u);
 
     free(disk.img);
     printf("PASS test_m14_unit: Extended M3U, FAT32 /playlists, JSON entries, repeat/shuffle sequencer verified!\n");

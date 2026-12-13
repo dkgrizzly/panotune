@@ -23,7 +23,7 @@
 | **M13** | Loadable Ogg Vorbis Codec Module (`vorbis.pmod`) | Complete (Hardware Verified) |
 | **M14** | Local Playlists (Creation, Editing, Mixed USB Paths/URLs, Multi-Select USB Media Builder) | Complete (Hardware Verified) |
 | **M15** | USB `/pmods` + `/pmods-disabled` Storage, Toggle/Load Controls & Exclusive Speaker Protocol | Complete (Hardware Verified) |
-| **M16** | 4 MB (`32 Mbit`) SPI Flash Internal LittleFS, USB Fallback & `/factory` Provisioning | Planned |
+| **M16** | 4 MB (`32 Mbit`) SPI Flash Internal LittleFS, USB Fallback & `/factory` Provisioning | Complete (Hardware Verified) |
 | **M17** | SNTPv4 NTP Clock Sync & Cron-Like Task Scheduler | Planned |
 | **M18** | Hardware-Accelerated HTTPS/TLS (`tls.pmod` + `mbedTLS` + `secworks`) | Planned |
 | **M19** | Opt-In GitHub Releases OTA Updates (`manifest.json` + `/configuration` Card) | Planned |

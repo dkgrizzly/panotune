@@ -4,7 +4,9 @@
 `timescale 1ns / 1ps
 
 module m25p80_model #(
-    parameter INIT_HEX = ""
+    parameter        INIT_HEX    = "",
+    parameter integer FLASH_BYTES = 1048576, // 1 MB default (override to 4194304 for 4 MB)
+    parameter [23:0] JEDEC_ID    = 24'h202014
 ) (
     input  wire spi_cs_n,
     input  wire spi_clk,
@@ -12,7 +14,7 @@ module m25p80_model #(
     output reg  spi_miso
 );
 
-    localparam integer FLASH_BYTES = 1048576; // 1 MB
+    localparam integer ADDR_MASK = FLASH_BYTES - 1;
     reg [7:0] mem [0:FLASH_BYTES-1];
 
     integer idx;
@@ -35,7 +37,7 @@ module m25p80_model #(
     // Sample MOSI on rising edge; async reset when spi_cs_n is high
     always @(posedge spi_clk or posedge spi_cs_n) begin
         if (spi_cs_n) begin
-            if (cmd == 8'hD8 || cmd == 8'h02 || cmd == 8'h01)
+            if (cmd == 8'h20 || cmd == 8'hD8 || cmd == 8'h02 || cmd == 8'h01)
                 wel <= 1'b0;
             bit_cnt  <= 3'd0;
             byte_pos <= 32'd0;
@@ -53,7 +55,7 @@ module m25p80_model #(
                     if (byte_pos == 32'd0) begin
                         cmd <= full_byte;
                         if (full_byte == 8'h9F)
-                            tx_byte <= 8'h20;
+                            tx_byte <= JEDEC_ID[23:16];
                         else if (full_byte == 8'h05)
                             tx_byte <= {6'd0, wel, 1'b0};
                         else
@@ -65,8 +67,8 @@ module m25p80_model #(
                     end else begin
                         case (cmd)
                             8'h9F: begin
-                                if (byte_pos == 32'd1)      tx_byte <= 8'h20;
-                                else if (byte_pos == 32'd2) tx_byte <= 8'h14;
+                                if (byte_pos == 32'd1)      tx_byte <= JEDEC_ID[15:8];
+                                else if (byte_pos == 32'd2) tx_byte <= JEDEC_ID[7:0];
                                 else                        tx_byte <= 8'h00;
                             end
                             8'h05: begin
@@ -88,11 +90,24 @@ module m25p80_model #(
                                     addr[15:8] <= full_byte;
                                 end else if (byte_pos == 32'd3) begin
                                     addr[7:0] <= full_byte;
-                                    tx_byte   <= mem[{addr[19:8], full_byte}];
+                                    tx_byte   <= mem[{addr[23:8], full_byte} & ADDR_MASK];
                                     addr      <= {addr[23:8], full_byte} + 24'd1;
                                 end else begin
-                                    tx_byte <= mem[addr[19:0]];
+                                    tx_byte <= mem[addr & ADDR_MASK];
                                     addr    <= addr + 24'd1;
+                                end
+                            end
+                            8'h20: begin
+                                if (byte_pos == 32'd1) begin
+                                    addr[23:16] <= full_byte;
+                                end else if (byte_pos == 32'd2) begin
+                                    addr[15:8] <= full_byte;
+                                end else if (byte_pos == 32'd3) begin
+                                    addr[7:0] <= full_byte;
+                                    if (wel) begin
+                                        for (er_i = 0; er_i < 4096; er_i = er_i + 1)
+                                            mem[{addr[23:12], er_i[11:0]} & ADDR_MASK] <= 8'hFF;
+                                    end
                                 end
                             end
                             8'hD8: begin
@@ -104,7 +119,7 @@ module m25p80_model #(
                                     addr[7:0] <= full_byte;
                                     if (wel) begin
                                         for (er_i = 0; er_i < 65536; er_i = er_i + 1)
-                                            mem[{addr[19:16], er_i[15:0]}] <= 8'hFF;
+                                            mem[{addr[23:16], er_i[15:0]} & ADDR_MASK] <= 8'hFF;
                                     end
                                 end
                             end
@@ -117,7 +132,7 @@ module m25p80_model #(
                                     addr[7:0] <= full_byte;
                                 end else begin
                                     if (wel)
-                                        mem[addr[19:0]] <= mem[addr[19:0]] & full_byte;
+                                        mem[addr & ADDR_MASK] <= mem[addr & ADDR_MASK] & full_byte;
                                     addr[7:0] <= addr[7:0] + 8'd1;
                                 end
                             end

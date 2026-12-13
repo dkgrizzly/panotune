@@ -32,9 +32,11 @@ body{margin:0;background:var(--bg);color:var(--fg);padding:16px}
 .wrap.pg-pl #c-pl-list{grid-column:1;grid-row:2}
 .wrap.pg-pl #c-pl-edit{grid-column:2 / span 2;grid-row:1 / span 2}
 .wrap.pg-diag #c-diag{grid-column:1 / -1}
+.wrap.pg-fac #c-fac{grid-column:1}
+.wrap.pg-fac #c-fac-flash{grid-column:2 / span 2}
 @media (max-width:899px){
-  .wrap,.wrap.pg-main,.wrap.pg-cfg,.wrap.pg-cfg.no-net,.wrap.pg-files,.wrap.pg-pl,.wrap.pg-diag{grid-template-columns:1fr;grid-template-rows:auto}
-  .wrap.pg-main>.card,.wrap.pg-cfg>.card,.wrap.pg-files>.card,.wrap.pg-pl>.card,.wrap.pg-diag>.card,.span2{grid-column:auto;grid-row:auto}
+  .wrap,.wrap.pg-main,.wrap.pg-cfg,.wrap.pg-cfg.no-net,.wrap.pg-files,.wrap.pg-pl,.wrap.pg-diag,.wrap.pg-fac{grid-template-columns:1fr;grid-template-rows:auto}
+  .wrap.pg-main>.card,.wrap.pg-cfg>.card,.wrap.pg-files>.card,.wrap.pg-pl>.card,.wrap.pg-diag>.card,.wrap.pg-fac>.card,.span2{grid-column:auto;grid-row:auto}
   .wrap.pg-main #c-art{order:1}
   .wrap.pg-main #c-now{order:2}
   .wrap.pg-main #c-aud{order:3}
@@ -427,6 +429,19 @@ nav a.act{color:var(--fg);background:#1e293b;border-color:var(--bd)}
     <div id="cfgmsg" class="meta"></div>
   </section>
 
+  <section id="c-fac-flash" class="card span2 hd">
+    <h2>SPI Flash &amp; Internal Storage</h2>
+    <div id="facchip" class="meta"></div>
+    <div id="facver" class="meta"></div>
+    <div id="facfs" class="meta"></div>
+    <div id="facroot" class="meta"></div>
+    <div class="row" style="margin-top:12px">
+      <button id="facsyncbtn" class="pri" onclick="syncFlashFs()">Copy /pmods, /pmods-disabled &amp; /ssl from USB</button>
+      <button id="facfmtbtn" class="dng" onclick="formatFlashFs()">Format Internal Flash FS</button>
+    </div>
+    <div id="facfsmsg" class="meta"></div>
+  </section>
+
   <section id="c-lightshow" class="card hd" style="grid-column:1 / -1">
     <h2>LED Lightshow State Mapping</h2>
     <div id="ls-info" class="meta"></div>
@@ -631,14 +646,18 @@ async function loadUsb(path,rescan){
   const ul=g('usblist');ul.innerHTML='';
   usbCurAudio=[];
   if(!d.mounted){
-    g('usbstat').textContent='No USB drive mounted (USB devs: '+(d.devs||0)+')';
-    ul.innerHTML='<li>No USB drive mounted</li>';
+    g('usbstat').textContent='No USB drive or internal flash storage mounted (USB devs: '+(d.devs||0)+')';
+    ul.innerHTML='<li>No storage mounted</li>';
     updUsbSelUi();
     return;
   }
-  const mb=Math.round((d.blocks||0)/2048);
-  const szTxt=mb>=1024?(mb/1024).toFixed(1)+' GB':mb+' MB';
-  g('usbstat').textContent='Mounted ('+szTxt+(d.vendor?', '+d.vendor:'')+') — '+(d.path||'/');
+  if(d.backend==='spi'){
+    g('usbstat').textContent='Internal SPI Flash (fallback) — '+(d.path||'/');
+  }else{
+    const mb=Math.round((d.blocks||0)/2048);
+    const szTxt=mb>=1024?(mb/1024).toFixed(1)+' GB':mb+' MB';
+    g('usbstat').textContent='USB Drive ('+szTxt+(d.vendor?', '+d.vendor:'')+') — '+(d.path||'/');
+  }
   if((d.path||'/')!=='/'){
     const parts=d.path.split('/').filter(Boolean);parts.pop();
     const up='/'+parts.join('/');
@@ -909,6 +928,49 @@ async function saveCfg(dry){
 async function rebootDev(){
   g('cfgmsg').textContent='Rebooting PanoTune...';
   await post('/api/system/reboot',{});
+}
+async function loadFlashInfo(){
+  const d=await (await fetch('/api/flash/info')).json();
+  if(!d||!d.ok)return;
+  const capMb=d.flash_bytes?Math.round(d.flash_bytes/1048576):0;
+  const sr='0x'+(+d.rdsr||0).toString(16).toUpperCase().padStart(2,'0');
+  g('facchip').textContent='Flash Chip: '+(d.chip_name||'Unknown')+' | RDID=0x'+(d.rdid||'?')+' ('+(capMb?capMb+' MB':'unknown')+') | RDSR='+sr;
+  g('facver').textContent='Gateware: v'+(d.gw_version||'?')+' ('+(d.gw_git_rev||'?')+(d.gw_dirty?'+dirty':'')+') | Firmware: v'+(d.fw_version||'?')+' ('+(d.fw_git_rev||'?')+(d.fw_dirty?'+dirty':'')+')';
+  if(d.spifs_supported){
+    if(d.spifs_mounted){
+      const totK=Math.round((d.spifs_total||0)/1024),usedK=Math.round((d.spifs_used||0)/1024);
+      g('facfs').textContent='Internal FS: Mounted ('+usedK+' KB / '+totK+' KB used)';
+    }else{
+      g('facfs').textContent='Internal FS: Present (unmounted / error)';
+    }
+  }else{
+    g('facfs').textContent='Internal FS: Unavailable on 1 MB flash (4 MB SPI flash required)';
+  }
+  const rt=d.active_storage==='usb'?'USB Drive (primary)':d.active_storage==='spi'?'Internal SPI Flash (fallback)':'None';
+  g('facroot').textContent='Active Filesystem Root: '+rt+(d.usb_mounted?' | USB Drive: Mounted':' | USB Drive: Absent');
+  if(g('facsyncbtn'))g('facsyncbtn').disabled=!(d.usb_mounted&&d.spifs_mounted);
+  if(g('facfmtbtn'))g('facfmtbtn').disabled=!d.spifs_supported;
+}
+async function syncFlashFs(){
+  const m=g('facfsmsg');
+  m.textContent='Copying /pmods, /pmods-disabled, and /ssl from USB to SPI flash...';
+  if(g('facsyncbtn'))g('facsyncbtn').disabled=true;
+  const r=await post('/api/flash/fs/sync-from-usb',{});
+  if(r&&r.ok){
+    m.textContent='Copied '+r.files_copied+' file(s) ('+r.bytes_copied+' B), removed '+r.files_removed+' stale — /pmods: '+r.pmods+', /pmods-disabled: '+r.pmods_disabled+(r.ssl_present?(', /ssl: '+r.ssl):', /ssl: (not on USB, kept existing)')+'.';
+  }else{
+    m.textContent='Copy failed: '+(r&&r.error?r.error:'err')+(r&&r.rc!==undefined?' (rc='+r.rc+')':'');
+  }
+  loadFlashInfo();
+}
+async function formatFlashFs(){
+  if(!confirm('Format internal 3 MB SPI Flash filesystem (0x100000..0x3FFFFF)?\nThis erases all internal /pmods, /pmods-disabled, /ssl, /media, and /playlists. Gateware, firmware, and config sector are NOT affected.'))return;
+  const m=g('facfsmsg');
+  m.textContent='Formatting internal 3 MB SPI Flash filesystem...';
+  if(g('facfmtbtn'))g('facfmtbtn').disabled=true;
+  const r=await post('/api/flash/fs/format',{confirm:true});
+  m.textContent=(r&&r.ok)?'Internal 3 MB SPI Flash filesystem formatted cleanly.':('Format failed: '+(r&&r.error?r.error:'err'));
+  loadFlashInfo();
 }
 const LS_PRESET_LBL={off:'Off',solid:'Solid Color',breathe_slow:'Slow Breathing',breathe_fast:'Fast Breathing',plasma_slow:'Slow Plasma',plasma_fast:'Fast Plasma',candle:'Flickering Candle',blink_slow:'Slow Blink',blink_fast:'Fast Blink',vu_pulse:'Audio VU Pulse'};
 const LS_STATE_LBL={idle:'Idle',buffering:'Buffering',playing:'Playback',paused:'Paused',error:'Error',net_down:'Network Down'};
@@ -1207,8 +1269,9 @@ const show=ids=>ids.forEach(id=>g(id).classList.remove('hd'));
 fetch('/api/status').then(r=>r.json()).then(applyStatus).catch(()=>{});
 if(pg==='/factory'){
   g('wrap').classList.add('pg-fac');
-  show(['c-fac']);
+  show(['c-fac','c-fac-flash']);
   loadCfg();
+  loadFlashInfo();
 }else if(pg==='/diag'){
   g('wrap').classList.add('pg-diag');
   show(['c-diag']);

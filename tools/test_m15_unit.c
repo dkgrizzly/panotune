@@ -371,8 +371,10 @@ int main(void)
 
     pmod_usb_ctx_t ctx;
     memset(&ctx, 0, sizeof(ctx));
+    vfs_fs_t vfs;
+    vfs_init(&vfs, &fs);
     ctx.mgr              = &mgr;
-    ctx.fs               = &fs;
+    ctx.fs               = &vfs;
     ctx.stage_buf        = stage_buf;
     ctx.stage_cap        = sizeof(stage_buf);
     ctx.load_fn          = mock_pmod_load;

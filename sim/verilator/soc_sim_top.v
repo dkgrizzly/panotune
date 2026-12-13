@@ -4,8 +4,10 @@
 `timescale 1ns / 1ps
 
 module soc_sim_top #(
-    parameter BOOT_INIT_HEX  = "build/boot.hex",
-    parameter FLASH_INIT_HEX = "build/flash_sim.hex"
+    parameter        BOOT_INIT_HEX  = "build/boot.hex",
+    parameter        FLASH_INIT_HEX = "build/flash_sim.hex",
+    parameter integer FLASH_BYTES   = 1048576,
+    parameter [23:0] FLASH_JEDEC_ID = 24'h202014
 ) (
     input  wire clk_25,
     input  wire clk_100,
@@ -277,7 +279,9 @@ module soc_sim_top #(
     );
 
     m25p80_model #(
-        .INIT_HEX (FLASH_INIT_HEX)
+        .INIT_HEX    (FLASH_INIT_HEX),
+        .FLASH_BYTES (FLASH_BYTES),
+        .JEDEC_ID    (FLASH_JEDEC_ID)
     ) u_flash (
         .spi_cs_n (spi_cs_n),
         .spi_clk  (spi_clk),

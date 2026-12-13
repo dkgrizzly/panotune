@@ -469,7 +469,7 @@ typedef struct {
     uint32_t        count;
 } pl_list_ctx_t;
 
-static int pl_list_cb(const fat32_dirent_t *ent, void *user)
+static int pl_list_cb(const vfs_dirent_t *ent, void *user)
 {
     pl_list_ctx_t *lc = (pl_list_ctx_t *)user;
     if ((ent->attr & 0x10u) != 0u)
@@ -487,12 +487,12 @@ static int pl_list_cb(const fat32_dirent_t *ent, void *user)
     return 0;
 }
 
-uint32_t pl_list(fat32_fs_t *fs, pl_list_item_t *items, uint32_t max_items)
+uint32_t pl_list(vfs_fs_t *fs, pl_list_item_t *items, uint32_t max_items)
 {
     if (!fs || !fs->mounted || !items || max_items == 0u)
         return 0u;
     pl_list_ctx_t lc = { items, max_items, 0u };
-    if (fat32_list_dir(fs, PLAYLIST_DIR, pl_list_cb, &lc) < 0)
+    if (vfs_list_dir(fs, PLAYLIST_DIR, pl_list_cb, &lc) < 0)
         return 0u;
 
     for (uint32_t i = 0u; i + 1u < lc.count; i++) {
@@ -507,7 +507,7 @@ uint32_t pl_list(fat32_fs_t *fs, pl_list_item_t *items, uint32_t max_items)
     return lc.count;
 }
 
-int pl_load(fat32_fs_t *fs, const char *name, pl_doc_t *doc, uint8_t *io_buf, uint32_t io_cap)
+int pl_load(vfs_fs_t *fs, const char *name, pl_doc_t *doc, uint8_t *io_buf, uint32_t io_cap)
 {
     if (!fs || !fs->mounted || !name || !doc || !io_buf || io_cap < 64u)
         return -1;
@@ -517,24 +517,25 @@ int pl_load(fat32_fs_t *fs, const char *name, pl_doc_t *doc, uint8_t *io_buf, ui
         pl_build_path(clean, path, sizeof(path)) != 0)
         return -2;
 
-    fat32_file_t f;
-    if (fat32_open(fs, path, &f) < 0)
+    vfs_file_t f;
+    if (vfs_open(fs, path, &f) < 0)
         return -3;
 
     uint32_t tot = 0u;
     while (tot < io_cap) {
-        int n = fat32_read(fs, &f, io_buf + tot, io_cap - tot);
+        int n = vfs_read(fs, &f, io_buf + tot, io_cap - tot);
         if (n <= 0)
             break;
         tot += (uint32_t)n;
     }
+    (void)vfs_close(fs, &f);
 
     pl_zero(doc, sizeof(*doc));
     pl_scpy(doc->name, sizeof(doc->name), clean);
     return pl_parse_m3u(io_buf, tot, doc);
 }
 
-int pl_save(fat32_fs_t *fs, const char *name, const pl_doc_t *doc, uint8_t *io_buf, uint32_t io_cap)
+int pl_save(vfs_fs_t *fs, const char *name, const pl_doc_t *doc, uint8_t *io_buf, uint32_t io_cap)
 {
     if (!fs || !fs->mounted || !name || !doc || !io_buf || io_cap < 64u)
         return -1;
@@ -543,34 +544,34 @@ int pl_save(fat32_fs_t *fs, const char *name, const pl_doc_t *doc, uint8_t *io_b
     if (pl_sanitize_name(name, clean, sizeof(clean)) != 0 ||
         pl_build_path(clean, path, sizeof(path)) != 0)
         return -2;
-    if (fat32_mkdir(fs, PLAYLIST_DIR) != 0)
+    if (vfs_mkdir(fs, PLAYLIST_DIR) != 0)
         return -3;
 
     int slen = pl_serialize_m3u(doc, io_buf, io_cap);
     if (slen < 0)
         return -4;
 
-    fat32_file_t f;
-    if (fat32_create(fs, path, &f) != 0)
+    vfs_file_t f;
+    if (vfs_create(fs, path, &f) != 0)
         return -5;
-    if (slen > 0 && fat32_write(fs, &f, io_buf, (uint32_t)slen) < 0) {
-        (void)fat32_close(fs, &f);
+    if (slen > 0 && vfs_write(fs, &f, io_buf, (uint32_t)slen) < 0) {
+        (void)vfs_close(fs, &f);
         return -6;
     }
-    return (fat32_close(fs, &f) == 0) ? 0 : -6;
+    return (vfs_close(fs, &f) == 0) ? 0 : -6;
 }
 
-int pl_delete(fat32_fs_t *fs, const char *name)
+int pl_delete(vfs_fs_t *fs, const char *name)
 {
     if (!fs || !fs->mounted || !name)
         return -1;
     char path[96];
     if (pl_build_path(name, path, sizeof(path)) != 0)
         return -2;
-    return fat32_delete_recursive(fs, path);
+    return vfs_delete_recursive(fs, path);
 }
 
-int pl_rename(fat32_fs_t *fs, const char *old_name, const char *new_name)
+int pl_rename(vfs_fs_t *fs, const char *old_name, const char *new_name)
 {
     if (!fs || !fs->mounted || !old_name || !new_name)
         return -1;
@@ -578,10 +579,10 @@ int pl_rename(fat32_fs_t *fs, const char *old_name, const char *new_name)
     if (pl_build_path(old_name, old_path, sizeof(old_path)) != 0 ||
         pl_build_path(new_name, new_path, sizeof(new_path)) != 0)
         return -2;
-    return fat32_move(fs, old_path, new_path);
+    return vfs_move(fs, old_path, new_path);
 }
 
-void pl_mgr_init(pl_mgr_t *mgr, fat32_fs_t *fs, uint8_t *io_buf, uint32_t io_cap)
+void pl_mgr_init(pl_mgr_t *mgr, vfs_fs_t *fs, uint8_t *io_buf, uint32_t io_cap)
 {
     if (!mgr) return;
     pl_zero(mgr, sizeof(*mgr));

@@ -9,12 +9,20 @@
 
 #define GATEWARE_FLASH_OFFSET 0x000000u
 #define GATEWARE_MAX_SLOT     0x0C0000u
+#define SPIFS_FLASH_OFFSET    0x100000u
+#define SPIFS_FLASH_SIZE      0x300000u
+#define SPIFS_SECTOR_SIZE     4096u
 
-void     spi_flash_read(uint32_t addr, uint8_t *dst, uint32_t len);
-uint8_t  spi_flash_wakeup(void);
-uint32_t spi_flash_rdid(void);
-uint8_t  spi_flash_rdsr(void);
-uint32_t spi_flash_crc32(const uint8_t *data, uint32_t len);
+void        spi_flash_read(uint32_t addr, uint8_t *dst, uint32_t len);
+uint8_t     spi_flash_wakeup(void);
+uint32_t    spi_flash_rdid(void);
+uint8_t     spi_flash_rdsr(void);
+uint32_t    spi_flash_detect_bytes(uint32_t rdid);
+const char *spi_flash_chip_name(uint32_t rdid);
+int         spi_flash_region_read(uint32_t off, void *dst, uint32_t len);
+int         spi_flash_region_prog(uint32_t off, const void *src, uint32_t len);
+int         spi_flash_region_erase_4k(uint32_t off);
+uint32_t    spi_flash_crc32(const uint8_t *data, uint32_t len);
 int      spi_flash_write_image(uint32_t flash_off, const uint8_t *data, uint32_t len);
 int      ptcf_validate_mac(const uint8_t mac[6]);
 int      ptcf_load(panotune_cfg_t *cfg);

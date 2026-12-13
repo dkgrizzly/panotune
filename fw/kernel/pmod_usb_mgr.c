@@ -100,13 +100,14 @@ static void u_log2(const pmod_usb_ctx_t *ctx, const char *a, const char *b)
     }
 }
 
-static int file_exists_size(fat32_fs_t *fs, const char *path, uint32_t *size_out)
+static int file_exists_size(vfs_fs_t *fs, const char *path, uint32_t *size_out)
 {
-    fat32_file_t f;
-    if (!fs || !fs->mounted || fat32_open(fs, path, &f) != 0)
+    vfs_file_t f;
+    if (!fs || !fs->mounted || vfs_open(fs, path, &f) != 0)
         return 0;
     if (size_out)
         *size_out = f.size;
+    (void)vfs_close(fs, &f);
     return 1;
 }
 
@@ -126,19 +127,22 @@ static int read_usb_and_load(pmod_usb_ctx_t *ctx, const char *path, const char *
 {
     if (!ctx || !ctx->mgr || !ctx->fs || !ctx->fs->mounted || !ctx->stage_buf || ctx->stage_cap == 0u)
         return -1;
-    fat32_file_t f;
-    if (fat32_open(ctx->fs, path, &f) != 0)
+    vfs_file_t f;
+    if (vfs_open(ctx->fs, path, &f) != 0)
         return -3;
-    if (f.size == 0u || f.size > ctx->stage_cap)
+    if (f.size == 0u || f.size > ctx->stage_cap) {
+        (void)vfs_close(ctx->fs, &f);
         return -4;
+    }
 
     uint32_t got = 0u;
     while (got < f.size) {
-        int n = fat32_read(ctx->fs, &f, ctx->stage_buf + got, f.size - got);
+        int n = vfs_read(ctx->fs, &f, ctx->stage_buf + got, f.size - got);
         if (n <= 0)
             break;
         got += (uint32_t)n;
     }
+    (void)vfs_close(ctx->fs, &f);
     if (got != f.size)
         return -5;
 
@@ -151,7 +155,7 @@ typedef struct {
     uint32_t count;
 } usb_mod_scan_t;
 
-static int scan_pmods_cb(const fat32_dirent_t *ent, void *user)
+static int scan_pmods_cb(const vfs_dirent_t *ent, void *user)
 {
     usb_mod_scan_t *sc = (usb_mod_scan_t *)user;
     if ((ent->attr & 0x10u) != 0u || !u_ends_ci(ent->name, ".pmod"))
@@ -186,10 +190,10 @@ static void disable_other_enabled_speakers(pmod_usb_ctx_t *ctx, const char *keep
     unload_other_loaded_speakers(ctx, keep_name);
     if (!ctx->fs || !ctx->fs->mounted)
         return;
-    (void)fat32_mkdir(ctx->fs, PMOD_USB_DIR_DISABLED);
+    (void)vfs_mkdir(ctx->fs, PMOD_USB_DIR_DISABLED);
     usb_mod_scan_t sc;
     sc.count = 0u;
-    if (fat32_list_dir(ctx->fs, PMOD_USB_DIR_ENABLED, scan_pmods_cb, &sc) < 0)
+    if (vfs_list_dir(ctx->fs, PMOD_USB_DIR_ENABLED, scan_pmods_cb, &sc) < 0)
         return;
     for (uint32_t i = 0u; i < sc.count; i++) {
         if (keep_name && u_eq_ci(sc.names[i], keep_name))
@@ -200,7 +204,7 @@ static void disable_other_enabled_speakers(pmod_usb_ctx_t *ctx, const char *keep
         char src[96], dst[96];
         u_join_path(src, sizeof(src), PMOD_USB_DIR_ENABLED, sc.names[i]);
         u_join_path(dst, sizeof(dst), PMOD_USB_DIR_DISABLED, sc.names[i]);
-        (void)fat32_move(ctx->fs, src, dst);
+        (void)vfs_move(ctx->fs, src, dst);
     }
 }
 
@@ -240,10 +244,10 @@ void pmod_usb_autoload(pmod_usb_ctx_t *ctx)
     const char *dir = PMOD_USB_DIR_ENABLED;
     usb_mod_scan_t sc;
     sc.count = 0u;
-    if (fat32_list_dir(ctx->fs, dir, scan_pmods_cb, &sc) < 0) {
+    if (vfs_list_dir(ctx->fs, dir, scan_pmods_cb, &sc) < 0) {
         sc.count = 0u;
         dir = PMOD_USB_DIR_LEGACY;
-        if (fat32_list_dir(ctx->fs, dir, scan_pmods_cb, &sc) < 0)
+        if (vfs_list_dir(ctx->fs, dir, scan_pmods_cb, &sc) < 0)
             return;
     }
 
@@ -334,14 +338,14 @@ uint32_t pmod_usb_list(pmod_usb_ctx_t *ctx, pmod_usb_item_t *out, uint32_t max_o
     if (ctx->fs && ctx->fs->mounted) {
         usb_mod_scan_t sc;
         sc.count = 0u;
-        if (fat32_list_dir(ctx->fs, PMOD_USB_DIR_ENABLED, scan_pmods_cb, &sc) >= 0) {
+        if (vfs_list_dir(ctx->fs, PMOD_USB_DIR_ENABLED, scan_pmods_cb, &sc) >= 0) {
             for (uint32_t i = 0u; i < sc.count && count < max_out; i++) {
                 int sl = pmod_is_loaded(ctx->mgr, sc.names[i]);
                 fill_usb_item(ctx->mgr, &out[count++], sc.names[i], sl, 1u, 1u, sc.sizes[i]);
             }
         }
         sc.count = 0u;
-        if (fat32_list_dir(ctx->fs, PMOD_USB_DIR_DISABLED, scan_pmods_cb, &sc) >= 0) {
+        if (vfs_list_dir(ctx->fs, PMOD_USB_DIR_DISABLED, scan_pmods_cb, &sc) >= 0) {
             for (uint32_t i = 0u; i < sc.count && count < max_out; i++) {
                 if (find_item_idx(out, count, sc.names[i]) >= 0)
                     continue;
@@ -366,8 +370,8 @@ int pmod_usb_set_enabled(pmod_usb_ctx_t *ctx, const char *name, int enable)
 {
     if (!ctx || !ctx->mgr || !ctx->fs || !ctx->fs->mounted || !valid_mod_name(name))
         return -1;
-    if (fat32_mkdir(ctx->fs, PMOD_USB_DIR_ENABLED) < 0 ||
-        fat32_mkdir(ctx->fs, PMOD_USB_DIR_DISABLED) < 0)
+    if (vfs_mkdir(ctx->fs, PMOD_USB_DIR_ENABLED) < 0 ||
+        vfs_mkdir(ctx->fs, PMOD_USB_DIR_DISABLED) < 0)
         return -2;
 
     char en_path[96], dis_path[96];
@@ -382,7 +386,7 @@ int pmod_usb_set_enabled(pmod_usb_ctx_t *ctx, const char *name, int enable)
             return -3;
         unload_slot_by_name(ctx, name);
         if (in_en)
-            return fat32_move(ctx->fs, en_path, dis_path);
+            return vfs_move(ctx->fs, en_path, dis_path);
         return 0;
     }
 
@@ -397,7 +401,7 @@ int pmod_usb_set_enabled(pmod_usb_ctx_t *ctx, const char *name, int enable)
         disable_other_enabled_speakers(ctx, name);
 
     if (in_dis) {
-        int mrc = fat32_move(ctx->fs, dis_path, en_path);
+        int mrc = vfs_move(ctx->fs, dis_path, en_path);
         if (mrc < 0)
             return mrc;
     }
@@ -478,28 +482,28 @@ int pmod_usb_handle_upload(pmod_usb_ctx_t *ctx, const char *name, const uint8_t 
     }
 
     if (persist) {
-        if (fat32_mkdir(ctx->fs, PMOD_USB_DIR_ENABLED) < 0)
+        if (vfs_mkdir(ctx->fs, PMOD_USB_DIR_ENABLED) < 0)
             return -20;
         char en_path[96], dis_path[96];
         u_join_path(en_path, sizeof(en_path), PMOD_USB_DIR_ENABLED, name);
         u_join_path(dis_path, sizeof(dis_path), PMOD_USB_DIR_DISABLED, name);
-        (void)fat32_delete_recursive(ctx->fs, dis_path);
+        (void)vfs_delete_recursive(ctx->fs, dis_path);
 
-        fat32_file_t f;
-        if (fat32_create(ctx->fs, en_path, &f) < 0)
+        vfs_file_t f;
+        if (vfs_create(ctx->fs, en_path, &f) < 0)
             return -21;
         uint32_t off = 0u;
         while (off < len) {
             uint32_t chunk = ((len - off) > 4096u) ? 4096u : (len - off);
-            int w = fat32_write(ctx->fs, &f, data + off, chunk);
+            int w = vfs_write(ctx->fs, &f, data + off, chunk);
             if (w <= 0) {
-                (void)fat32_close(ctx->fs, &f);
-                (void)fat32_delete_recursive(ctx->fs, en_path);
+                (void)vfs_close(ctx->fs, &f);
+                (void)vfs_delete_recursive(ctx->fs, en_path);
                 return -22;
             }
             off += (uint32_t)w;
         }
-        if (fat32_close(ctx->fs, &f) < 0)
+        if (vfs_close(ctx->fs, &f) < 0)
             return -23;
     }
     return sl;
