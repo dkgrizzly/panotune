@@ -155,7 +155,7 @@ static int hc_fetch_internal(const pmod_mgr_t *mgr, const char *url,
     static hc_url_t parsed;
     static char cur_url[1536];
     static char req[1792];
-    static char hdr[4096];
+    static char hdr_line[1600];
     static uint8_t rx_tmp[2048];
     static char loc[1536];
 
@@ -285,23 +285,60 @@ static int hc_fetch_internal(const pmod_mgr_t *mgr, const char *url,
             return -9;
         }
 
-        uint32_t hdr_len = 0u, hdr_end = 0u;
-        int eof = 0;
+        uint32_t line_len = 0u, rem_off = 0u, rem_len = 0u, content_len = 0u;
+        int line_trunc = 0, first_line = 1, hdr_done = 0, eof = 0, has_cl = 0, is_chunked = 0;
+        res.http_status = 0;
+        loc[0] = 0;
 
-        while (hdr_end == 0u && hdr_len + 1u < sizeof(hdr) && (int32_t)(net_now_ms() - deadline) < 0) {
+        while (!hdr_done && (int32_t)(net_now_ms() - deadline) < 0) {
             net_poll();
             if (yield_fn)
                 yield_fn();
-            int n = cur.is_tls ? pmod_tls_recv(mgr, handle, hdr + hdr_len, sizeof(hdr) - 1u - hdr_len)
-                               : net_tcp_recv(handle, hdr + hdr_len, sizeof(hdr) - 1u - hdr_len);
+            int n = cur.is_tls ? pmod_tls_recv(mgr, handle, rx_tmp, sizeof(rx_tmp))
+                               : net_tcp_recv(handle, rx_tmp, sizeof(rx_tmp));
             if (n > 0) {
-                hdr_len += (uint32_t)n;
-                hdr[hdr_len] = 0;
-                for (uint32_t i = 0u; i + 3u < hdr_len; i++) {
-                    if (hdr[i] == '\r' && hdr[i + 1u] == '\n' &&
-                        hdr[i + 2u] == '\r' && hdr[i + 3u] == '\n') {
-                        hdr_end = i + 4u;
-                        break;
+                deadline = net_now_ms() + timeout_ms;
+                for (uint32_t i = 0u; i < (uint32_t)n; i++) {
+                    char ch = (char)rx_tmp[i];
+                    if (ch == '\r')
+                        continue;
+                    if (ch == '\n') {
+                        hdr_line[line_len] = 0;
+                        if (line_len == 0u && !line_trunc) {
+                            hdr_done = 1;
+                            rem_off = i + 1u;
+                            rem_len = (uint32_t)n - rem_off;
+                            break;
+                        }
+                        if (first_line) {
+                            const char *sp = hdr_line;
+                            while (*sp && *sp != ' ') sp++;
+                            res.http_status = (int)hc_parse_u32(sp);
+                            first_line = 0;
+                        } else if (!line_trunc) {
+                            if (http_chk_ci_starts(hdr_line, "content-length:")) {
+                                content_len = hc_parse_u32(hdr_line + 15);
+                                has_cl = 1;
+                            } else if (http_chk_ci_starts(hdr_line, "location:")) {
+                                const char *v = hdr_line + 9;
+                                while (*v == ' ' || *v == '\t') v++;
+                                uint32_t k = 0u;
+                                while (v[k] && k + 1u < sizeof(loc)) {
+                                    loc[k] = v[k];
+                                    k++;
+                                }
+                                loc[k] = 0;
+                            } else if (http_chk_ci_starts(hdr_line, "transfer-encoding:") &&
+                                       http_chk_ci_contains(hdr_line + 18, line_len - 18u, "chunked")) {
+                                is_chunked = 1;
+                            }
+                        }
+                        line_len = 0u;
+                        line_trunc = 0;
+                    } else if (line_len + 1u < sizeof(hdr_line)) {
+                        hdr_line[line_len++] = ch;
+                    } else {
+                        line_trunc = 1;
                     }
                 }
             } else if (n < 0) {
@@ -315,38 +352,13 @@ static int hc_fetch_internal(const pmod_mgr_t *mgr, const char *url,
                 break;
             }
         }
-        if (hdr_end == 0u) {
+        if (!hdr_done) {
             if (cur.is_tls) pmod_tls_close(mgr, handle);
             else            net_tcp_close(handle);
             res.err_code = eof ? -10 : -11;
             hc_scpy(res.error, sizeof(res.error), eof ? "bad_http_hdr" : "hdr_timeout");
             if (res_out) *res_out = res;
             return res.err_code;
-        }
-
-        const char *sp = hdr;
-        while (*sp && *sp != ' ') sp++;
-        res.http_status = (int)hc_parse_u32(sp);
-        uint32_t content_len = 0u;
-        int has_cl = 0;
-        loc[0] = 0;
-        for (uint32_t i = 0u; i < hdr_end; i++) {
-            if (hdr[i] == '\n') {
-                const char *ln = hdr + i + 1u;
-                if (http_chk_ci_starts(ln, "content-length:")) {
-                    content_len = hc_parse_u32(ln + 15);
-                    has_cl = 1;
-                } else if (http_chk_ci_starts(ln, "location:")) {
-                    const char *v = ln + 9;
-                    while (*v == ' ' || *v == '\t') v++;
-                    uint32_t k = 0u;
-                    while (v[k] && v[k] != '\r' && v[k] != '\n' && k + 1u < sizeof(loc)) {
-                        loc[k] = v[k];
-                        k++;
-                    }
-                    loc[k] = 0;
-                }
-            }
         }
 
         if ((res.http_status == 301 || res.http_status == 302 || res.http_status == 303 ||
@@ -358,14 +370,14 @@ static int hc_fetch_internal(const pmod_mgr_t *mgr, const char *url,
         }
 
         http_chunk_dec_t chk;
-        http_chunk_reset(&chk, http_hdr_has_chunked(hdr, hdr_end));
+        http_chunk_reset(&chk, is_chunked);
         hc_sink_ctx_t sink = {
             .buf = out_buf, .cap = out_cap, .len = 0u, .total = 0u, .crc = 0u,
             .cb = (res.http_status >= 200 && res.http_status < 300) ? cb : 0,
             .user = user, .cb_err = 0
         };
-        if (hdr_len > hdr_end)
-            http_chunk_feed(&chk, (const uint8_t *)(hdr + hdr_end), hdr_len - hdr_end, hc_sink_cb, &sink);
+        if (rem_len > 0u)
+            http_chunk_feed(&chk, rx_tmp + rem_off, rem_len, hc_sink_cb, &sink);
 
         while (!chk.done && !sink.cb_err && (!has_cl || sink.total < content_len) &&
                (int32_t)(net_now_ms() - deadline) < 0) {
