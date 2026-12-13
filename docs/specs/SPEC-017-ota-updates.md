@@ -1,6 +1,6 @@
 # SPEC-017: Opt-In OTA Updates via GitHub Releases (M19)
 
-- **Status**: Implemented & Verified in Simulation/Host Tests (Live Hardware OTA Verification Pending v0.8.1 Release)
+- **Status**: Implemented & Verified (Host Sanitizer, Verilator SoC & Live G1 Hardware `v0.8.0` -> `v0.8.2` OTA Verified)
 - **License**: `GPL-3.0-or-later`
 - **Target Source**: Static release `manifest.json` + SHA-256 verified blobs hosted on GitHub Releases (`https://github.com/dkgrizzly/panotune/releases/latest/download/manifest.json`), with optional custom override in `/factory`.
 

@@ -26,7 +26,7 @@
 | **M16** | 4 MB (`32 Mbit`) SPI Flash Internal LittleFS, USB Fallback & `/factory` Provisioning | Complete (Hardware Verified) |
 | **M17** | SNTPv4 NTP Clock Sync, Cron-Like Task Scheduler & Optional VGA Banner Clock | Complete (Hardware Verified) |
 | **M18** | Hardware-Accelerated HTTPS/TLS (`tls.pmod` + `mbedTLS` + `secworks`) | Complete (Hardware Verified) |
-| **M19** | Opt-In GitHub Releases OTA Updates (`manifest.json` + `/configuration` Card) | Complete (Host + Sim Verified; Live G1 Verify Next) |
+| **M19** | Opt-In GitHub Releases OTA Updates (`manifest.json` + `/configuration` Card) | Complete (Host, Sim & Live G1 `v0.8.0 -> v0.8.2` OTA Verified) |
 | **M20** | Port to Panologic G2 Hardware with Full Feature Parity (Maintained Onward) | Planned |
 
 See [docs/specs/COMPLIANCE.md](docs/specs/COMPLIANCE.md) for per-requirement verification details.
