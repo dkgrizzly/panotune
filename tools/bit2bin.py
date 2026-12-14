@@ -42,8 +42,8 @@ def bit_to_bin(bit_bytes: bytes) -> tuple[dict[str, str], bytes]:
 
     if raw is None or len(raw) < 64:
         raise ValueError("Missing bitstream payload field 'e'")
-    if (len(raw) % 4) != 0:
-        raise ValueError(f"Bitstream length {len(raw)} is not 32-bit word aligned")
+    if (len(raw) % 2) != 0:
+        raise ValueError(f"Bitstream length {len(raw)} is not 16-bit word aligned")
     if b"\xaa\x99\x55\x66" not in raw[:256]:
         raise ValueError("Missing Xilinx sync word 0xAA995566 in bitstream header")
     return meta, raw

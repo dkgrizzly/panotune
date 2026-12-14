@@ -161,11 +161,23 @@ static void test_kalman_convergence(void)
         sendspin_test_kalman_update(kbuf, t1, t2, t3, t4);
         loc_us += 500000LL;
     }
-    int64_t final_true_off = t0_off + ((loc_us - 500000LL) * 40LL) / 1000000LL;
-    int64_t srv_check = loc_us - 500000LL + final_true_off;
-    int64_t est_loc = sendspin_test_kalman_s2l(kbuf, srv_check);
-    int64_t err_us = est_loc - (loc_us - 500000LL);
-    assert(err_us > -150 && err_us < 150);
+    /* Verify +64 ppm (G2 44.1kHz MCLK skew) also converges accurately within +/-150 us */
+    memset(kbuf, 0, sizeof(kbuf));
+    sendspin_test_kalman_init(kbuf);
+    loc_us = 2000000LL;
+    for (int i = 0; i < 40; i++) {
+        int64_t true_off = t0_off + (loc_us * 64LL) / 1000000LL;
+        int64_t t1 = loc_us;
+        int64_t t2 = t1 + true_off + 1000LL + jitter[i & 3];
+        int64_t t3 = t2 + 100LL;
+        int64_t t4 = loc_us + 2100LL;
+        sendspin_test_kalman_update(kbuf, t1, t2, t3, t4);
+        loc_us += 500000LL;
+    }
+    int64_t g2_true = t0_off + ((loc_us - 500000LL) * 64LL) / 1000000LL;
+    int64_t g2_est  = sendspin_test_kalman_s2l(kbuf, loc_us - 500000LL + g2_true);
+    int64_t g2_err  = g2_est - (loc_us - 500000LL);
+    assert(g2_err > -150 && g2_err < 150);
 }
 
 // -----------------------------------------------------------------------------
@@ -444,10 +456,37 @@ static void test_sendspin_pmod_session(void)
     assert(strstr((char *)(hello_pt + 1), "artwork@v1") != 0);
     assert(strstr((char *)(hello_pt + 1), "\"format\":\"jpeg\"") != 0);
     assert(strstr((char *)(hello_pt + 1), "\"media_width\":256") != 0);
+    assert(strstr((char *)(hello_pt + 1), "\"buffer_capacity\":196608") != 0);
 
-    /* Send server/hello + server/command(volume=72) + server/state(title) + stream/start + audio */
+    /* Send server/hello, complete valid 8-probe server/time burst, then command/state/start */
     send_enc_json(&ini, "{\"type\":\"server/hello\",\"payload\":{\"server_id\":\"srv1\"}}");
-    send_enc_json(&ini, "{\"type\":\"server/time\",\"payload\":{\"client_transmitted\":1000000,\"server_received\":1000500,\"server_transmitted\":1000600}}");
+    m_proto->poll();
+    {
+        uint8_t tc[1024], tp[1024];
+        uint32_t tcl = pop_ws_frame_from_tx(tc), tpl = 0u;
+        assert(ss_noise_decrypt(&ini, tc, tcl, tp, &tpl) == 0);
+        tp[tpl] = 0;
+        assert(strstr((char *)(tp + 1), "\"type\":\"client/time\"") != 0);
+    }
+    for (int bi = 0; bi < 8; bi++) {
+        char stmsg[192];
+        int64_t t1 = (int64_t)m_time_us;
+        int64_t tsrv = t1 + 500LL;
+        m_time_us += 1000ULL;
+        snprintf(stmsg, sizeof(stmsg),
+                 "{\"type\":\"server/time\",\"payload\":{\"client_transmitted\":%lld,\"server_received\":%lld,\"server_transmitted\":%lld}}",
+                 (long long)t1, (long long)tsrv, (long long)tsrv);
+        send_enc_json(&ini, stmsg);
+        m_proto->poll();
+        uint8_t tc[1024], tp[1024];
+        uint32_t tcl = pop_ws_frame_from_tx(tc), tpl = 0u;
+        assert(ss_noise_decrypt(&ini, tc, tcl, tp, &tpl) == 0);
+        tp[tpl] = 0;
+        if (bi < 7)
+            assert(strstr((char *)(tp + 1), "\"type\":\"client/time\"") != 0);
+        else
+            assert(strstr((char *)(tp + 1), "\"type\":\"client/state\"") != 0);
+    }
     send_enc_json(&ini, "{\"type\":\"server/command\",\"payload\":{\"player\":{\"command\":\"volume\",\"volume\":72}}}");
     send_enc_json(&ini, "{\"type\":\"server/state\",\"payload\":{\"metadata\":{\"title\":\"Sendspin Track\"}}}");
     send_enc_json(&ini, "{\"type\":\"stream/start\",\"payload\":{\"player\":{\"codec\":\"pcm\",\"sample_rate\":48000,\"channels\":2,\"bit_depth\":16}}}");
@@ -555,21 +594,42 @@ static void test_sendspin_plaintext_music_assistant(void)
     assert(strstr((char *)out, "\"product_name\":\"PanoTune\"") != 0);
     assert(strstr((char *)out, "\"format\":\"png\"") != 0);
 
-    /* Feed Music Assistant server/hello (no server/activate!) + muted command */
+    /* Feed Music Assistant server/hello, complete valid 8-probe burst, verify client/state waits for count>=1 */
     const char *sh = "{\"type\":\"server/hello\",\"payload\":{\"server_id\":\"ma\",\"version\":1,\"active_roles\":[\"player@v1\"]}}";
     push_ws_frame_to_rx(0x01u, (const uint8_t *)sh, (uint32_t)strlen(sh));
+    m_proto->poll();
+    ol = pop_ws_frame_from_tx(out); out[ol] = 0;
+    assert(strstr((char *)out, "\"type\":\"client/time\"") != 0);
+    assert(m_tx_len == 0u); /* client/state NOT sent before kalman.count >= 1 */
+
+    for (int bi = 0; bi < 8; bi++) {
+        char stmsg[192];
+        int64_t t1 = (int64_t)m_time_us;
+        m_time_us += 1000ULL;
+        snprintf(stmsg, sizeof(stmsg),
+                 "{\"type\":\"server/time\",\"payload\":{\"client_transmitted\":%lld,\"server_received\":%lld,\"server_transmitted\":%lld}}",
+                 (long long)t1, (long long)(t1 + 500LL), (long long)(t1 + 500LL));
+        push_ws_frame_to_rx(0x01u, (const uint8_t *)stmsg, (uint32_t)strlen(stmsg));
+        m_proto->poll();
+        if (bi < 7) {
+            ol = pop_ws_frame_from_tx(out); out[ol] = 0;
+            assert(strstr((char *)out, "\"type\":\"client/time\"") != 0);
+        }
+    }
+    ol = pop_ws_frame_from_tx(out); out[ol] = 0;
+    assert(strstr((char *)out, "\"type\":\"client/state\"") != 0);
+    assert(strstr((char *)out, "\"available\":true") != 0);
+    assert(strstr((char *)out, "\"state\":\"synchronized\"") != 0);
+    assert(strstr((char *)out, "\"output_delay_ms\":0") != 0);
+    assert(strstr((char *)out, "\"set_output_delay\"") != 0);
+    assert(strstr((char *)out, "\"artwork\":{\"channels\":[{\"source\":\"album\",\"format\":\"png\",\"width\":256,\"height\":256}]}") != 0);
+
     const char *mc = "{\"type\":\"server/command\",\"payload\":{\"player\":{\"command\":\"mute\",\"muted\":true}}}";
     push_ws_frame_to_rx(0x01u, (const uint8_t *)mc, (uint32_t)strlen(mc));
     m_proto->poll();
-
-    ol = pop_ws_frame_from_tx(out); out[ol] = 0;
-    assert(strstr((char *)out, "\"type\":\"client/state\"") != 0);
-    assert(strstr((char *)out, "\"state\":\"synchronized\"") != 0);
-    assert(strstr((char *)out, "\"artwork\":{\"channels\":[{\"source\":\"album\",\"format\":\"png\",\"width\":256,\"height\":256}]}") != 0);
-
-    ol = pop_ws_frame_from_tx(out); out[ol] = 0;
-    assert(strstr((char *)out, "\"type\":\"client/time\"") != 0);
     assert(m_mute == 1);
+    ol = pop_ws_frame_from_tx(out); out[ol] = 0;
+    assert(strstr((char *)out, "\"muted\":true") != 0);
 
     /* Inject fragmented type 8 PNG artwork frame across 2 WS frames */
     uint8_t part1[13] = {0x08u, 0,0,0,0,0,0,0,1, 0x89u, 'P', 'N', 'G'};
@@ -699,57 +759,73 @@ static void test_sendspin_sync_and_standby(void)
     m_tx_len -= http_len;
     assert(pop_ws_frame_from_tx(out) > 0u); /* client/hello */
 
-    /* 1) Initial 8-probe fast client/time burst (200 ms retry on drop, 25 ms post-reply pacing) -> 500 ms steady */
+    /* 1) Initial 8-probe valid client/time burst (200 ms timeout drops partial burst & retries in 200 ms;
+     *    back-to-back replies select lowest max_error > 0 and schedule next burst in 1000 ms) */
     const char *sh = "{\"type\":\"server/hello\",\"payload\":{\"server_id\":\"srv\",\"version\":1,\"active_roles\":[\"player@v1\"]}}";
     push_ws_frame_to_rx(0x01u, (const uint8_t *)sh, (uint32_t)strlen(sh));
     m_proto->poll();
-    assert(pop_ws_frame_from_tx(out) > 0u); /* client/state */
     uint32_t tl = pop_ws_frame_from_tx(out);
     out[tl] = 0;
     assert(strstr((char *)out, "\"type\":\"client/time\"") != 0);
+    assert(m_tx_len == 0u); /* client/state waits for valid burst */
     assert(sendspin_test_time_burst_rem() == 8u);
 
-    /* Before 200 ms retry timeout: no retry sent; at 200 ms: retry emitted */
+    /* Before 200 ms timeout: no retry; at 200 ms: partial burst dropped -> new burst 200 ms later */
     m_time_us += 199000ULL;
     m_proto->poll();
     assert(m_tx_len == 0u);
-    m_time_us += 1000ULL;
+    m_time_us += 1000ULL; /* 200 ms timeout fires -> burst dropped */
+    m_proto->poll();
+    assert(m_tx_len == 0u);
+    m_time_us += 200000ULL; /* +200 ms -> new burst emitted */
     m_proto->poll();
     assert(m_tx_len > 0u);
     tl = pop_ws_frame_from_tx(out); out[tl] = 0;
     assert(strstr((char *)out, "\"type\":\"client/time\"") != 0);
+    assert(sendspin_test_time_burst_rem() == 8u);
 
-    /* Answer probe #1, verify 25 ms pacing for remaining 7 burst probes (exact +1,000,000 us server offset) */
+    /* Answer all 8 probes back-to-back selecting lowest max_error > 0 (+1,000,000 us exact offset) */
     const int64_t srv_off = 1000000LL;
     for (int i = 0; i < 8; i++) {
         char stime[192];
-        int64_t t1 = (int64_t)m_time_us - (i == 0 ? 1000LL : 0LL);
-        int64_t tsrv = t1 + srv_off;
+        int64_t rtt = (i == 3) ? 400LL : 4000LL; /* Probe #3 has lowest max_error = 200 us */
+        int64_t t1 = (int64_t)m_time_us;
+        int64_t tsrv = t1 + srv_off + rtt / 2;
+        m_time_us += (uint64_t)rtt;
         snprintf(stime, sizeof(stime),
                  "{\"type\":\"server/time\",\"payload\":{\"client_transmitted\":%lld,\"server_received\":%lld,\"server_transmitted\":%lld}}",
                  (long long)t1, (long long)tsrv, (long long)tsrv);
         push_ws_frame_to_rx(0x01u, (const uint8_t *)stime, (uint32_t)strlen(stime));
         m_proto->poll();
         assert(sendspin_test_time_burst_rem() == (uint8_t)(7 - i));
-        if (i < 7) {
-            m_time_us += 24000ULL;
-            m_proto->poll();
-            assert(m_tx_len == 0u);
-            m_time_us += 1000ULL;
-            m_proto->poll();
-            tl = pop_ws_frame_from_tx(out); out[tl] = 0;
+        tl = pop_ws_frame_from_tx(out); out[tl] = 0;
+        if (i < 7)
             assert(strstr((char *)out, "\"type\":\"client/time\"") != 0);
-        }
+        else
+            assert(strstr((char *)out, "\"type\":\"client/state\"") != 0);
     }
     assert(sendspin_test_time_burst_rem() == 0u);
-    /* Steady-state 500 ms cadence after burst */
-    m_time_us += 490000ULL;
+    /* Fast burst cadence = 1000 ms for initial bursts */
+    m_time_us += 990000ULL;
     m_proto->poll();
     assert(m_tx_len == 0u);
     m_time_us += 10000ULL;
     m_proto->poll();
     tl = pop_ws_frame_from_tx(out); out[tl] = 0;
     assert(strstr((char *)out, "\"type\":\"client/time\"") != 0);
+    /* Answer second burst cleanly so bursts don't time out during sync checks below */
+    for (int i = 0; i < 8; i++) {
+        char stime[192];
+        int64_t t1 = (int64_t)m_time_us;
+        int64_t tsrv = t1 + srv_off + 200LL;
+        m_time_us += 400ULL;
+        snprintf(stime, sizeof(stime),
+                 "{\"type\":\"server/time\",\"payload\":{\"client_transmitted\":%lld,\"server_received\":%lld,\"server_transmitted\":%lld}}",
+                 (long long)t1, (long long)tsrv, (long long)tsrv);
+        push_ws_frame_to_rx(0x01u, (const uint8_t *)stime, (uint32_t)strlen(stime));
+        m_proto->poll();
+        if (i < 7) (void)pop_ws_frame_from_tx(out);
+    }
 
     /* 2) Startup hold on +600 ms early stream, release at +100 ms with exact 4800-frame silence pad */
     const char *ss = "{\"type\":\"stream/start\",\"payload\":{\"player\":{\"codec\":\"pcm\",\"sample_rate\":48000,\"channels\":2,\"bit_depth\":16}}}";
@@ -776,6 +852,15 @@ static void test_sendspin_sync_and_standby(void)
     assert(m_start_hold == 0 && sendspin_test_sync_state() == 3);
     assert(m_sync_adj_calls == 1 && m_sync_adj_last == 4800);
 
+    /* Confirm JSON control frames STILL pump immediately when stream_in_free == 0 */
+    m_stream_in_free_val = 0u;
+    const char *ping_json = "{\"type\":\"server/command\",\"payload\":{\"player\":{\"command\":\"set_output_delay\",\"output_delay_ms\":0}}}";
+    push_ws_frame_to_rx(0x01u, (const uint8_t *)ping_json, (uint32_t)strlen(ping_json));
+    m_proto->poll();
+    tl = pop_ws_frame_from_tx(out); out[tl] = 0;
+    assert(strstr((char *)out, "\"output_delay_ms\":0") != 0);
+    m_stream_in_free_val = 262144u;
+
     /* 3) stream/end -> STREAM_STANDBY via stream_reset("sendspin", ...) */
     int prev_rst = m_reset_cnt;
     const char *se = "{\"type\":\"stream/end\",\"payload\":{}}";
@@ -783,23 +868,33 @@ static void test_sendspin_sync_and_standby(void)
     m_proto->poll();
     assert(m_reset_cnt == prev_rst + 1 && strcmp(m_last_reset_proto, "sendspin") == 0);
 
-    /* 4) Late arrival (-120 ms lead) drops exact 5760 leading frames immediately */
+    /* 4) Entirely-past short chunk dropped during WAIT_FIRST; partial-past (-120 ms, 150 ms long) drops -5760 frames */
     m_sync_adj_calls = 0; m_sync_adj_last = 0;
     push_ws_frame_to_rx(0x01u, (const uint8_t *)ss, (uint32_t)strlen(ss));
     m_proto->poll();
     assert(m_start_hold == 1);
+    int64_t stale_ts = (int64_t)m_time_us + srv_off - 120000LL;
+    ss_wr32be(ach + 1, (uint32_t)((uint64_t)stale_ts >> 32));
+    ss_wr32be(ach + 5, (uint32_t)(uint64_t)stale_ts);
+    push_ws_frame_to_rx(0x02u, ach, 169u); /* only 833 us long -> completely past -> dropped */
+    m_proto->poll();
+    assert(m_start_hold == 1 && sendspin_test_sync_state() == 1);
+
+    static uint8_t long_ach[9u + 28800u]; /* 150 ms @ 48k stereo 16-bit */
+    long_ach[0] = 0x04u;
+    memset(long_ach + 9u, 0x33, 28800u);
     int64_t late_srv_ts = (int64_t)m_time_us + srv_off - 120000LL;
-    ss_wr32be(ach + 1, (uint32_t)((uint64_t)late_srv_ts >> 32));
-    ss_wr32be(ach + 5, (uint32_t)(uint64_t)late_srv_ts);
-    push_ws_frame_to_rx(0x02u, ach, 169u);
+    ss_wr32be(long_ach + 1, (uint32_t)((uint64_t)late_srv_ts >> 32));
+    ss_wr32be(long_ach + 5, (uint32_t)(uint64_t)late_srv_ts);
+    push_ws_frame_to_rx(0x02u, long_ach, sizeof(long_ach));
     m_proto->poll();
     assert(m_start_hold == 0 && sendspin_test_sync_state() == 3);
     assert(m_sync_adj_calls == 1 && m_sync_adj_last == -5760);
 
-    /* 5) Adaptive micro-slip (10 ms for >= 1 ms err vs 50 ms for < 1 ms err) & >25 ms mid-stream resync */
+    /* 5) Proportional poll-driven micro-slip (15 ms for >=1 ms, 50 ms for >=250 us) & >40 ms one-shot resync */
     m_pipe_frames = 4800u; /* 100 ms pipeline */
     m_slip_cnt = 0;
-    m_time_us += 10000ULL;
+    m_time_us += 15000ULL;
     int64_t err2ms_ts = (int64_t)m_time_us + srv_off + 98000LL; /* +2 ms late */
     ss_wr32be(ach + 1, (uint32_t)((uint64_t)err2ms_ts >> 32));
     ss_wr32be(ach + 5, (uint32_t)(uint64_t)err2ms_ts);
@@ -807,24 +902,25 @@ static void test_sendspin_sync_and_standby(void)
     m_proto->poll();
     assert(m_slip_cnt == 1 && m_last_slip_dir == -1);
 
-    /* < 1 ms error should NOT slip at 10 ms, only at 50 ms */
-    m_time_us += 10000ULL;
-    int64_t err500us_ts = (int64_t)m_time_us + srv_off + 99500LL; /* +500 us late */
-    ss_wr32be(ach + 1, (uint32_t)((uint64_t)err500us_ts >> 32));
-    ss_wr32be(ach + 5, (uint32_t)(uint64_t)err500us_ts);
-    push_ws_frame_to_rx(0x02u, ach, 169u);
-    m_proto->poll();
-    assert(m_slip_cnt == 1);
-
-    m_time_us += 40000ULL;
-    err500us_ts = (int64_t)m_time_us + srv_off + 99500LL;
-    ss_wr32be(ach + 1, (uint32_t)((uint64_t)err500us_ts >> 32));
-    ss_wr32be(ach + 5, (uint32_t)(uint64_t)err500us_ts);
-    push_ws_frame_to_rx(0x02u, ach, 169u);
+    /* Poll-only continuous micro-slip WITHOUT pushing another chunk (next 15 ms triggers slip #2) */
+    m_time_us += 15000ULL;
     m_proto->poll();
     assert(m_slip_cnt == 2 && m_last_slip_dir == -1);
 
-    /* Sustained +60 ms error over 2 consecutive checks triggers coarse stream_sync_adjust(-2880) */
+    /* 500 us error uses 50 ms cadence (does not slip at +10 ms, slips at +50 ms) */
+    m_time_us += 10000ULL;
+    int64_t err500us_ts = (int64_t)m_time_us + srv_off + 99500LL;
+    ss_wr32be(ach + 1, (uint32_t)((uint64_t)err500us_ts >> 32));
+    ss_wr32be(ach + 5, (uint32_t)(uint64_t)err500us_ts);
+    push_ws_frame_to_rx(0x02u, ach, 169u);
+    m_proto->poll();
+    assert(m_slip_cnt == 2);
+
+    m_time_us += 45000ULL;
+    m_proto->poll();
+    assert(m_slip_cnt == 3 && m_last_slip_dir == -1);
+
+    /* Sustained +60 ms (>40 ms) error over 2 consecutive checks triggers one-shot stream_sync_adjust(-2880) */
     m_sync_adj_calls = 0; m_sync_adj_last = 0;
     for (int k = 0; k < 2; k++) {
         m_time_us += 15000ULL;
@@ -836,6 +932,13 @@ static void test_sendspin_sync_and_standby(void)
     }
     assert(sendspin_test_resyncs_issued() == 1u);
     assert(m_sync_adj_calls == 1 && m_sync_adj_last == -2880);
+
+    /* Test set_output_delay command propagates to client/state */
+    const char *odc = "{\"type\":\"server/command\",\"payload\":{\"player\":{\"command\":\"set_output_delay\",\"output_delay_ms\":40}}}";
+    push_ws_frame_to_rx(0x01u, (const uint8_t *)odc, (uint32_t)strlen(odc));
+    m_proto->poll();
+    tl = pop_ws_frame_from_tx(out); out[tl] = 0;
+    assert(strstr((char *)out, "\"output_delay_ms\":40") != 0);
 
     /* 6) stream/clear(player) -> standby reset; exit -> stream_stop */
     prev_rst = m_reset_cnt;

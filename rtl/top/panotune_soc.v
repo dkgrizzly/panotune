@@ -4,8 +4,16 @@
 `timescale 1ns / 1ps
 
 module panotune_soc #(
-    parameter        BOOT_INIT_HEX = "build/boot.hex",
-    parameter [7:0]  CLK_MHZ       = 8'd25
+    parameter        BOOT_INIT_HEX     = "build/boot.hex",
+    parameter [7:0]  CLK_MHZ           = 8'd25,
+    parameter [31:0] SYS_ID_VAL        = 32'h5054_0001,
+    parameter integer BTN_ACTIVE_LOW   = 0,
+    parameter integer LED_ACTIVE_LOW   = 1,
+    parameter integer SUPPORT_GMII     = 0,
+    parameter integer USB_MODE_ULPI    = 0,
+    parameter integer PIX_DIV          = 1,
+    parameter integer INTERNAL_MCLK_SEL= 0,
+    parameter integer MEM_ADDR_W       = 25
 ) (
     input  wire        clk,
     input  wire        rst_n,
@@ -13,16 +21,16 @@ module panotune_soc #(
     input  wire        usb_dcm_locked,
     input  wire        mem_init_done,
 
-    // PanoTune External Memory Bus (LPDDR in M2+, sim_ram in M1)
-    output wire        mem_req,
-    output wire        mem_we,
-    output wire        mem_burst,
-    output wire [24:2] mem_addr,
-    output wire [31:0] mem_wdata,
-    output wire [3:0]  mem_wstrb,
-    input  wire [31:0] mem_rdata,
-    input  wire        mem_rvalid,
-    input  wire        mem_ready,
+    // PanoTune External Memory Bus (LPDDR / DDR2 / sim_ram)
+    output wire                  mem_req,
+    output wire                  mem_we,
+    output wire                  mem_burst,
+    output wire [MEM_ADDR_W-1:2] mem_addr,
+    output wire [31:0]           mem_wdata,
+    output wire [3:0]            mem_wstrb,
+    input  wire [31:0]           mem_rdata,
+    input  wire                  mem_rvalid,
+    input  wire                  mem_ready,
 
     // SPI Flash
     output wire        spi_cs_n,
@@ -47,10 +55,11 @@ module panotune_soc #(
     output wire        soft_reset_req,
     output wire [2:0]  lpddr_rd_tap,
 
-    // Ethernet PHY (Micrel KSZ8721BL 10/100 MII + MDIO)
+    // Ethernet PHY (10/100 MII + Optional 1000M GMII + MDIO)
     inout  wire        eth_mdio,
     output wire        eth_mdc,
     input  wire [3:0]  eth_rxd,
+    input  wire [3:0]  eth_rxd_hi,
     input  wire        eth_rxdv,
     input  wire        eth_rxc,
     input  wire        eth_rxer,
@@ -58,12 +67,15 @@ module panotune_soc #(
     input  wire        eth_txc,
     output wire        eth_txen,
     output wire [3:0]  eth_txd,
+    output wire [3:0]  eth_txd_hi,
+    input  wire        eth_gtx_clk_in,
+    output wire        eth_gtx_clk_out,
     input  wire        eth_col,
     input  wire        eth_crs,
     input  wire        eth_int_n,
     input  wire        eth_link,
 
-    // USB Host (NXP ISP1760BE) & Hub (SMSC USB2513)
+    // USB Host (G1 ISP1760 + USB2513 OR G2 USB3300 ULPI)
     output wire        usb_cs_n,
     output wire        usb_rd_n,
     output wire        usb_wr_n,
@@ -74,11 +86,19 @@ module panotune_soc #(
     inout  wire        uhub_scl,
     inout  wire        uhub_sda,
 
-    // Audio Subsystem (IDT ICS307M + Wolfson WM8750BL + I2S TX)
+    input  wire        ulpi_clk,
+    input  wire        ulpi_dir,
+    input  wire        ulpi_nxt,
+    output wire        ulpi_stp,
+    inout  wire [7:0]  ulpi_data,
+    output wire        ulpi_rst_n,
+
+    // Audio Subsystem (IDT ICS307M or Internal G2 MCLK + WM8750 + I2S TX)
     input  wire        audio_mclk_in,
     output wire        idt_sclk,
     output wire        idt_data,
     output wire        idt_strobe,
+    output wire        mclk_sel_44k1,
     inout  wire        audio_scl,
     inout  wire        audio_sda,
     output wire        audio_bclk,
@@ -87,7 +107,7 @@ module panotune_soc #(
     output wire        audio_adclrc,
     input  wire        audio_adcdat,
 
-    // Optional Text-Only VGA Out (TI THS8135 DAC + DDC)
+    // Display Output (THS8135 VGA + DDC OR G2 CH7301C DVI + Enc I2C)
     output wire        vga_hsync,
     output wire        vga_vsync,
     output wire        vga_blank_n,
@@ -95,7 +115,9 @@ module panotune_soc #(
     output wire [7:0]  vga_g,
     output wire [7:0]  vga_b,
     inout  wire        vga_scl,
-    inout  wire        vga_sda
+    inout  wire        vga_sda,
+    inout  wire        enc_scl,
+    inout  wire        enc_sda
 `ifdef VERILATOR
     ,
     input  wire        sim_mdio_i,
@@ -104,6 +126,9 @@ module panotune_soc #(
     input  wire [15:0] sim_usb_d_i,
     output wire [15:0] sim_usb_d_o,
     output wire        sim_usb_d_oe,
+    input  wire [7:0]  sim_ulpi_data_i,
+    output wire [7:0]  sim_ulpi_data_o,
+    output wire        sim_ulpi_data_oe,
     input  wire        sim_uhub_scl_i,
     output wire        sim_uhub_scl_oe_n,
     input  wire        sim_uhub_sda_i,
@@ -115,7 +140,11 @@ module panotune_soc #(
     input  wire        sim_vga_scl_i,
     output wire        sim_vga_scl_oe_n,
     input  wire        sim_vga_sda_i,
-    output wire        sim_vga_sda_oe_n
+    output wire        sim_vga_sda_oe_n,
+    input  wire        sim_enc_scl_i,
+    output wire        sim_enc_scl_oe_n,
+    input  wire        sim_enc_sda_i,
+    output wire        sim_enc_sda_oe_n
 `endif
 );
 
@@ -174,12 +203,12 @@ module panotune_soc #(
     wire [3:0]  vga_mem_wstrb;
 
     wire        ic_mem_req, ic_mem_we, ic_mem_burst, ic_mem_rvalid, ic_mem_ready;
-    wire [24:2] ic_mem_addr;
+    wire [MEM_ADDR_W-1:2] ic_mem_addr;
     wire [31:0] ic_mem_wdata, ic_mem_rdata;
     wire [3:0]  ic_mem_wstrb;
 
     wire        dc_mem_req, dc_mem_we, dc_mem_burst, dc_mem_rvalid, dc_mem_ready;
-    wire [24:2] dc_mem_addr;
+    wire [MEM_ADDR_W-1:2] dc_mem_addr;
     wire [31:0] dc_mem_wdata, dc_mem_rdata;
     wire [3:0]  dc_mem_wstrb;
 
@@ -295,7 +324,9 @@ module panotune_soc #(
         .timer_irq                  (timer_irq_to_cpu)
     );
 
-    ahb_interconnect u_ahb (
+    ahb_interconnect #(
+        .MEM_ADDR_W (MEM_ADDR_W)
+    ) u_ahb (
         .clk               (clk),
         .rst_n             (rst_n),
         .i_haddr           (i_haddr),
@@ -486,7 +517,9 @@ module panotune_soc #(
         .db_hresp     (scratch_hresp)
     );
 
-    icache u_icache (
+    icache #(
+        .MEM_ADDR_W (MEM_ADDR_W)
+    ) u_icache (
         .clk        (clk),
         .rst_n      (rst_n),
         .hsel       (ic_hsel),
@@ -508,7 +541,9 @@ module panotune_soc #(
         .mem_ready  (ic_mem_ready)
     );
 
-    dcache u_dcache (
+    dcache #(
+        .MEM_ADDR_W (MEM_ADDR_W)
+    ) u_dcache (
         .clk        (clk),
         .rst_n      (rst_n),
         .hsel       (dc_hsel),
@@ -534,7 +569,8 @@ module panotune_soc #(
     );
 
     timer_irq #(
-        .CLK_MHZ (CLK_MHZ)
+        .SYS_ID_VAL (SYS_ID_VAL),
+        .CLK_MHZ    (CLK_MHZ)
     ) u_timer_irq (
         .clk            (clk),
         .rst_n          (rst_n),
@@ -558,7 +594,11 @@ module panotune_soc #(
         .timer_irq_out  (timer_irq_to_cpu)
     );
 
-    gpio_ctrl u_gpio_ctrl (
+    gpio_ctrl #(
+        .CLK_MHZ        (CLK_MHZ),
+        .BTN_ACTIVE_LOW (BTN_ACTIVE_LOW),
+        .LED_ACTIVE_LOW (LED_ACTIVE_LOW)
+    ) u_gpio_ctrl (
         .clk          (clk),
         .rst_n        (rst_n),
         .hsel         (gpio_hsel),
@@ -600,33 +640,40 @@ module panotune_soc #(
         .spi_miso  (spi_miso)
     );
 
-    eth_mac u_eth_mac (
-        .clk       (clk),
-        .rst_n     (rst_n),
-        .hsel      (eth_hsel),
-        .htrans    (d_htrans),
-        .hwrite    (d_hwrite),
-        .haddr     (d_haddr),
-        .hwdata    (d_hwdata),
-        .hready_in (d_hready),
-        .hrdata    (eth_hrdata),
-        .hreadyout (eth_hreadyout),
-        .hresp     (eth_hresp),
-        .eth_irq   (eth_irq),
-        .eth_mdio  (eth_mdio),
-        .eth_mdc   (eth_mdc),
-        .eth_rxd   (eth_rxd),
-        .eth_rxdv  (eth_rxdv),
-        .eth_rxc   (eth_rxc),
-        .eth_rxer  (eth_rxer),
-        .eth_txer  (eth_txer),
-        .eth_txc   (eth_txc),
-        .eth_txen  (eth_txen),
-        .eth_txd   (eth_txd),
-        .eth_col   (eth_col),
-        .eth_crs   (eth_crs),
-        .eth_int_n (eth_int_n),
-        .eth_link  (eth_link)
+    eth_mac #(
+        .CLK_MHZ      (CLK_MHZ),
+        .SUPPORT_GMII (SUPPORT_GMII)
+    ) u_eth_mac (
+        .clk             (clk),
+        .rst_n           (rst_n),
+        .hsel            (eth_hsel),
+        .htrans          (d_htrans),
+        .hwrite          (d_hwrite),
+        .haddr           (d_haddr),
+        .hwdata          (d_hwdata),
+        .hready_in       (d_hready),
+        .hrdata          (eth_hrdata),
+        .hreadyout       (eth_hreadyout),
+        .hresp           (eth_hresp),
+        .eth_irq         (eth_irq),
+        .eth_mdio        (eth_mdio),
+        .eth_mdc         (eth_mdc),
+        .eth_rxd         (eth_rxd),
+        .eth_rxd_hi      (eth_rxd_hi),
+        .eth_rxdv        (eth_rxdv),
+        .eth_rxc         (eth_rxc),
+        .eth_rxer        (eth_rxer),
+        .eth_txer        (eth_txer),
+        .eth_txc         (eth_txc),
+        .eth_txen        (eth_txen),
+        .eth_txd         (eth_txd),
+        .eth_txd_hi      (eth_txd_hi),
+        .eth_gtx_clk_in  (eth_gtx_clk_in),
+        .eth_gtx_clk_out (eth_gtx_clk_out),
+        .eth_col         (eth_col),
+        .eth_crs         (eth_crs),
+        .eth_int_n       (eth_int_n),
+        .eth_link        (eth_link)
 `ifdef VERILATOR
         ,
         .sim_mdio_i  (sim_mdio_i),
@@ -635,43 +682,93 @@ module panotune_soc #(
 `endif
     );
 
-    isp1760_bridge u_usb (
-        .clk            (clk),
-        .rst_n          (rst_n),
-        .usb_dcm_locked (usb_dcm_locked),
-        .hsel           (usb_hsel),
-        .htrans         (d_htrans),
-        .hwrite         (d_hwrite),
-        .hsize          (d_hsize),
-        .haddr          (d_haddr),
-        .hwdata         (d_hwdata),
-        .hready_in      (d_hready),
-        .hrdata         (usb_hrdata),
-        .hreadyout      (usb_hreadyout),
-        .hresp          (usb_hresp),
-        .usb_irq_out    (usb_irq_out),
-        .usb_cs_n       (usb_cs_n),
-        .usb_rd_n       (usb_rd_n),
-        .usb_wr_n       (usb_wr_n),
-        .usb_irq        (usb_irq),
-        .usb_a          (usb_a),
-        .usb_d          (usb_d),
-        .uhub_hs_ind    (uhub_hs_ind),
-        .uhub_scl       (uhub_scl),
-        .uhub_sda       (uhub_sda)
+    generate
+        if (USB_MODE_ULPI != 0) begin : gen_usb_ulpi
+            assign usb_cs_n    = 1'b1;
+            assign usb_rd_n    = 1'b1;
+            assign usb_wr_n    = 1'b1;
+            assign usb_a       = 17'd0;
 `ifdef VERILATOR
-        ,
-        .sim_usb_d_i       (sim_usb_d_i),
-        .sim_usb_d_o       (sim_usb_d_o),
-        .sim_usb_d_oe      (sim_usb_d_oe),
-        .sim_uhub_scl_i    (sim_uhub_scl_i),
-        .sim_uhub_scl_oe_n (sim_uhub_scl_oe_n),
-        .sim_uhub_sda_i    (sim_uhub_sda_i),
-        .sim_uhub_sda_oe_n (sim_uhub_sda_oe_n)
+            assign sim_usb_d_o       = 16'd0;
+            assign sim_usb_d_oe      = 1'b0;
+            assign sim_uhub_scl_oe_n = 1'b1;
+            assign sim_uhub_sda_oe_n = 1'b1;
 `endif
-    );
+            ulpi_usb_host u_usb (
+                .clk       (clk),
+                .rst_n     (rst_n),
+                .hsel      (usb_hsel),
+                .htrans    (d_htrans),
+                .hwrite    (d_hwrite),
+                .haddr     (d_haddr),
+                .hwdata    (d_hwdata),
+                .hready_in (d_hready),
+                .hrdata    (usb_hrdata),
+                .hreadyout (usb_hreadyout),
+                .hresp     (usb_hresp),
+                .usb_irq   (usb_irq_out),
+                .ulpi_clk  (ulpi_clk),
+                .ulpi_dir  (ulpi_dir),
+                .ulpi_nxt  (ulpi_nxt),
+                .ulpi_stp  (ulpi_stp),
+                .ulpi_data (ulpi_data),
+                .usb_rst_n (ulpi_rst_n)
+`ifdef VERILATOR
+                ,
+                .sim_ulpi_data_i  (sim_ulpi_data_i),
+                .sim_ulpi_data_o  (sim_ulpi_data_o),
+                .sim_ulpi_data_oe (sim_ulpi_data_oe)
+`endif
+            );
+        end else begin : gen_usb_isp1760
+            assign ulpi_stp   = 1'b0;
+            assign ulpi_rst_n = 1'b0;
+`ifdef VERILATOR
+            assign sim_ulpi_data_o  = 8'd0;
+            assign sim_ulpi_data_oe = 1'b0;
+`endif
+            isp1760_bridge u_usb (
+                .clk            (clk),
+                .rst_n          (rst_n),
+                .usb_dcm_locked (usb_dcm_locked),
+                .hsel           (usb_hsel),
+                .htrans         (d_htrans),
+                .hwrite         (d_hwrite),
+                .hsize          (d_hsize),
+                .haddr          (d_haddr),
+                .hwdata         (d_hwdata),
+                .hready_in      (d_hready),
+                .hrdata         (usb_hrdata),
+                .hreadyout      (usb_hreadyout),
+                .hresp          (usb_hresp),
+                .usb_irq_out    (usb_irq_out),
+                .usb_cs_n       (usb_cs_n),
+                .usb_rd_n       (usb_rd_n),
+                .usb_wr_n       (usb_wr_n),
+                .usb_irq        (usb_irq),
+                .usb_a          (usb_a),
+                .usb_d          (usb_d),
+                .uhub_hs_ind    (uhub_hs_ind),
+                .uhub_scl       (uhub_scl),
+                .uhub_sda       (uhub_sda)
+`ifdef VERILATOR
+                ,
+                .sim_usb_d_i       (sim_usb_d_i),
+                .sim_usb_d_o       (sim_usb_d_o),
+                .sim_usb_d_oe      (sim_usb_d_oe),
+                .sim_uhub_scl_i    (sim_uhub_scl_i),
+                .sim_uhub_scl_oe_n (sim_uhub_scl_oe_n),
+                .sim_uhub_sda_i    (sim_uhub_sda_i),
+                .sim_uhub_sda_oe_n (sim_uhub_sda_oe_n)
+`endif
+            );
+        end
+    endgenerate
 
-    idt_i2c_ctrl u_idt_i2c (
+    idt_i2c_ctrl #(
+        .CLK_MHZ           (CLK_MHZ),
+        .INTERNAL_MCLK_SEL (INTERNAL_MCLK_SEL)
+    ) u_idt_i2c (
         .clk           (clk),
         .rst_n         (rst_n),
         .hsel          (aud_ctrl_hsel),
@@ -687,6 +784,7 @@ module panotune_soc #(
         .idt_sclk      (idt_sclk),
         .idt_data      (idt_data),
         .idt_strobe    (idt_strobe),
+        .mclk_sel_44k1 (mclk_sel_44k1),
         .audio_scl     (audio_scl),
         .audio_sda     (audio_sda)
 `ifdef VERILATOR
@@ -728,7 +826,9 @@ module panotune_soc #(
         .audio_adcdat   (audio_adcdat)
     );
 
-    vga_text_ctrl u_vga (
+    vga_text_ctrl #(
+        .PIX_DIV (PIX_DIV)
+    ) u_vga (
         .clk            (clk),
         .rst_n          (rst_n),
         .hsel           (vga_hsel),
@@ -757,13 +857,19 @@ module panotune_soc #(
         .vga_g          (vga_g),
         .vga_b          (vga_b),
         .vga_scl        (vga_scl),
-        .vga_sda        (vga_sda)
+        .vga_sda        (vga_sda),
+        .enc_scl        (enc_scl),
+        .enc_sda        (enc_sda)
 `ifdef VERILATOR
         ,
         .sim_vga_scl_i    (sim_vga_scl_i),
         .sim_vga_scl_oe_n (sim_vga_scl_oe_n),
         .sim_vga_sda_i    (sim_vga_sda_i),
-        .sim_vga_sda_oe_n (sim_vga_sda_oe_n)
+        .sim_vga_sda_oe_n (sim_vga_sda_oe_n),
+        .sim_enc_scl_i    (sim_enc_scl_i),
+        .sim_enc_scl_oe_n (sim_enc_scl_oe_n),
+        .sim_enc_sda_i    (sim_enc_sda_i),
+        .sim_enc_sda_oe_n (sim_enc_sda_oe_n)
 `endif
     );
 

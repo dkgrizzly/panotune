@@ -5,36 +5,40 @@
 
 `timescale 1ns / 1ps
 
-module dcache (
-    input  wire        clk,
-    input  wire        rst_n,
+module dcache #(
+    parameter integer MEM_ADDR_W = 25
+) (
+    input  wire                  clk,
+    input  wire                  rst_n,
 
     // AHB-Lite Slave (Data Load/Store)
-    input  wire        hsel,
-    input  wire [1:0]  htrans,
-    input  wire        hwrite,
-    input  wire [2:0]  hsize,
-    input  wire [31:0] haddr,
-    input  wire [31:0] hwdata,
-    input  wire        hready_in,
-    output reg  [31:0] hrdata,
-    output reg         hreadyout,
-    output wire        hresp,
+    input  wire                  hsel,
+    input  wire [1:0]            htrans,
+    input  wire                  hwrite,
+    input  wire [2:0]            hsize,
+    input  wire [31:0]           haddr,
+    input  wire [31:0]           hwdata,
+    input  wire                  hready_in,
+    output reg  [31:0]           hrdata,
+    output reg                   hreadyout,
+    output wire                  hresp,
 
     // Cache Invalidate
-    input  wire        flush,
+    input  wire                  flush,
 
     // PanoTune Memory Bus Master
-    output reg         mem_req,
-    output reg         mem_we,
-    output reg         mem_burst,
-    output reg  [24:2] mem_addr,
-    output reg  [31:0] mem_wdata,
-    output reg  [3:0]  mem_wstrb,
-    input  wire [31:0] mem_rdata,
-    input  wire        mem_rvalid,
-    input  wire        mem_ready
+    output reg                   mem_req,
+    output reg                   mem_we,
+    output reg                   mem_burst,
+    output reg  [MEM_ADDR_W-1:2] mem_addr,
+    output reg  [31:0]           mem_wdata,
+    output reg  [3:0]            mem_wstrb,
+    input  wire [31:0]           mem_rdata,
+    input  wire                  mem_rvalid,
+    input  wire                  mem_ready
 );
+
+    localparam integer TAG_W = MEM_ADDR_W - 13;
 
     localparam [2:0]
         ST_IDLE      = 3'd0,
@@ -44,20 +48,20 @@ module dcache (
         ST_UNC_WAIT  = 3'd4,
         ST_DONE      = 3'd5;
 
-    (* ram_style = "block" *) reg [31:0] data_mem [0:2047];
-    (* ram_style = "block" *) reg [11:0] tag_mem  [0:511];
+    (* ram_style = "block" *) reg [31:0]      data_mem [0:2047];
+    (* ram_style = "block" *) reg [TAG_W-1:0] tag_mem  [0:511];
     reg [511:0] valid_vec = 512'd0;
 
-    reg [2:0]  state = ST_IDLE;
-    reg        wb_active    = 1'b0;
-    reg        dph_active   = 1'b0;
-    reg        dph_write    = 1'b0;
-    reg        dph_uncached = 1'b0;
-    reg [24:2] req_addr     = 23'd0;
-    reg [3:0]  req_wstrb    = 4'b0000;
-    reg [1:0]  beat_cnt     = 2'd0;
-    reg [31:0] resp_word    = 32'd0;
-    reg        flush_pend   = 1'b0;
+    reg [2:0]            state = ST_IDLE;
+    reg                  wb_active    = 1'b0;
+    reg                  dph_active   = 1'b0;
+    reg                  dph_write    = 1'b0;
+    reg                  dph_uncached = 1'b0;
+    reg [MEM_ADDR_W-1:2] req_addr     = {(MEM_ADDR_W-2){1'b0}};
+    reg [3:0]            req_wstrb    = 4'b0000;
+    reg [1:0]            beat_cnt     = 2'd0;
+    reg [31:0]           resp_word    = 32'd0;
+    reg                  flush_pend   = 1'b0;
 
     function [3:0] calc_wstrb;
         input [2:0] sz;
@@ -71,16 +75,17 @@ module dcache (
         end
     endfunction
 
-    wire [8:0]  ahb_idx  = haddr[12:4];
-    wire [10:0] ahb_didx = haddr[12:2];
-    wire [8:0]  req_idx  = req_addr[12:4];
-    wire [11:0] req_tag  = req_addr[24:13];
-    wire [1:0]  req_off  = req_addr[3:2];
+    wire [8:0]       ahb_idx  = haddr[12:4];
+    wire [10:0]      ahb_didx = haddr[12:2];
+    wire [8:0]       req_idx  = req_addr[12:4];
+    wire [TAG_W-1:0] req_tag  = req_addr[MEM_ADDR_W-1:13];
+    wire [1:0]       req_off  = req_addr[3:2];
 
-    reg [31:0] data_ram_q = 32'd0;
-    reg [11:0] tag_ram_q  = 12'd0;
+    reg [31:0]      data_ram_q = 32'd0;
+    reg [TAG_W-1:0] tag_ram_q  = {TAG_W{1'b0}};
+    reg             valid_q    = 1'b0;
 
-    wire tag_match = valid_vec[req_idx] && (tag_ram_q == req_tag);
+    wire tag_match = valid_q && (tag_ram_q == req_tag);
     wire rd_hit_now = (state == ST_IDLE) && dph_active && !dph_write && !dph_uncached
                       && !flush && !flush_pend && tag_match;
 
@@ -127,15 +132,16 @@ module dcache (
             dph_active   <= 1'b0;
             dph_write    <= 1'b0;
             dph_uncached <= 1'b0;
-            req_addr     <= 23'd0;
+            req_addr     <= {(MEM_ADDR_W-2){1'b0}};
             req_wstrb    <= 4'b0000;
             beat_cnt     <= 2'd0;
             resp_word    <= 32'd0;
             valid_vec    <= 512'd0;
+            valid_q      <= 1'b0;
             mem_req      <= 1'b0;
             mem_we       <= 1'b0;
             mem_burst    <= 1'b0;
-            mem_addr     <= 23'd0;
+            mem_addr     <= {(MEM_ADDR_W-2){1'b0}};
             mem_wdata    <= 32'd0;
             mem_wstrb    <= 4'b0000;
             flush_pend   <= 1'b0;
@@ -147,6 +153,7 @@ module dcache (
             end
             if (flush) begin
                 valid_vec <= 512'd0;
+                valid_q   <= 1'b0;
                 if (state != ST_IDLE)
                     flush_pend <= 1'b1;
             end
@@ -187,7 +194,7 @@ module dcache (
                                 mem_req   <= 1'b1;
                                 mem_we    <= 1'b0;
                                 mem_burst <= 1'b1;
-                                mem_addr  <= {req_addr[24:4], 2'b00};
+                                mem_addr  <= {req_addr[MEM_ADDR_W-1:4], 2'b00};
                                 mem_wstrb <= 4'b0000;
                                 beat_cnt  <= 2'd0;
                                 state     <= ST_FILL_REQ;
@@ -197,16 +204,18 @@ module dcache (
                             dph_active   <= hsel && htrans[1];
                             dph_write    <= hwrite;
                             dph_uncached <= haddr[29];
-                            req_addr     <= haddr[24:2];
+                            req_addr     <= haddr[MEM_ADDR_W-1:2];
                             req_wstrb    <= calc_wstrb(hsize, haddr[1:0]);
+                            valid_q      <= flush ? 1'b0 : valid_vec[ahb_idx];
                             flush_pend   <= 1'b0;
                         end
                     end else if (hready_in) begin
                         dph_active   <= hsel && htrans[1];
                         dph_write    <= hwrite;
                         dph_uncached <= haddr[29];
-                        req_addr     <= haddr[24:2];
+                        req_addr     <= haddr[MEM_ADDR_W-1:2];
                         req_wstrb    <= calc_wstrb(hsize, haddr[1:0]);
+                        valid_q      <= flush ? 1'b0 : valid_vec[ahb_idx];
                         flush_pend   <= 1'b0;
                     end
                 end
@@ -268,8 +277,9 @@ module dcache (
                         dph_active   <= hsel && htrans[1];
                         dph_write    <= hwrite;
                         dph_uncached <= haddr[29];
-                        req_addr     <= haddr[24:2];
+                        req_addr     <= haddr[MEM_ADDR_W-1:2];
                         req_wstrb    <= calc_wstrb(hsize, haddr[1:0]);
+                        valid_q      <= flush ? 1'b0 : valid_vec[ahb_idx];
                     end else begin
                         dph_active <= 1'b0;
                     end

@@ -4,9 +4,10 @@
 `timescale 1ns / 1ps
 
 module m25p80_model #(
-    parameter        INIT_HEX    = "",
-    parameter integer FLASH_BYTES = 1048576, // 1 MB default (override to 4194304 for 4 MB)
-    parameter [23:0] JEDEC_ID    = 24'h202014
+    parameter        INIT_HEX     = "",
+    parameter integer FLASH_BYTES = 1048576, // 1 MB default (4 MB G1 SPIFS, 16 MB G2 M25P128)
+    parameter integer SECTOR_BYTES = 65536,  // 64 KB default (262144 for M25P128)
+    parameter [23:0] JEDEC_ID     = 24'h202014
 ) (
     input  wire spi_cs_n,
     input  wire spi_clk,
@@ -118,8 +119,13 @@ module m25p80_model #(
                                 end else if (byte_pos == 32'd3) begin
                                     addr[7:0] <= full_byte;
                                     if (wel) begin
-                                        for (er_i = 0; er_i < 65536; er_i = er_i + 1)
-                                            mem[{addr[23:16], er_i[15:0]} & ADDR_MASK] <= 8'hFF;
+                                        if (SECTOR_BYTES == 262144) begin
+                                            for (er_i = 0; er_i < 262144; er_i = er_i + 1)
+                                                mem[{addr[23:18], er_i[17:0]} & ADDR_MASK] <= 8'hFF;
+                                        end else begin
+                                            for (er_i = 0; er_i < 65536; er_i = er_i + 1)
+                                                mem[{addr[23:16], er_i[15:0]} & ADDR_MASK] <= 8'hFF;
+                                        end
                                     end
                                 end
                             end

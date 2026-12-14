@@ -36,6 +36,43 @@ module dp_bram_512x32_cdc (
     end
 
     assign rd_data = q_b;
+`elsif TARGET_XC6S
+    wire [31:0] dob_unused;
+    wire [3:0]  dopa_unused;
+    wire [3:0]  dopb_unused;
+
+    // Spartan-6 RAMB16BWER in 36-bit SDP mode: Port A READ, Port B WRITE
+    RAMB16BWER #(
+        .SIM_DEVICE    ("SPARTAN6"),
+        .DATA_WIDTH_A  (36),
+        .DATA_WIDTH_B  (36),
+        .WRITE_MODE_A  ("READ_FIRST"),
+        .WRITE_MODE_B  ("READ_FIRST"),
+        .DOA_REG       (0),
+        .DOB_REG       (0)
+    ) u_ramb16 (
+        .CLKA   (rd_clk),
+        .ENA    (rd_en),
+        .WEA    (4'b0000),
+        .REGCEA (1'b1),
+        .RSTA   (1'b0),
+        .ADDRA  ({rd_addr, 5'b00000}),
+        .DIA    (32'd0),
+        .DIPA   (4'b0000),
+        .DOA    (rd_data),
+        .DOPA   (dopa_unused),
+
+        .CLKB   (wr_clk),
+        .ENB    (wr_en),
+        .WEB    ({4{wr_en}}),
+        .REGCEB (1'b1),
+        .RSTB   (1'b0),
+        .ADDRB  ({wr_addr, 5'b00000}),
+        .DIB    (wr_data),
+        .DIPB   (4'b0000),
+        .DOB    (dob_unused),
+        .DOPB   (dopb_unused)
+    );
 `else
     wire [31:0] doa_unused;
     wire [3:0]  dopa_unused;

@@ -7,8 +7,10 @@
 
 `timescale 1ns / 1ps
 
-module vga_text_ctrl (
-    input  wire        clk,        // 25.0 MHz SoC & pixel clock
+module vga_text_ctrl #(
+    parameter integer PIX_DIV = 1
+) (
+    input  wire        clk,        // 25.0 MHz (G1) or 50.0 MHz (G2, PIX_DIV=2) SoC clock
     input  wire        rst_n,
 
     // AHB-Lite Slave (0x1000_6000 - 0x1000_7FFF: [12]=0 Regs, [12]=1 2KB Font)
@@ -43,15 +45,21 @@ module vga_text_ctrl (
     output reg  [7:0]  vga_g,
     output reg  [7:0]  vga_b,
 
-    // VGA DDC (I2C EDID 0x50, Open-Drain)
+    // VGA DDC (I2C EDID 0x50, Open-Drain) & Optional G2 CH7301C Encoder I2C (0x75/0x76)
     inout  wire        vga_scl,
-    inout  wire        vga_sda
+    inout  wire        vga_sda,
+    inout  wire        enc_scl,
+    inout  wire        enc_sda
 `ifdef VERILATOR
     ,
     input  wire        sim_vga_scl_i,
     output wire        sim_vga_scl_oe_n,
     input  wire        sim_vga_sda_i,
-    output wire        sim_vga_sda_oe_n
+    output wire        sim_vga_sda_oe_n,
+    input  wire        sim_enc_scl_i,
+    output wire        sim_enc_scl_oe_n,
+    input  wire        sim_enc_sda_i,
+    output wire        sim_enc_sda_oe_n
 `endif
 );
 
@@ -101,23 +109,35 @@ module vga_text_ctrl (
     reg        ddc_sda_oe_n     = 1'b1;
     reg [1:0]  ddc_scl_sync     = 2'b11;
     reg [1:0]  ddc_sda_sync     = 2'b11;
+    reg        enc_scl_oe_n     = 1'b1;
+    reg        enc_sda_oe_n     = 1'b1;
+    reg [1:0]  enc_scl_sync     = 2'b11;
+    reg [1:0]  enc_sda_sync     = 2'b11;
 
     reg        irq_vblank       = 1'b0;
     reg        dma_overrun      = 1'b0;
     reg [7:0]  frame_cnt        = 8'd0;
 
-    // Open-drain DDC pads
+    // Open-drain DDC & CH7301C Encoder I2C pads
 `ifdef VERILATOR
     assign sim_vga_scl_oe_n = ddc_scl_oe_n;
     assign sim_vga_sda_oe_n = ddc_sda_oe_n;
-    wire scl_in_raw = sim_vga_scl_i;
-    wire sda_in_raw = sim_vga_sda_i;
-    wire ddc_unused = vga_scl ^ vga_sda;
+    assign sim_enc_scl_oe_n = enc_scl_oe_n;
+    assign sim_enc_sda_oe_n = enc_sda_oe_n;
+    wire scl_in_raw     = sim_vga_scl_i;
+    wire sda_in_raw     = sim_vga_sda_i;
+    wire enc_scl_in_raw = sim_enc_scl_i;
+    wire enc_sda_in_raw = sim_enc_sda_i;
+    wire ddc_unused     = vga_scl ^ vga_sda ^ enc_scl ^ enc_sda;
 `else
-    assign vga_scl    = ddc_scl_oe_n ? 1'bz : 1'b0;
-    assign vga_sda    = ddc_sda_oe_n ? 1'bz : 1'b0;
-    wire scl_in_raw   = vga_scl;
-    wire sda_in_raw   = vga_sda;
+    assign vga_scl      = ddc_scl_oe_n ? 1'bz : 1'b0;
+    assign vga_sda      = ddc_sda_oe_n ? 1'bz : 1'b0;
+    assign enc_scl      = enc_scl_oe_n ? 1'bz : 1'b0;
+    assign enc_sda      = enc_sda_oe_n ? 1'bz : 1'b0;
+    wire scl_in_raw     = vga_scl;
+    wire sda_in_raw     = vga_sda;
+    wire enc_scl_in_raw = enc_scl;
+    wire enc_sda_in_raw = enc_sda;
 `endif
 
     // -------------------------------------------------------------------------
@@ -156,9 +176,12 @@ module vga_text_ctrl (
     reg  [8:0]  row_wr_addr = 9'd0;
     reg  [31:0] row_wr_data = 32'd0;
 
+    reg       pix_phase = 1'b0;
+    wire      pix_ce    = (PIX_DIV == 1) || !pix_phase;
+
     wire        pre_line   = (h_cnt >= 10'd797);
     wire [9:0]  scan_v     = pre_line ? v_next : v_cnt;
-    wire        row_rd_en  = cfg_en && !cfg_blank && !cfg_test_pat && (scan_v < V_ACTIVE) &&
+    wire        row_rd_en  = pix_ce && cfg_en && !cfg_blank && !cfg_test_pat && (scan_v < V_ACTIVE) &&
                              ((h_cnt == 10'd797) || (h_cnt < 10'd632 && h_cnt[2:0] == 3'd5));
     wire [6:0]  row_rd_col = (h_cnt == 10'd797) ? 7'd0 : (h_cnt[9:3] + 7'd1);
     wire [8:0]  row_rd_addr = {scan_v[4], 1'b0, row_rd_col};
@@ -167,7 +190,7 @@ module vga_text_ctrl (
     wire        spr_v_pre  = active_spr_en && !cfg_blank && !cfg_test_pat &&
                              (scan_v < V_ACTIVE) &&
                              (scan_v >= active_spr_y) && (scan_v < (active_spr_y + 10'd256));
-    wire        spr_rd_en  = cfg_en && !h_cnt[0] && spr_v_pre &&
+    wire        spr_rd_en  = pix_ce && cfg_en && !h_cnt[0] && spr_v_pre &&
                              ((h_cnt < 10'd638) || (h_cnt == 10'd798)) &&
                              (spr_h_pre >= active_spr_x) && (spr_h_pre < (active_spr_x + 10'd256));
     wire [9:0]  spr_rd_dy_w = scan_v - active_spr_y;
@@ -195,7 +218,7 @@ module vga_text_ctrl (
     // BRAM #2: 2048 x 8 / 512 x 32 Writable 8x16 Font ROM (1x RAMB16_S9_S36)
     // Port A = 8-bit Glyph Row Read, Port B = AHB 32-bit R/W
     // -------------------------------------------------------------------------
-    wire        font_rd_en   = cfg_en && !cfg_blank && !cfg_test_pat && (scan_v < V_ACTIVE) &&
+    wire        font_rd_en   = pix_ce && cfg_en && !cfg_blank && !cfg_test_pat && (scan_v < V_ACTIVE) &&
                                ((h_cnt == 10'd798) || (h_cnt < 10'd632 && h_cnt[2:0] == 3'd6));
     wire [10:0] font_rd_addr = {row_rd_data[6:0], scan_v[3:0]};
     wire [7:0]  font_rd_data;
@@ -363,7 +386,8 @@ module vga_text_ctrl (
                 4'h1: hrdata = {frame_cnt, 8'd30, 8'd80, 4'd0, dma_overrun, dma_busy, in_vblank, irq_vblank};
                 4'h2: hrdata = {7'd0, cfg_fb_base, 4'd0};
                 4'h3: hrdata = {15'd0, cursor_en, 3'd0, cursor_row, 1'b0, cursor_col};
-                4'h4: hrdata = {22'd0, ddc_sda_sync[1], ddc_scl_sync[1], 6'd0, ddc_sda_oe_n, ddc_scl_oe_n};
+                4'h4: hrdata = {20'd0, enc_sda_sync[1], enc_scl_sync[1], ddc_sda_sync[1], ddc_scl_sync[1],
+                                4'd0, enc_sda_oe_n, enc_scl_oe_n, ddc_sda_oe_n, ddc_scl_oe_n};
                 4'h5: hrdata = {6'd0, v_cnt, 6'd0, h_cnt};
                 4'h6: hrdata = {30'd0, cfg_spr_2x, cfg_spr_en};
                 4'h7: hrdata = {6'd0, cfg_spr_y, 6'd0, cfg_spr_x};
@@ -406,6 +430,11 @@ module vga_text_ctrl (
             ddc_sda_oe_n     <= 1'b1;
             ddc_scl_sync     <= 2'b11;
             ddc_sda_sync     <= 2'b11;
+            enc_scl_oe_n     <= 1'b1;
+            enc_sda_oe_n     <= 1'b1;
+            enc_scl_sync     <= 2'b11;
+            enc_sda_sync     <= 2'b11;
+            pix_phase        <= 1'b0;
             irq_vblank       <= 1'b0;
             dma_overrun      <= 1'b0;
             frame_cnt        <= 8'd0;
@@ -466,6 +495,8 @@ module vga_text_ctrl (
         end else begin
             ddc_scl_sync <= {ddc_scl_sync[0], scl_in_raw};
             ddc_sda_sync <= {ddc_sda_sync[0], sda_in_raw};
+            enc_scl_sync <= {enc_scl_sync[0], enc_scl_in_raw};
+            enc_sda_sync <= {enc_sda_sync[0], enc_sda_in_raw};
             row_wr_en    <= 1'b0;
 
             // AHB-Lite Slave Handling
@@ -494,6 +525,8 @@ module vga_text_ctrl (
                     4'h4: begin
                         ddc_scl_oe_n <= hwdata[0];
                         ddc_sda_oe_n <= hwdata[1];
+                        enc_scl_oe_n <= hwdata[2];
+                        enc_sda_oe_n <= hwdata[3];
                     end
                     4'h6: begin
                         cfg_spr_en <= hwdata[0];
@@ -520,6 +553,7 @@ module vga_text_ctrl (
 
             // Timing, Scanline & Output Pipeline
             if (!cfg_en) begin
+                pix_phase       <= 1'b0;
                 h_cnt           <= 10'd0;
                 v_cnt           <= 10'd522;
                 active_fb_base  <= cfg_fb_base;
@@ -545,6 +579,9 @@ module vga_text_ctrl (
                 row_pend        <= 1'b0;
                 spr_pend        <= 1'b0;
             end else begin
+                pix_phase <= (PIX_DIV == 1) ? 1'b0 : ~pix_phase;
+
+                if (pix_ce) begin
                 if (h_cnt == (H_TOTAL - 10'd1)) begin
                     h_cnt <= 10'd0;
                     if (v_cnt == (V_TOTAL - 10'd1)) begin
@@ -636,7 +673,7 @@ module vga_text_ctrl (
                     vga_b <= 8'd0;
                 end
 
-                // Unified Text Row + Sprite Line Prefetch DMA FSM
+                // Unified Text Row + Sprite Line Prefetch DMA FSM (triggers on pixel-clock tick)
                 if ((row_trig && row_pend) || (spr_trig && spr_pend))
                     dma_overrun <= 1'b1;
 
@@ -653,6 +690,7 @@ module vga_text_ctrl (
                     spr_burst_last <= active_spr_2x ? 5'd15 : 5'd31;
                     spr_cur_word   <= trig_spr_word;
                 end
+                end // if (pix_ce)
 
                 case (dma_st)
                     DMA_IDLE: begin

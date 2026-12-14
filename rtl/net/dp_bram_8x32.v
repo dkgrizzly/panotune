@@ -60,6 +60,82 @@ module dp_bram_8x32 (
 
     assign dout_a = q_a;
     assign dout_b = q_b;
+`elsif TARGET_XC6S
+    wire [31:0] doa_lo, doa_hi, dob_lo, dob_hi;
+    wire [3:0]  dopa_lo, dopa_hi, dopb_lo, dopb_hi;
+    reg         addr_a_hi_q = 1'b0;
+
+    always @(posedge clk_a) begin
+        if (en_a)
+            addr_a_hi_q <= addr_a[1];
+    end
+
+    RAMB16BWER #(
+        .SIM_DEVICE    ("SPARTAN6"),
+        .DATA_WIDTH_A  (9),
+        .DATA_WIDTH_B  (18),
+        .WRITE_MODE_A  ("WRITE_FIRST"),
+        .WRITE_MODE_B  ("WRITE_FIRST"),
+        .DOA_REG       (0),
+        .DOB_REG       (0)
+    ) u_ramb16_lo (
+        .CLKA   (clk_a),
+        .ENA    (en_a & ~addr_a[1]),
+        .WEA    ({4{we_a & ~addr_a[1]}}),
+        .REGCEA (1'b1),
+        .RSTA   (1'b0),
+        .ADDRA  ({1'b0, addr_a[10:2], addr_a[0], 3'b000}),
+        .DIA    ({24'd0, din_a}),
+        .DIPA   (4'b0000),
+        .DOA    (doa_lo),
+        .DOPA   (dopa_lo),
+
+        .CLKB   (clk_b),
+        .ENB    (en_b),
+        .WEB    ({4{we_b}}),
+        .REGCEB (1'b1),
+        .RSTB   (1'b0),
+        .ADDRB  ({1'b0, addr_b, 4'b0000}),
+        .DIB    ({16'd0, din_b[15:0]}),
+        .DIPB   (4'b0000),
+        .DOB    (dob_lo),
+        .DOPB   (dopb_lo)
+    );
+
+    RAMB16BWER #(
+        .SIM_DEVICE    ("SPARTAN6"),
+        .DATA_WIDTH_A  (9),
+        .DATA_WIDTH_B  (18),
+        .WRITE_MODE_A  ("WRITE_FIRST"),
+        .WRITE_MODE_B  ("WRITE_FIRST"),
+        .DOA_REG       (0),
+        .DOB_REG       (0)
+    ) u_ramb16_hi (
+        .CLKA   (clk_a),
+        .ENA    (en_a & addr_a[1]),
+        .WEA    ({4{we_a & addr_a[1]}}),
+        .REGCEA (1'b1),
+        .RSTA   (1'b0),
+        .ADDRA  ({1'b0, addr_a[10:2], addr_a[0], 3'b000}),
+        .DIA    ({24'd0, din_a}),
+        .DIPA   (4'b0000),
+        .DOA    (doa_hi),
+        .DOPA   (dopa_hi),
+
+        .CLKB   (clk_b),
+        .ENB    (en_b),
+        .WEB    ({4{we_b}}),
+        .REGCEB (1'b1),
+        .RSTB   (1'b0),
+        .ADDRB  ({1'b0, addr_b, 4'b0000}),
+        .DIB    ({16'd0, din_b[31:16]}),
+        .DIPB   (4'b0000),
+        .DOB    (dob_hi),
+        .DOPB   (dopb_hi)
+    );
+
+    assign dout_a = addr_a_hi_q ? doa_hi[7:0] : doa_lo[7:0];
+    assign dout_b = {dob_hi[15:0], dob_lo[15:0]};
 `else
     wire       dopa_unused;
     wire [3:0] dopb_unused;

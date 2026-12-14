@@ -1666,8 +1666,8 @@ void net_init(const uint8_t mac[6], uint32_t ip, uint32_t mask, uint32_t gw, uin
     }
 
 #ifndef NET_HOST_TEST
-    // Keep RX & TX enabled on eth_mac; clean soft reset only if needed
-    REG_ETH_CTRL = ETH_CTRL_RX_EN | ETH_CTRL_TX_EN;
+    // Keep RX & TX enabled on eth_mac; preserve GMII mode set by bootloader/PHY sync
+    REG_ETH_CTRL = (REG_ETH_CTRL & ETH_CTRL_GMII) | ETH_CTRL_RX_EN | ETH_CTRL_TX_EN;
 #endif
 
     g_apipa_mode    = 0u;

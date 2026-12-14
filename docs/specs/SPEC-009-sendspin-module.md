@@ -1,6 +1,6 @@
 # SPEC-009: Sendspin Synchronized Multi-Room Player Module (M9)
 
-- **Status**: Active (Milestone 9 Hardware & Simulation Verified — `sendspin.pmod` 49,672 B)
+- **Status**: Active (Milestone 9 Hardware & Simulation Verified — `sendspin.pmod` 56,476 B)
 - **License**: `GPL-3.0-or-later` (strict clean-room C implementation; zero upstream code copied)
 - **Target**: Hazard3 RV32IMC @ 25 MHz + 10/100 MII Ethernet MAC (`0x1000_5000`) + 32 MB LPDDR + I2S DMA Micro-Slip Engine
 - **Protocol References**:
@@ -37,8 +37,8 @@ Once loaded, `sendspin.pmod` registers as a PanoTune protocol handler via `pmod_
 
 ### 2.3 Roles, Session Lifecycle & Audio Codecs
 - **`player@v1` (Required)**:
-  - Negotiates via `client/hello` / `server/hello`, immediately sending `client/state` and opening an 8-probe initial `client/time` convergence burst (`~25 ms` after each `server/time` reply with `200 ms` retry timeout, transitioning cleanly to `500 ms` steady-state) upon `server/hello` (interoperating cleanly with Music Assistant which omits `server/activate`), also handling `server/activate`, `stream/start`, `stream/clear`, `stream/end`, and volume/`mute`|`muted` commands mapped directly to `WM8750BL` reverse-log perceptual attenuation (`wm8750_set_volume`, `wm8750_set_mute`).
-  - Uses `STREAM_STANDBY` (`"standby"`) on `stream/start`/`stream/end`/`stream/clear` and >500 ms dry speaker idle periods (distinct from active `STREAM_BUFFERING`), mapping to `LED_STATE_IDLE` and blank VGA `"Idle"` display while keeping WebSocket uploads unblocked.
+  - Negotiates via `client/hello` (`"buffer_capacity":196608`, `supported_formats` PCM & FLAC) / `server/hello`, completes its initial valid 8-probe `client/time` burst (`kalman.count >= 1`) before sending `client/state` (`"available":true`, `output_delay_ms`, `required_lead_time_ms: 80`, `min_buffer_ms: 50`, `supported_commands: ["volume","mute","set_output_delay"]`), and handles `server/activate`, `stream/start`, `stream/clear`, `stream/end`, `volume`, `mute`|`muted` (`WM8750BL`/`BG` reverse-log perceptual attenuation), and `set_output_delay` (`0..5000 ms`).
+  - Uses `STREAM_STANDBY` (`"standby"`) on `stream/start`/`stream/end`/`stream/clear` and >500 ms dry speaker idle periods (distinct from active `STREAM_BUFFERING`), mapping to `LED_STATE_IDLE` and blank VGA `"Idle"` display while keeping non-audio WebSocket JSON/control frames unblocked regardless of audio ring fullness.
   - Declares support for uncompressed **PCM** (`16/24-bit`, `44.1 / 48 / 88.2 / 96 kHz` stereo) and lossless **FLAC** (routed through PanoTune's dynamic `flac.pmod`).
 - **`metadata@v1` (Optional)**: Parses track title/artist/album updates into `stream_set_title()` for live Web UI SSE telemetry and M7 VGA display.
 - **`controller@v1` (Optional)**: Forwards local Pano push button (`R7`) and USB HID keyboard media keys (`HID_EV_PLAY_PAUSE`, `HID_EV_NEXT`, `HID_EV_PREV`, `HID_EV_VOL_*`) back to the Sendspin server.
@@ -47,15 +47,14 @@ Once loaded, `sendspin.pmod` registers as a PanoTune protocol handler via `pmod_
 
 ## 3. Sub-Millisecond Clock Sync & Hardware Micro-Slip Playout
 
-1. **Fast Burst + Continuous Offset/Drift Measurement**: Performs an initial 8-probe `client/time` burst (`~25 ms` post-reply pacing, `200 ms` retry timeout) followed by `500 ms` steady-state probes against the FPGA's free-running 1 us hardware timer (`REG_TIME_US_LO` / `REG_TIME_US_HI`).
-2. **2D Kalman Time Filter**: Feeds RTT-filtered samples into a fixed-point/scaled 2D Kalman filter tracking both local-to-server clock offset (`us`) and crystal frequency skew (`ppm`).
-3. **Coarse Startup Alignment (`SS_SYNC_WAIT_FIRST -> SS_SYNC_HOLD -> SS_SYNC_LOCKED`)**:
-   - Holds `stream_pump()` decode/DMA start (`stream_set_start_hold(1)`) on `stream/start` until at least 3 Kalman updates (or `250 ms` fallback) AND initial lead fits inside a `<= 140 ms` pre-DMA window (with a `64 KB` free-ring safety release).
-   - Applies exact residual `stream_sync_adjust(+pad / -drop)` (pre-DMA zero-frame silence padding on early chunks; leading decoded frame drop across both PCM and FLAC on late chunks) before releasing DMA start.
-4. **Full Pipeline Latency Accounting, Mid-Stream Resync & Adaptive Micro-Slip (`REQ-AUD-002`)**:
-   - Samples `stream_get_pipeline_frames()` BEFORE pushing each audio chunk (`LPDDR DMA / 4` + live CDC BRAM FIFO `REG_AUD_STATUS & 0x7FFu` via `audio_dma_fifo_level()` + PCM exact / FLAC EWMA input ring frames minus pending drops).
-   - Triggers a bounded (`±8192` frames) mid-stream coarse `stream_sync_adjust()` on sustained `> 25 ms` phase error (`2` consecutive cadence checks).
-   - Issues atomic single-frame hardware micro-slips (`REG_AUD_SLIP_CTRL`: `+1` duplicate or `-1` drop frame at sample boundary) at adaptive cadence (`10 ms` for `1–25 ms` errors, `50 ms` for `0.1–1 ms` errors) to hold multi-room playback phase error within **< 100 us** without audible pitch steps.
+1. **Valid-Burst Clock Sync (Sendspin Spec §9)**: Executes back-to-back 8-probe `client/time` bursts (`200 ms` per-probe timeout drops partial bursts; `1000 ms` initial burst cadence -> `5000 ms` steady-state), selecting only the lowest-`max_error` sample per valid 8-probe burst against the hardware 1 us timer (`REG_TIME_US_LO`/`HI`).
+2. **High-Precision 2D Kalman Time Filter (`ppb` + `use_drift` Gate)**: Feeds valid burst samples into a freestanding 128-bit integer `ss_muldiv_s64()` 2D Kalman filter (`offset_us`, `drift_ppb`, `process_std_dev = 0`, `drift_process_std_dev = 1e-11`, `min_samples = 100` adaptive forgetting, and `drift^2 > 4 * P_dd` significance gate).
+3. **Pre-Locked Startup & Exact Hold Release (`SS_SYNC_WAIT_FIRST -> SS_SYNC_HOLD -> SS_SYNC_LOCKED`)**:
+   - Calls `stream_prepare_audio()` (pre-locking G1 external `ICS307M` / G2 `BUFGMUX` and `WM8750` rate via 100 kHz I2C) during `stream/start` before holding, eliminating G1-vs-G2 PLL startup asymmetry.
+   - Drops completely past startup PCM chunks (`target_loc + dur <= now`), holds inside `<= 140 ms` pre-DMA window (`16 KB` ring-full guard), applies exact un-clamped `stream_sync_adjust(+pad / -drop)` (overflow padding queued into `g_sync_pad_frames`), pre-fills DMA to `>= 8192 B` before starting I2S DMA so the 1024-frame CDC FIFO never underruns at t=0, and preserves `g_dma_queued` across wraparound.
+4. **Post-Decode Sync Anchor, Hardware Pipeline Latency & Poll-Driven Micro-Slip (Spec §14, `REQ-AUD-002`)**:
+   - Tags each pushed chunk's byte position (`stream_tag_timestamp()`, 128-entry ring) and latches exact post-decode playout time (`stream_get_sync_anchor()`: live `LPDDR DMA / 4` + CDC BRAM FIFO `REG_AUD_STATUS & 0x7FFu` + `STREAM_HW_PIPE_FRAMES = 20` DAC/I2S pipeline frames) across both PCM and FLAC without compressed input-ring estimation error.
+   - Issues one-shot `stream_sync_adjust()` resyncs (`±48000` frames) for sustained `> 40 ms` errors and proportional poll-driven `REG_AUD_SLIP_CTRL` (`±1` frame) micro-slips (`6 / 15 / 50 / 150 ms` cadence strictly inside the `±0.5%` 150 ms speed limit, `±100 us` dead band) to lock multi-room playback phase error within `< ±200 us` (verified live: G2 `-85..-98 us`, G1 `+120..+152 us`, `GET /api/diag/sync`).
 
 ---
 
@@ -64,6 +63,6 @@ Once loaded, `sendspin.pmod` registers as a PanoTune protocol handler via `pmod_
 | Gate | Target | Acceptance Criteria | Status |
 | :--- | :--- | :--- | :--- |
 | License Audit | `make check-licenses` | Every new source/test/doc file carries `GPL-3.0-or-later`; zero upstream MIT/Apache code copied into first-party sources | PASS (100 first-party files verified) |
-| Host Unit Tests | `make test-m9-unit` | SHA-256 NIST vector, RFC 8439 ChaCha20-Poly1305 AEAD vector + tamper reject, RFC 7748 X25519 + `Noise_KKpsk2` handshake/transport/bad-PSK reject, 2D Kalman `+40 ppm` drift convergence, fast 8-probe `client/time` burst & retry, `+600 ms` hold + silence pad, `-120 ms` late drop, full pipeline latency + `>25 ms` mid-stream resync, `10 ms`/`50 ms` adaptive micro-slip, `STREAM_STANDBY` lifecycle, WM8750BL reverse-log LUT (`k_vol_lut[101]`), Noise `KKpsk2` & plaintext Music Assistant sessions under ASan+LSan+UBSan | PASS |
+| Host Unit Tests | `make test-m9-unit` | SHA-256 NIST vector, RFC 8439 ChaCha20-Poly1305 AEAD vector + tamper reject, RFC 7748 X25519 + `Noise_KKpsk2` handshake/transport/bad-PSK reject, Spec §9 `+40 ppm`/`+64 ppm` 2D Kalman convergence, valid 8-probe `client/time` burst & 200 ms timeout drop, `buffer_capacity: 196608`, non-blocking JSON control under full input ring, past-chunk drop, `+600 ms` hold + pad, `-120 ms` late drop, poll-driven proportional micro-slip (`6/15/50/150 ms`), `>40 ms` one-shot resync, `set_output_delay`, `STREAM_STANDBY`, `k_vol_lut[101]`, Noise `KKpsk2` & plaintext Music Assistant sessions under ASan+LSan+UBSan | PASS |
 | Full-SoC Simulation | `make test-m9-verilator` | Boot + HTTP upload `sendspin.pmod` + mDNS `_sendspin._tcp` PTR/SRV/TXT/A + WS `/sendspin` + Noise `KKpsk2` handshake + `client/hello` + `server/command` volume (`wm_delta=7`) + encrypted Type `0x04` PCM audio (`frames=419`, `rms=17743.4`) + clean unload TCP 8927 RST (`unloaded=1`) | PASS |
-| Hardware Interop | Live Panologic G1 (`192.0.2.199`) | Live WebSocket `/ws/upload` + compressed-pointer `_services._dns-sd._udp.local.` & `_sendspin._tcp.local.` DNS-SD + independent Python RFC 7748/8439 Noise `KKpsk2` handshake (`4.155 s`) + 20 ms paced encrypted 48 kHz PCM (`frames=61440`, `peak_l=16000`, `underruns=0`) + live plaintext `ws://` Music Assistant `server/hello` (`SENDSPIN HELLO OK`) | PASS |
+| Hardware Interop | Live Panologic G1 + G2 (`192.0.2.199` / `192.0.2.94`) | Live WebSocket `/ws/upload` + compressed-pointer DNS-SD + independent Python Noise `KKpsk2` + live Music Assistant multi-room PCM group across G1 + G2 (`SENDSPIN HELLO OK`, `underruns=0`, `resyncs=0`, G2 `phase_err_us=-85..-98 us` & G1 `phase_err_us=+120..+152 us` over 25 s via `/api/diag/sync`) + live JPEG/PNG artwork decodes PASS | PASS |

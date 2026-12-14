@@ -85,9 +85,9 @@ def fmt_mac(b: bytes) -> str:
     return ":".join(f"{x:02X}" for x in b[:6])
 
 
-def validate_gateware(data: bytes) -> None:
-    if len(data) < 64 or len(data) > GATEWARE_MAX_BYTES:
-        raise ValueError(f"Gateware size {len(data)} out of range [64, {GATEWARE_MAX_BYTES}]")
+def validate_gateware(data: bytes, max_bytes: int = GATEWARE_MAX_BYTES) -> None:
+    if len(data) < 64 or len(data) > max_bytes:
+        raise ValueError(f"Gateware size {len(data)} out of range [64, {max_bytes}]")
     if b"\xaa\x99\x55\x66" not in data[:256]:
         raise ValueError("Gateware image missing Xilinx sync word 0xAA995566 (pass build/gateware.bin, not .bit)")
 
@@ -130,9 +130,9 @@ def _lz4_decompress_block(src: bytes, expected_len: int) -> bytes:
     return bytes(out)
 
 
-def validate_ptfw(data: bytes) -> tuple[int, int]:
-    if len(data) < PTFW_HEADER_SIZE or len(data) > APP_MAX_BYTES:
-        raise ValueError(f"App image size {len(data)} out of range [{PTFW_HEADER_SIZE}, {APP_MAX_BYTES}]")
+def validate_ptfw(data: bytes, max_bytes: int = APP_MAX_BYTES) -> tuple[int, int]:
+    if len(data) < PTFW_HEADER_SIZE or len(data) > max_bytes:
+        raise ValueError(f"App image size {len(data)} out of range [{PTFW_HEADER_SIZE}, {max_bytes}]")
     magic, ver, flags, comp_sz, uncomp_sz, load_addr, entry_addr, pay_crc, hdr_crc = struct.unpack(
         "<IHHIIIIII", data[:PTFW_HEADER_SIZE]
     )
@@ -674,8 +674,14 @@ def cmd_probe(args: argparse.Namespace) -> int:
         res_pt = probe_panotune(args.host, args.http_port)
         if res_pt is not None:
             print(f"Protocol: PanoTune ({res_pt.get('proto')})")
+            if "board" in res_pt:
+                print(f"  Board: {res_pt.get('board')}  Chip: {res_pt.get('chip_name', '?')}")
             print(f"  MAC:   {res_pt.get('mac')}")
             print(f"  RDID:  0x{res_pt.get('rdid')}  RDSR: 0x{res_pt.get('rdsr', 0):02X}")
+            if res_pt.get("spifs_supported"):
+                sp_tot = int(res_pt.get("spifs_total", 0))
+                sp_off = int(res_pt.get("spifs_offset", 0))
+                print(f"  SPIFS: {sp_tot / 1048576.0:.1f} MB @ 0x{sp_off:06X} (mounted={res_pt.get('spifs_mounted')})")
             if "gw_version" in res_pt:
                 gw_d = "+dirty" if res_pt.get("gw_dirty") else ""
                 print(f"  GW:    v{res_pt.get('gw_version')} ({res_pt.get('gw_git_rev', '?')}{gw_d})")
@@ -743,7 +749,7 @@ def flash_via_panotune(args: argparse.Namespace, gw_data: bytes | None, app_data
             print(f"[{args.host}] uploading {slot}: {off}/{len(blob)} B ({pct}%)", end="\r", flush=True)
         print(f"[{args.host}] committing {slot} ({len(blob)} B, crc=0x{crc_s}) to SPI flash...")
         res = http_json(f"{base}/api/flash/commit", "POST",
-                        {"slot": slot, "size": len(blob), "crc32": crc_s}, timeout=120.0)
+                        {"slot": slot, "size": len(blob), "crc32": crc_s}, timeout=300.0)
         if not res.get("ok") or not res.get("verified"):
             raise RuntimeError(f"/api/flash/commit failed: {res}")
         if res.get("power_cycle_required"):
@@ -937,13 +943,21 @@ def backup_via_panotune(args: argparse.Namespace, out_path: pathlib.Path,
 def cmd_backup(args: argparse.Namespace) -> int:
     offset = int(args.offset)
     size = int(args.size)
-    if offset < 0 or size <= 0 or (offset + size) > 0x100000:
-        print("ERROR: Backup range [offset, offset+size) must lie within 1 MB (0x000000..0x100000)", file=sys.stderr)
+    if offset < 0 or size <= 0:
+        print("ERROR: Backup offset must be >= 0 and size > 0", file=sys.stderr)
         return 1
     try:
         mode = detect_proto(args)
     except RuntimeError as e:
         print(f"ERROR: {e}", file=sys.stderr)
+        return 1
+    max_bytes = 0x100000
+    if mode == "panotune":
+        info = probe_panotune(args.host, args.http_port, timeout=2.5)
+        if info is not None:
+            max_bytes = max(0x100000, int(info.get("flash_bytes", 0x100000)))
+    if (offset + size) > max_bytes:
+        print(f"ERROR: Backup range [0x{offset:X}, 0x{offset + size:X}) exceeds flash size 0x{max_bytes:X}", file=sys.stderr)
         return 1
     out_path = pathlib.Path(args.output)
     if mode == "panotune":
@@ -952,15 +966,7 @@ def cmd_backup(args: argparse.Namespace) -> int:
 
 
 def cmd_flash(args: argparse.Namespace) -> int:
-    gw_data = None
-    app_data = None
-    if args.gateware:
-        gw_data = pathlib.Path(args.gateware).read_bytes()
-        validate_gateware(gw_data)
-    if args.app:
-        app_data = pathlib.Path(args.app).read_bytes()
-        validate_ptfw(app_data)
-    if gw_data is None and app_data is None:
+    if not args.gateware and not args.app:
         print("ERROR: Specify at least one of --gateware or --app", file=sys.stderr)
         return 1
 
@@ -969,6 +975,24 @@ def cmd_flash(args: argparse.Namespace) -> int:
     except RuntimeError as e:
         print(f"ERROR: {e}", file=sys.stderr)
         return 1
+
+    gw_max = GATEWARE_MAX_BYTES
+    app_max = APP_MAX_BYTES
+    if mode == "panotune":
+        info = probe_panotune(args.host, args.http_port, timeout=2.5)
+        if info is not None:
+            slots = info.get("slots", {})
+            gw_max = int(slots.get("gateware", {}).get("max", gw_max))
+            app_max = int(slots.get("app", {}).get("max", app_max))
+
+    gw_data = None
+    app_data = None
+    if args.gateware:
+        gw_data = pathlib.Path(args.gateware).read_bytes()
+        validate_gateware(gw_data, gw_max)
+    if args.app:
+        app_data = pathlib.Path(args.app).read_bytes()
+        validate_ptfw(app_data, app_max)
 
     if mode == "panotune" and args.write_ptcf:
         print("ERROR: --write-ptcf is only for factory installs (use /api/config/factory for PanoTune)", file=sys.stderr)

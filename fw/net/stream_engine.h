@@ -46,6 +46,30 @@ void stream_stop(void);
 void stream_set_start_hold(int hold);
 void stream_sync_adjust(int32_t delta_frames);
 uint32_t stream_get_pipeline_frames(void);
+void stream_prepare_audio(uint32_t sample_rate);
+void stream_tag_timestamp(int64_t ts_us);
+int  stream_get_sync_anchor(int64_t *srv_ts_out, uint64_t *play_loc_us_out);
+
+typedef struct {
+    int32_t  kalman_cnt;
+    int64_t  offset_us;
+    int32_t  drift_ppm_x10;
+    int32_t  min_rtt_us;
+    int32_t  phase_err_us;
+    int32_t  sync_state;
+    uint32_t resyncs;
+    uint32_t buf_cap;
+} stream_sync_diag_t;
+
+void stream_report_sync_diag(int32_t kalman_cnt, int64_t offset_us,
+                             int32_t drift_ppm_x10, int32_t min_rtt_us,
+                             int32_t phase_err_us, int32_t sync_state,
+                             uint32_t resyncs, uint32_t buf_cap);
+void stream_get_sync_diag(stream_sync_diag_t *out);
+uint32_t stream_get_pad_frames(void);
+uint32_t stream_get_drop_frames(void);
+uint32_t stream_get_in_frames(void);
+uint32_t stream_get_hw_pipe_frames(void);
 void stream_set_mono_mode(int mono_en);
 int  stream_get_mono_mode(void);
 int  stream_play_clip(const char *name);

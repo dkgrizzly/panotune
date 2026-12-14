@@ -15,6 +15,8 @@ typedef struct {
     char          vendor[9];
     char          product[17];
     uint8_t       ready;
+    uint8_t       dbg_stage;
+    int32_t       dbg_rc;
 } usb_msc_t;
 
 int usb_msc_init(usb_msc_t *msc, usb_device_t *dev);

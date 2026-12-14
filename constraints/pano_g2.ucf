@@ -1,0 +1,281 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# PanoTune Panologic G2 Constraints File (XC6SLX150-2-FGG484 / XC6SLX100-2-FGG484)
+
+CONFIG VCCAUX = "2.5";
+
+# 125 MHz System Clock from Marvell 88E1119R PHY (Y13)
+NET "osc_clk" TNM_NET = "clk_osc";
+TIMESPEC "TS_osc_clk" = PERIOD "clk_osc" 8.000 ns HIGH 50%;
+NET "osc_clk" LOC = Y13 | IOSTANDARD = LVCMOS33;
+
+# User Button (Active Low) & RGB Pano Button LEDs (Active High)
+NET "button"    LOC = H12 | IOSTANDARD = LVCMOS33 | PULLUP;
+NET "led_red"   LOC = E12 | IOSTANDARD = LVCMOS33;
+NET "led_green" LOC = F13 | IOSTANDARD = LVCMOS33;
+NET "led_blue"  LOC = H13 | IOSTANDARD = LVCMOS33;
+
+# Debug UART (routed on micro-HDMI DDC2 pins; freed since DVI0 DDC handles primary EDID)
+NET "uart_rxd" LOC = AA21 | IOSTANDARD = LVCMOS33 | PULLUP;
+NET "uart_txd" LOC = AB19 | IOSTANDARD = LVCMOS33;
+
+# SPI Flash (Micron M25P128, 16 MB)
+NET "spi_cs_n" LOC = T5   | IOSTANDARD = LVCMOS33;
+NET "spi_clk"  LOC = Y21  | IOSTANDARD = LVCMOS33;
+NET "spi_mosi" LOC = AB20 | IOSTANDARD = LVCMOS33;
+NET "spi_miso" LOC = AA20 | IOSTANDARD = LVCMOS33;
+
+# Ethernet PHY (Marvell 88E1119R GMII / MII + MDIO)
+NET "eth_rst_n"   LOC = R11  | IOSTANDARD = LVCMOS33;
+NET "eth_int_n"   LOC = AA4  | IOSTANDARD = LVCMOS33;
+NET "eth_mdc"     LOC = AB6  | IOSTANDARD = LVCMOS33;
+NET "eth_mdio"    LOC = AA2  | IOSTANDARD = LVCMOS33;
+NET "eth_gtx_clk" LOC = AA12 | IOSTANDARD = LVCMOS33 | SLEW = FAST;
+NET "eth_txc"     LOC = Y11  | IOSTANDARD = LVCMOS33 | CLOCK_DEDICATED_ROUTE = FALSE;
+NET "eth_txen"    LOC = AA8  | IOSTANDARD = LVCMOS33 | SLEW = FAST;
+NET "eth_txer"    LOC = AB8  | IOSTANDARD = LVCMOS33 | SLEW = FAST;
+NET "eth_txd[0]"  LOC = AB2  | IOSTANDARD = LVCMOS33 | SLEW = FAST;
+NET "eth_txd[1]"  LOC = AB3  | IOSTANDARD = LVCMOS33 | SLEW = FAST;
+NET "eth_txd[2]"  LOC = AB4  | IOSTANDARD = LVCMOS33 | SLEW = FAST;
+NET "eth_txd[3]"  LOC = AB7  | IOSTANDARD = LVCMOS33 | SLEW = FAST;
+NET "eth_txd[4]"  LOC = AB9  | IOSTANDARD = LVCMOS33 | SLEW = FAST;
+NET "eth_txd[5]"  LOC = AB10 | IOSTANDARD = LVCMOS33 | SLEW = FAST;
+NET "eth_txd[6]"  LOC = T7   | IOSTANDARD = LVCMOS33 | SLEW = FAST;
+NET "eth_txd[7]"  LOC = Y10  | IOSTANDARD = LVCMOS33 | SLEW = FAST;
+NET "eth_rxc"     LOC = AB11 | IOSTANDARD = LVCMOS33;
+INST "u_soc.u_eth_mac.u_bufg_rxc" LOC = BUFGMUX_X3Y16;
+NET "u_soc.u_eth_mac.rx_rst_sync[1]" TIG;
+NET "eth_rxdv"    LOC = Y7   | IOSTANDARD = LVCMOS33;
+NET "eth_rxer"    LOC = Y8   | IOSTANDARD = LVCMOS33;
+NET "eth_rxd[0]"  LOC = Y3   | IOSTANDARD = LVCMOS33;
+NET "eth_rxd[1]"  LOC = Y4   | IOSTANDARD = LVCMOS33;
+NET "eth_rxd[2]"  LOC = R9   | IOSTANDARD = LVCMOS33;
+NET "eth_rxd[3]"  LOC = R7   | IOSTANDARD = LVCMOS33;
+NET "eth_rxd[4]"  LOC = V9   | IOSTANDARD = LVCMOS33;
+NET "eth_rxd[5]"  LOC = R8   | IOSTANDARD = LVCMOS33;
+NET "eth_rxd[6]"  LOC = U9   | IOSTANDARD = LVCMOS33;
+NET "eth_rxd[7]"  LOC = Y9   | IOSTANDARD = LVCMOS33;
+NET "eth_col"     LOC = V7   | IOSTANDARD = LVCMOS33;
+NET "eth_crs"     LOC = W4   | IOSTANDARD = LVCMOS33;
+
+NET "eth_txc" TNM_NET = "eth_txc";
+TIMESPEC "TS_eth_txc" = PERIOD "eth_txc" 40.000 ns HIGH 50%;
+NET "eth_rxc" TNM_NET = "eth_rxc";
+TIMESPEC "TS_eth_rxc" = PERIOD "eth_rxc" 8.000 ns HIGH 50%;
+
+# Dual-Bank DDR2 SDRAM Interface A (64 MB, Bank 3, MT47H32M16NF-25E)
+NET "ddr2a_ck_p"   LOC = H20 | IOSTANDARD = DIFF_SSTL18_II;
+NET "ddr2a_ck_n"   LOC = J19 | IOSTANDARD = DIFF_SSTL18_II;
+NET "ddr2a_cke"    LOC = D21 | IOSTANDARD = SSTL18_II;
+NET "ddr2a_odt"    LOC = G22 | IOSTANDARD = SSTL18_II;
+NET "ddr2a_ras_n"  LOC = H21 | IOSTANDARD = SSTL18_II;
+NET "ddr2a_cas_n"  LOC = H22 | IOSTANDARD = SSTL18_II;
+NET "ddr2a_we_n"   LOC = H19 | IOSTANDARD = SSTL18_II;
+NET "ddr2a_ba[0]"  LOC = J17 | IOSTANDARD = SSTL18_II;
+NET "ddr2a_ba[1]"  LOC = K17 | IOSTANDARD = SSTL18_II;
+NET "ddr2a_ba[2]"  LOC = H18 | IOSTANDARD = SSTL18_II;
+NET "ddr2a_a[0]"   LOC = F21 | IOSTANDARD = SSTL18_II;
+NET "ddr2a_a[1]"   LOC = F22 | IOSTANDARD = SSTL18_II;
+NET "ddr2a_a[2]"   LOC = E22 | IOSTANDARD = SSTL18_II;
+NET "ddr2a_a[3]"   LOC = G20 | IOSTANDARD = SSTL18_II;
+NET "ddr2a_a[4]"   LOC = F20 | IOSTANDARD = SSTL18_II;
+NET "ddr2a_a[5]"   LOC = K20 | IOSTANDARD = SSTL18_II;
+NET "ddr2a_a[6]"   LOC = K19 | IOSTANDARD = SSTL18_II;
+NET "ddr2a_a[7]"   LOC = E20 | IOSTANDARD = SSTL18_II;
+NET "ddr2a_a[8]"   LOC = C20 | IOSTANDARD = SSTL18_II;
+NET "ddr2a_a[9]"   LOC = C22 | IOSTANDARD = SSTL18_II;
+NET "ddr2a_a[10]"  LOC = G19 | IOSTANDARD = SSTL18_II;
+NET "ddr2a_a[11]"  LOC = F19 | IOSTANDARD = SSTL18_II;
+NET "ddr2a_a[12]"  LOC = D22 | IOSTANDARD = SSTL18_II;
+NET "ddr2a_dm[0]"  LOC = L19 | IOSTANDARD = SSTL18_II;
+NET "ddr2a_dm[1]"  LOC = M20 | IOSTANDARD = SSTL18_II;
+NET "ddr2a_dqs_p[0]" LOC = L20 | IOSTANDARD = DIFF_SSTL18_II;
+NET "ddr2a_dqs_n[0]" LOC = L22 | IOSTANDARD = DIFF_SSTL18_II;
+NET "ddr2a_dqs_p[1]" LOC = T21 | IOSTANDARD = DIFF_SSTL18_II;
+NET "ddr2a_dqs_n[1]" LOC = T22 | IOSTANDARD = DIFF_SSTL18_II;
+NET "ddr2a_dq[0]"  LOC = N20 | IOSTANDARD = SSTL18_II;
+NET "ddr2a_dq[1]"  LOC = N22 | IOSTANDARD = SSTL18_II;
+NET "ddr2a_dq[2]"  LOC = M21 | IOSTANDARD = SSTL18_II;
+NET "ddr2a_dq[3]"  LOC = M22 | IOSTANDARD = SSTL18_II;
+NET "ddr2a_dq[4]"  LOC = J20 | IOSTANDARD = SSTL18_II;
+NET "ddr2a_dq[5]"  LOC = J22 | IOSTANDARD = SSTL18_II;
+NET "ddr2a_dq[6]"  LOC = K21 | IOSTANDARD = SSTL18_II;
+NET "ddr2a_dq[7]"  LOC = K22 | IOSTANDARD = SSTL18_II;
+NET "ddr2a_dq[8]"  LOC = P21 | IOSTANDARD = SSTL18_II;
+NET "ddr2a_dq[9]"  LOC = P22 | IOSTANDARD = SSTL18_II;
+NET "ddr2a_dq[10]" LOC = R20 | IOSTANDARD = SSTL18_II;
+NET "ddr2a_dq[11]" LOC = R22 | IOSTANDARD = SSTL18_II;
+NET "ddr2a_dq[12]" LOC = U20 | IOSTANDARD = SSTL18_II;
+NET "ddr2a_dq[13]" LOC = U22 | IOSTANDARD = SSTL18_II;
+NET "ddr2a_dq[14]" LOC = V21 | IOSTANDARD = SSTL18_II;
+NET "ddr2a_dq[15]" LOC = V22 | IOSTANDARD = SSTL18_II;
+
+# Dual-Bank DDR2 SDRAM Interface B (64 MB, Bank 1, MT47H32M16NF-25E)
+NET "ddr2b_ck_p"   LOC = H4 | IOSTANDARD = DIFF_SSTL18_II;
+NET "ddr2b_ck_n"   LOC = H3 | IOSTANDARD = DIFF_SSTL18_II;
+NET "ddr2b_cke"    LOC = D2 | IOSTANDARD = SSTL18_II;
+NET "ddr2b_odt"    LOC = J6 | IOSTANDARD = SSTL18_II;
+NET "ddr2b_ras_n"  LOC = K5 | IOSTANDARD = SSTL18_II;
+NET "ddr2b_cas_n"  LOC = K4 | IOSTANDARD = SSTL18_II;
+NET "ddr2b_we_n"   LOC = F2 | IOSTANDARD = SSTL18_II;
+NET "ddr2b_ba[0]"  LOC = G3 | IOSTANDARD = SSTL18_II;
+NET "ddr2b_ba[1]"  LOC = G1 | IOSTANDARD = SSTL18_II;
+NET "ddr2b_ba[2]"  LOC = F1 | IOSTANDARD = SSTL18_II;
+NET "ddr2b_a[0]"   LOC = H2 | IOSTANDARD = SSTL18_II;
+NET "ddr2b_a[1]"   LOC = H1 | IOSTANDARD = SSTL18_II;
+NET "ddr2b_a[2]"   LOC = H5 | IOSTANDARD = SSTL18_II;
+NET "ddr2b_a[3]"   LOC = K6 | IOSTANDARD = SSTL18_II;
+NET "ddr2b_a[4]"   LOC = F3 | IOSTANDARD = SSTL18_II;
+NET "ddr2b_a[5]"   LOC = K3 | IOSTANDARD = SSTL18_II;
+NET "ddr2b_a[6]"   LOC = J4 | IOSTANDARD = SSTL18_II;
+NET "ddr2b_a[7]"   LOC = H6 | IOSTANDARD = SSTL18_II;
+NET "ddr2b_a[8]"   LOC = E3 | IOSTANDARD = SSTL18_II;
+NET "ddr2b_a[9]"   LOC = E1 | IOSTANDARD = SSTL18_II;
+NET "ddr2b_a[10]"  LOC = G4 | IOSTANDARD = SSTL18_II;
+NET "ddr2b_a[11]"  LOC = C1 | IOSTANDARD = SSTL18_II;
+NET "ddr2b_a[12]"  LOC = D1 | IOSTANDARD = SSTL18_II;
+NET "ddr2b_dm[0]"  LOC = L4 | IOSTANDARD = SSTL18_II;
+NET "ddr2b_dm[1]"  LOC = M3 | IOSTANDARD = SSTL18_II;
+NET "ddr2b_dqs_p[0]" LOC = L3 | IOSTANDARD = DIFF_SSTL18_II;
+NET "ddr2b_dqs_n[0]" LOC = L1 | IOSTANDARD = DIFF_SSTL18_II;
+NET "ddr2b_dqs_p[1]" LOC = T2 | IOSTANDARD = DIFF_SSTL18_II;
+NET "ddr2b_dqs_n[1]" LOC = T1 | IOSTANDARD = DIFF_SSTL18_II;
+NET "ddr2b_dq[0]"  LOC = N3 | IOSTANDARD = SSTL18_II;
+NET "ddr2b_dq[1]"  LOC = N1 | IOSTANDARD = SSTL18_II;
+NET "ddr2b_dq[2]"  LOC = M2 | IOSTANDARD = SSTL18_II;
+NET "ddr2b_dq[3]"  LOC = M1 | IOSTANDARD = SSTL18_II;
+NET "ddr2b_dq[4]"  LOC = J3 | IOSTANDARD = SSTL18_II;
+NET "ddr2b_dq[5]"  LOC = J1 | IOSTANDARD = SSTL18_II;
+NET "ddr2b_dq[6]"  LOC = K2 | IOSTANDARD = SSTL18_II;
+NET "ddr2b_dq[7]"  LOC = K1 | IOSTANDARD = SSTL18_II;
+NET "ddr2b_dq[8]"  LOC = P2 | IOSTANDARD = SSTL18_II;
+NET "ddr2b_dq[9]"  LOC = P1 | IOSTANDARD = SSTL18_II;
+NET "ddr2b_dq[10]" LOC = R3 | IOSTANDARD = SSTL18_II;
+NET "ddr2b_dq[11]" LOC = R1 | IOSTANDARD = SSTL18_II;
+NET "ddr2b_dq[12]" LOC = U3 | IOSTANDARD = SSTL18_II;
+NET "ddr2b_dq[13]" LOC = U1 | IOSTANDARD = SSTL18_II;
+NET "ddr2b_dq[14]" LOC = V2 | IOSTANDARD = SSTL18_II;
+NET "ddr2b_dq[15]" LOC = V1 | IOSTANDARD = SSTL18_II;
+
+# USB PHY (SMSC USB3300 ULPI) & 4-Port Hub (SMSC USB2514)
+NET "ulpi_clk"     LOC = C12 | IOSTANDARD = LVCMOS33;
+NET "ulpi_dir"     LOC = C7  | IOSTANDARD = LVCMOS33;
+NET "ulpi_nxt"     LOC = C5  | IOSTANDARD = LVCMOS33;
+NET "ulpi_stp"     LOC = A5  | IOSTANDARD = LVCMOS33 | SLEW = FAST;
+NET "ulpi_data[0]" LOC = A7  | IOSTANDARD = LVCMOS33 | SLEW = FAST;
+NET "ulpi_data[1]" LOC = B8  | IOSTANDARD = LVCMOS33 | SLEW = FAST;
+NET "ulpi_data[2]" LOC = A8  | IOSTANDARD = LVCMOS33 | SLEW = FAST;
+NET "ulpi_data[3]" LOC = D6  | IOSTANDARD = LVCMOS33 | SLEW = FAST;
+NET "ulpi_data[4]" LOC = C6  | IOSTANDARD = LVCMOS33 | SLEW = FAST;
+NET "ulpi_data[5]" LOC = B6  | IOSTANDARD = LVCMOS33 | SLEW = FAST;
+NET "ulpi_data[6]" LOC = A6  | IOSTANDARD = LVCMOS33 | SLEW = FAST;
+NET "ulpi_data[7]" LOC = A4  | IOSTANDARD = LVCMOS33 | SLEW = FAST;
+NET "usb_reset"    LOC = C9  | IOSTANDARD = LVCMOS33; # USB3300 Pin 9 active-HIGH RESET
+NET "uhub_reset_n" LOC = W11 | IOSTANDARD = LVCMOS33;
+NET "uhub_clkin"   LOC = W12 | IOSTANDARD = LVCMOS33;
+
+NET "ulpi_clk" TNM_NET = "ulpi_clk";
+TIMESPEC "TS_ulpi_clk" = PERIOD "ulpi_clk" 16.666 ns HIGH 50%;
+
+INST "ulpi_data[0]" TNM = USB_ULPI_OUT;
+INST "ulpi_data[1]" TNM = USB_ULPI_OUT;
+INST "ulpi_data[2]" TNM = USB_ULPI_OUT;
+INST "ulpi_data[3]" TNM = USB_ULPI_OUT;
+INST "ulpi_data[4]" TNM = USB_ULPI_OUT;
+INST "ulpi_data[5]" TNM = USB_ULPI_OUT;
+INST "ulpi_data[6]" TNM = USB_ULPI_OUT;
+INST "ulpi_data[7]" TNM = USB_ULPI_OUT;
+INST "ulpi_stp"     TNM = USB_ULPI_OUT;
+TIMEGRP "USB_ULPI_OUT" OFFSET = OUT 11.666 ns AFTER "ulpi_clk" RISING;
+
+INST "ulpi_data[0]" TNM = USB_ULPI_IN;
+INST "ulpi_data[1]" TNM = USB_ULPI_IN;
+INST "ulpi_data[2]" TNM = USB_ULPI_IN;
+INST "ulpi_data[3]" TNM = USB_ULPI_IN;
+INST "ulpi_data[4]" TNM = USB_ULPI_IN;
+INST "ulpi_data[5]" TNM = USB_ULPI_IN;
+INST "ulpi_data[6]" TNM = USB_ULPI_IN;
+INST "ulpi_data[7]" TNM = USB_ULPI_IN;
+INST "ulpi_nxt"     TNM = USB_ULPI_IN;
+INST "ulpi_dir"     TNM = USB_ULPI_IN;
+TIMEGRP "USB_ULPI_IN" OFFSET = IN 11.666 ns VALID 13.666 ns BEFORE "ulpi_clk" RISING;
+
+# Audio Codec (Wolfson WM8750BG)
+NET "audio_scl"    LOC = U17  | IOSTANDARD = LVCMOS33;
+NET "audio_sda"    LOC = AB17 | IOSTANDARD = LVCMOS33;
+NET "audio_bclk"   LOC = AB13 | IOSTANDARD = LVCMOS33;
+NET "audio_adclrc" LOC = W9   | IOSTANDARD = LVCMOS33;
+NET "audio_adcdat" LOC = R13  | IOSTANDARD = LVCMOS33;
+NET "audio_daclrc" LOC = U6   | IOSTANDARD = LVCMOS33;
+NET "audio_dacdat" LOC = Y14  | IOSTANDARD = LVCMOS33;
+NET "audio_mclk"   LOC = W14  | IOSTANDARD = LVCMOS33;
+
+# Display Output: Chrontel CH7301C Common I2C & Primary DVI0 / Micro-HDMI DVI1
+NET "enc_scl"      LOC = E8  | IOSTANDARD = LVCMOS33;
+NET "enc_sda"      LOC = D9  | IOSTANDARD = LVCMOS33;
+NET "vga_scl"      LOC = C14 | IOSTANDARD = LVCMOS33;
+NET "vga_sda"      LOC = C17 | IOSTANDARD = LVCMOS33;
+
+NET "dvi0_data[0]"  LOC = D17 | IOSTANDARD = LVCMOS33 | SLEW = FAST;
+NET "dvi0_data[1]"  LOC = A14 | IOSTANDARD = LVCMOS33 | SLEW = FAST;
+NET "dvi0_data[2]"  LOC = A15 | IOSTANDARD = LVCMOS33 | SLEW = FAST;
+NET "dvi0_data[3]"  LOC = A16 | IOSTANDARD = LVCMOS33 | SLEW = FAST;
+NET "dvi0_data[4]"  LOC = A17 | IOSTANDARD = LVCMOS33 | SLEW = FAST;
+NET "dvi0_data[5]"  LOC = A18 | IOSTANDARD = LVCMOS33 | SLEW = FAST;
+NET "dvi0_data[6]"  LOC = D14 | IOSTANDARD = LVCMOS33 | SLEW = FAST;
+NET "dvi0_data[7]"  LOC = B14 | IOSTANDARD = LVCMOS33 | SLEW = FAST;
+NET "dvi0_data[8]"  LOC = B16 | IOSTANDARD = LVCMOS33 | SLEW = FAST;
+NET "dvi0_data[9]"  LOC = B18 | IOSTANDARD = LVCMOS33 | SLEW = FAST;
+NET "dvi0_data[10]" LOC = E16 | IOSTANDARD = LVCMOS33 | SLEW = FAST;
+NET "dvi0_data[11]" LOC = D15 | IOSTANDARD = LVCMOS33 | SLEW = FAST;
+NET "dvi0_clk_p"    LOC = E14 | IOSTANDARD = LVCMOS33 | SLEW = FAST;
+NET "dvi0_clk_n"    LOC = F15 | IOSTANDARD = LVCMOS33 | SLEW = FAST;
+NET "dvi0_hsync"    LOC = F12 | IOSTANDARD = LVCMOS33;
+NET "dvi0_vsync"    LOC = C16 | IOSTANDARD = LVCMOS33;
+NET "dvi0_de"       LOC = F14 | IOSTANDARD = LVCMOS33;
+NET "dvi0_reset_n"  LOC = C15 | IOSTANDARD = LVCMOS33;
+
+NET "dvi1_data[0]"  LOC = T18  | IOSTANDARD = LVCMOS33 | SLEW = FAST;
+NET "dvi1_data[1]"  LOC = U16  | IOSTANDARD = LVCMOS33 | SLEW = FAST;
+NET "dvi1_data[2]"  LOC = V17  | IOSTANDARD = LVCMOS33 | SLEW = FAST;
+NET "dvi1_data[3]"  LOC = V19  | IOSTANDARD = LVCMOS33 | SLEW = FAST;
+NET "dvi1_data[4]"  LOC = V18  | IOSTANDARD = LVCMOS33 | SLEW = FAST;
+NET "dvi1_data[5]"  LOC = W17  | IOSTANDARD = LVCMOS33 | SLEW = FAST;
+NET "dvi1_data[6]"  LOC = Y17  | IOSTANDARD = LVCMOS33 | SLEW = FAST;
+NET "dvi1_data[7]"  LOC = Y15  | IOSTANDARD = LVCMOS33 | SLEW = FAST;
+NET "dvi1_data[8]"  LOC = Y18  | IOSTANDARD = LVCMOS33 | SLEW = FAST;
+NET "dvi1_data[9]"  LOC = Y19  | IOSTANDARD = LVCMOS33 | SLEW = FAST;
+NET "dvi1_data[10]" LOC = AB21 | IOSTANDARD = LVCMOS33 | SLEW = FAST;
+NET "dvi1_data[11]" LOC = T17  | IOSTANDARD = LVCMOS33 | SLEW = FAST;
+NET "dvi1_clk_p"    LOC = T15  | IOSTANDARD = LVCMOS33 | SLEW = FAST;
+NET "dvi1_hsync"    LOC = AB15 | IOSTANDARD = LVCMOS33;
+NET "dvi1_vsync"    LOC = T16  | IOSTANDARD = LVCMOS33;
+NET "dvi1_de"       LOC = AB16 | IOSTANDARD = LVCMOS33;
+NET "dvi1_reset_n"  LOC = W18  | IOSTANDARD = LVCMOS33;
+
+# Asynchronous CDC crossings (all guarded by 2-FF synchronizers / Gray-coded FIFOs)
+NET "u_g2_clk.c50_raw"           TNM_NET = "tnm_clk_50";
+NET "u_g2_clk.c125_raw"          TNM_NET = "tnm_clk_125";
+NET "u_g2_aud_clk.mclk_48_raw"   TNM_NET = "tnm_mclk_48";
+NET "u_g2_aud_clk.mclk_44_raw"   TNM_NET = "tnm_mclk_44";
+TIMESPEC "TS_cdc_50_to_125"      = FROM "tnm_clk_50"  TO "tnm_clk_125" TIG;
+TIMESPEC "TS_cdc_125_to_50"      = FROM "tnm_clk_125" TO "tnm_clk_50"  TIG;
+TIMESPEC "TS_cdc_50_to_rxc"      = FROM "tnm_clk_50"  TO "eth_rxc"     TIG;
+TIMESPEC "TS_cdc_rxc_to_50"      = FROM "eth_rxc"     TO "tnm_clk_50"  TIG;
+TIMESPEC "TS_cdc_50_to_txc"      = FROM "tnm_clk_50"  TO "eth_txc"     TIG;
+TIMESPEC "TS_cdc_txc_to_50"      = FROM "eth_txc"     TO "tnm_clk_50"  TIG;
+TIMESPEC "TS_cdc_50_to_ulpi"     = FROM "tnm_clk_50"   TO "ulpi_clk_pll" TIG;
+TIMESPEC "TS_cdc_ulpi_to_50"     = FROM "ulpi_clk_pll" TO "tnm_clk_50"   TIG;
+TIMESPEC "TS_cdc_50_to_mclk48"   = FROM "tnm_clk_50"  TO "tnm_mclk_48" TIG;
+TIMESPEC "TS_cdc_mclk48_to_50"   = FROM "tnm_mclk_48" TO "tnm_clk_50"  TIG;
+TIMESPEC "TS_cdc_50_to_mclk44"   = FROM "tnm_clk_50"  TO "tnm_mclk_44" TIG;
+TIMESPEC "TS_cdc_mclk44_to_50"   = FROM "tnm_mclk_44" TO "tnm_clk_50"  TIG;
+
+# Keep each DDR2 byte-lane OE & DM FF in its own slice so Bank 1 & Bank 3 place locally
+INST "u_ddr2.u_phy.gen_oe_mux_ff[0].u_oe_mux_ff" BEL = AFF;
+INST "u_ddr2.u_phy.gen_oe_mux_ff[1].u_oe_mux_ff" BEL = AFF;
+INST "u_ddr2.u_phy.gen_oe_mux_ff[2].u_oe_mux_ff" BEL = AFF;
+INST "u_ddr2.u_phy.gen_oe_mux_ff[3].u_oe_mux_ff" BEL = AFF;
+INST "u_ddr2.u_phy.gen_dm_mux_ff[0].u_dm_mux_ff" BEL = AFF;
+INST "u_ddr2.u_phy.gen_dm_mux_ff[1].u_dm_mux_ff" BEL = AFF;
+INST "u_ddr2.u_phy.gen_dm_mux_ff[2].u_dm_mux_ff" BEL = AFF;
+INST "u_ddr2.u_phy.gen_dm_mux_ff[3].u_dm_mux_ff" BEL = AFF;

@@ -602,7 +602,9 @@ nav a.act{color:var(--fg);background:#1e293b;border-color:var(--bd)}
 </div>
 <script>
 const g=id=>document.getElementById(id);
-let muted=0,userForceMono=false,hpDetected=false,usbPath='/media',spiFsPath='/',delTarget=null,activeWs=null,upCancel=false,upBusy=false,audTmr=null,audHold=0,artRev=-1,artBusy=false,audioExts=['wav','pcm'];
+let muted=0,userForceMono=false,hpDetected=false,usbPath='/media',spiFsPath='/',facSpiOff=0x100000,facSpiTot=0x300000,facGolden=false,facGoldenEnd=0,facLdrOff=0,delTarget=null,activeWs=null,upCancel=false,upBusy=false,audTmr=null,audHold=0,artRev=-1,artBusy=false,audioExts=['wav','pcm'];
+function fmtMb(b){const m=(b||0)/1048576;return (Math.round(m*100)/100)+' MB';}
+function hex24(v){return '0x'+(v>>>0).toString(16).toUpperCase().padStart(6,'0');}
 const usbSel=new Map();
 let usbCurAudio=[],plNames=[],curPl=null,lastSt={};
 const TRASH_SVG='<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6"/><path d="M14 11v6"/><path d="M9 6V4h6v2"/></svg>';
@@ -1063,17 +1065,28 @@ async function loadFlashInfo(){
   if(!d||!d.ok)return;
   const capMb=d.flash_bytes?Math.round(d.flash_bytes/1048576):0;
   const sr='0x'+(+d.rdsr||0).toString(16).toUpperCase().padStart(2,'0');
-  g('facchip').textContent='Flash Chip: '+(d.chip_name||'Unknown')+' | RDID=0x'+(d.rdid||'?')+' ('+(capMb?capMb+' MB':'unknown')+') | RDSR='+sr;
+  const isG2C=(d.board==='panologic-g2-c');
+  facSpiOff=d.spifs_offset||(isG2C?0x6D0000:(d.board==='panologic-g2'?0x980000:0x100000));
+  facSpiTot=d.spifs_total||(isG2C?0x120000:(d.board==='panologic-g2'?0x640000:0x300000));
+  facGolden=!!d.golden_protected;
+  facGoldenEnd=d.golden_end||(isG2C?0x27FFFF:(d.board==='panologic-g2'?0x47FFFF:0));
+  facLdrOff=d.ldr_settings_off||(isG2C?0x7F0000:(d.board==='panologic-g2'?0xFC0000:0));
+  let protTxt='';
+  if(facGolden){
+    const ldrEnd=facLdrOff+(isG2C?0xFFFF:0x3FFFF);
+    protTxt=' | panog2_ldr Golden (0x000000..'+hex24(facGoldenEnd)+') & Settings ('+hex24(facLdrOff)+'..'+hex24(ldrEnd)+') Protected';
+  }
+  g('facchip').textContent='Flash Chip: '+(d.chip_name||'Unknown')+' | RDID=0x'+(d.rdid||'?')+' ('+(capMb?capMb+' MB':'unknown')+') | RDSR='+sr+protTxt;
   g('facver').textContent='Gateware: v'+(d.gw_version||'?')+' ('+(d.gw_git_rev||'?')+(d.gw_dirty?'+dirty':'')+') | Firmware: v'+(d.fw_version||'?')+' ('+(d.fw_git_rev||'?')+(d.fw_dirty?'+dirty':'')+')';
   if(d.spifs_supported){
     if(d.spifs_mounted){
       const totK=Math.round((d.spifs_total||0)/1024),usedK=Math.round((d.spifs_used||0)/1024);
-      g('facfs').textContent='Internal FS: Mounted ('+usedK+' KB / '+totK+' KB used)';
+      g('facfs').textContent='Internal FS: Mounted ('+usedK+' KB / '+totK+' KB used — '+fmtMb(d.spifs_total)+' @ '+hex24(facSpiOff)+'..'+hex24(facSpiOff+(d.spifs_total||0)-1)+')';
     }else{
       g('facfs').textContent='Internal FS: Present (unmounted / error)';
     }
   }else{
-    g('facfs').textContent='Internal FS: Unavailable on 1 MB flash (4 MB SPI flash required)';
+    g('facfs').textContent='Internal FS: Unavailable on '+(capMb?capMb+' MB':'1 MB')+' flash (4 MB+ SPI flash required)';
   }
   const rt=d.active_storage==='usb'?'USB Drive (primary)':d.active_storage==='spi'?'Internal SPI Flash (fallback)':'None';
   g('facroot').textContent='Active Filesystem Root: '+rt+(d.usb_mounted?' | USB Drive: Mounted':' | USB Drive: Absent');
@@ -1094,12 +1107,14 @@ async function syncFlashFs(){
   loadSpiFs(spiFsPath);
 }
 async function formatFlashFs(){
-  if(!confirm('Format internal 3 MB SPI Flash filesystem (0x100000..0x3FFFFF)?\nThis erases all internal /pmods, /pmods-disabled, /ssl, /media, and /playlists. Gateware, firmware, and config sector are NOT affected.'))return;
+  const szLbl=fmtMb(facSpiTot),rngLbl=hex24(facSpiOff)+'..'+hex24(facSpiOff+facSpiTot-1);
+  const protLbl=facGolden?'panog2_ldr Golden, settings block, factory MAC, gateware, firmware, and config sector are NOT affected.':'Gateware, firmware, and config sector are NOT affected.';
+  if(!confirm('Format internal '+szLbl+' SPI Flash filesystem ('+rngLbl+')?\nThis erases all internal /pmods, /pmods-disabled, /ssl, /media, and /playlists. '+protLbl))return;
   const m=g('facfsmsg');
-  m.textContent='Formatting internal 3 MB SPI Flash filesystem...';
+  m.textContent='Formatting internal '+szLbl+' SPI Flash filesystem...';
   if(g('facfmtbtn'))g('facfmtbtn').disabled=true;
   const r=await post('/api/flash/fs/format',{confirm:true});
-  m.textContent=(r&&r.ok)?'Internal 3 MB SPI Flash filesystem formatted cleanly.':('Format failed: '+(r&&r.error?r.error:'err'));
+  m.textContent=(r&&r.ok)?('Internal '+szLbl+' SPI Flash filesystem formatted cleanly.'):('Format failed: '+(r&&r.error?r.error:'err'));
   loadFlashInfo();
   loadSpiFs('/');
 }
@@ -1118,7 +1133,7 @@ async function loadSpiFs(path){
     return;
   }
   const usedK=Math.round((d.used||0)/1024),totK=Math.round((d.total||0)/1024);
-  g('spifsstat').textContent='Internal 3 MB LittleFS ('+usedK+' KB / '+totK+' KB used) — '+(d.path||'/');
+  g('spifsstat').textContent='Internal '+fmtMb(d.total||0)+' LittleFS ('+usedK+' KB / '+totK+' KB used) — '+(d.path||'/');
   if(g('spifsup'))g('spifsup').disabled=(spiFsPath==='/');
   if(g('spifsupbtn'))g('spifsupbtn').disabled=false;
   if(g('spifsdirbtn'))g('spifsdirbtn').disabled=false;

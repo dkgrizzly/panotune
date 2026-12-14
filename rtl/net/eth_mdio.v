@@ -3,7 +3,9 @@
 
 `timescale 1ns / 1ps
 
-module eth_mdio (
+module eth_mdio #(
+    parameter integer CLK_MHZ = 25
+) (
     input  wire        clk,
     input  wire        rst_n,
 
@@ -22,8 +24,10 @@ module eth_mdio (
     input  wire        mdio_i
 );
 
+    localparam [4:0] DIV_MAX = (CLK_MHZ >= 50) ? 5'd19 : 5'd9;
+
     // 64-bit MDIO frame: 32 preamble + ST(2) + OP(2) + PHYAD(5) + REGAD(5) + TA(2) + DATA(16)
-    reg [3:0]  div_cnt   = 4'd0;
+    reg [4:0]  div_cnt   = 5'd0;
     reg [5:0]  bit_idx   = 6'd0;
     reg        op_rw     = 1'b0;
     reg [63:0] shift_out = 64'hFFFF_FFFF_FFFF_FFFF;
@@ -45,7 +49,7 @@ module eth_mdio (
             mdc       <= 1'b0;
             mdio_o    <= 1'b1;
             mdio_oe   <= 1'b0;
-            div_cnt   <= 4'd0;
+            div_cnt   <= 5'd0;
             bit_idx   <= 6'd0;
             op_rw     <= 1'b0;
             shift_out <= 64'hFFFF_FFFF_FFFF_FFFF;
@@ -58,7 +62,7 @@ module eth_mdio (
                 mdc     <= 1'b0;
                 mdio_o  <= 1'b1;
                 mdio_oe <= 1'b0;
-                div_cnt <= 4'd0;
+                div_cnt <= 5'd0;
                 if (start) begin
                     busy      <= 1'b1;
                     op_rw     <= rw;
@@ -87,20 +91,20 @@ module eth_mdio (
                         mdio_o  <= shift_out[bit_idx];
                     end
 
-                    if (div_cnt == 4'd9) begin
+                    if (div_cnt == DIV_MAX) begin
                         // Sample PHY read data right as MDC rises (IEEE 802.3 Clause 22):
                         // PHY launched this bit after the previous MDC rising edge.
                         if (op_rw && (bit_idx <= 6'd15))
                             shift_in[bit_idx[3:0]] <= mdio_i_r;
-                        div_cnt <= 4'd0;
+                        div_cnt <= 5'd0;
                         mdc     <= 1'b1;
                     end else begin
-                        div_cnt <= div_cnt + 4'd1;
+                        div_cnt <= div_cnt + 5'd1;
                     end
                 end else begin
                     // MDC high half-period
-                    if (div_cnt == 4'd9) begin
-                        div_cnt <= 4'd0;
+                    if (div_cnt == DIV_MAX) begin
+                        div_cnt <= 5'd0;
                         mdc     <= 1'b0;
 
                         if (bit_idx == 6'd0) begin
@@ -113,7 +117,7 @@ module eth_mdio (
                             bit_idx <= bit_idx - 6'd1;
                         end
                     end else begin
-                        div_cnt <= div_cnt + 4'd1;
+                        div_cnt <= div_cnt + 5'd1;
                     end
                 end
             end

@@ -50,13 +50,35 @@ static inline void flash_delay_us(uint32_t us)
 
 static inline void flash_cs(int assert)
 {
+#ifdef SIM_M5B_SELFTEST
+    REG_SPI_CTRL = (0u << 8) | (assert ? SPI_CS_ASSERT : 0u);
+#else
     REG_SPI_CTRL = (2u << 8) | (assert ? SPI_CS_ASSERT : 0u);
+#endif
     if (!assert)
         flash_delay_us(1u);
 }
 #endif
 
-static int g_flash_woken = 0;
+static int                  g_flash_woken = 0;
+static spi_flash_yield_fn_t g_flash_yield_fn = 0;
+static int                  g_flash_in_yield = 0;
+
+void spi_flash_set_yield_fn(spi_flash_yield_fn_t fn)
+{
+    g_flash_yield_fn = fn;
+}
+
+static inline void flash_call_yield(void)
+{
+    if (g_flash_yield_fn && !g_flash_in_yield) {
+        g_flash_in_yield = 1;
+        g_flash_yield_fn();
+        g_flash_in_yield = 0;
+    }
+}
+
+int ptcf_save_async_flush(void);
 
 uint8_t spi_flash_wakeup(void)
 {
@@ -100,7 +122,7 @@ int ptcf_validate_mac(const uint8_t mac[6])
     return any != 0u;
 }
 
-void spi_flash_read(uint32_t addr, uint8_t *dst, uint32_t len)
+static void spi_flash_read_raw(uint32_t addr, uint8_t *dst, uint32_t len)
 {
     flash_cs(1);
     (void)flash_xfer8(0x03u);
@@ -110,6 +132,12 @@ void spi_flash_read(uint32_t addr, uint8_t *dst, uint32_t len)
     for (uint32_t i = 0u; i < len; i++)
         dst[i] = flash_xfer8(0xFFu);
     flash_cs(0);
+}
+
+void spi_flash_read(uint32_t addr, uint8_t *dst, uint32_t len)
+{
+    (void)ptcf_save_async_flush();
+    spi_flash_read_raw(addr, dst, len);
 }
 
 uint8_t spi_flash_rdsr(void)
@@ -123,6 +151,7 @@ uint8_t spi_flash_rdsr(void)
 
 uint32_t spi_flash_rdid(void)
 {
+    (void)ptcf_save_async_flush();
     flash_cs(1);
     (void)flash_xfer8(0x9Fu);
     uint8_t b0 = flash_xfer8(0xFFu);
@@ -144,12 +173,15 @@ uint32_t spi_flash_detect_bytes(uint32_t rdid)
 
 const char *spi_flash_chip_name(uint32_t rdid)
 {
+    if (rdid == 0x202018u) return "Micron M25P128 (16 MB)";
     if (rdid == 0xC22016u) return "Macronix MX25L32 (4 MB)";
     if (rdid == 0xEF4016u) return "Winbond W25Q32 (4 MB)";
     if (rdid == 0xC84016u) return "GigaDevice GD25Q32 (4 MB)";
     if (rdid == 0x202014u) return "ST/Micron M25P80 (1 MB)";
     if (rdid == 0xC22014u) return "Macronix MX25L80 (1 MB)";
     uint32_t cap = rdid & 0xFFu;
+    if (cap == 0x18u) return "SPI NOR 128 Mbit (16 MB)";
+    if (cap == 0x17u) return "SPI NOR 64 Mbit (8 MB)";
     if (cap == 0x16u) return "SPI NOR 32 Mbit (4 MB)";
     if (cap == 0x15u) return "SPI NOR 16 Mbit (2 MB)";
     if (cap == 0x14u) return "SPI NOR 8 Mbit (1 MB)";
@@ -176,6 +208,7 @@ static int flash_wait_ready(uint32_t timeout_us)
             return 0;
         if ((flash_now_us() - t0) > timeout_us)
             return -1;
+        flash_call_yield();
     }
 }
 
@@ -205,7 +238,7 @@ static int flash_erase_sector_4k(uint32_t addr)
     return flash_wait_ready(1000000u);
 }
 
-static int flash_erase_sector_64k(uint32_t addr)
+static void flash_erase_sector_64k_start(uint32_t addr)
 {
     flash_wren();
     flash_cs(1);
@@ -214,10 +247,15 @@ static int flash_erase_sector_64k(uint32_t addr)
     (void)flash_xfer8((uint8_t)(addr >> 8));
     (void)flash_xfer8((uint8_t)addr);
     flash_cs(0);
+}
+
+static int flash_erase_sector_64k(uint32_t addr)
+{
+    flash_erase_sector_64k_start(addr);
     return flash_wait_ready(4000000u);
 }
 
-static int flash_program_page(uint32_t addr, const uint8_t *src, uint32_t len)
+static void flash_program_page_start(uint32_t addr, const uint8_t *src, uint32_t len)
 {
     flash_wren();
     flash_cs(1);
@@ -228,6 +266,11 @@ static int flash_program_page(uint32_t addr, const uint8_t *src, uint32_t len)
     for (uint32_t i = 0u; i < len; i++)
         (void)flash_xfer8(src[i]);
     flash_cs(0);
+}
+
+static int flash_program_page(uint32_t addr, const uint8_t *src, uint32_t len)
+{
+    flash_program_page_start(addr, src, len);
     return flash_wait_ready(50000u);
 }
 
@@ -247,11 +290,18 @@ int spi_flash_write_image(uint32_t flash_off, const uint8_t *data, uint32_t len)
     if (!data || len == 0u)
         return -1;
 
-    if (flash_off == GATEWARE_FLASH_OFFSET) {
-        if (len < 64u || len > GATEWARE_MAX_SLOT || !has_xilinx_sync(data, len))
+    uint32_t gw_off   = gateware_flash_offset();
+    uint32_t gw_max   = gateware_max_slot();
+    uint32_t fw_off   = ptfw_flash_offset();
+    uint32_t fw_max   = ptfw_max_slot();
+    uint32_t cf_off   = ptcf_flash_offset();
+    uint32_t sec_step = flash_sector_size();
+
+    if (flash_off == gw_off) {
+        if (len < 64u || len > gw_max || !has_xilinx_sync(data, len))
             return -2;
-    } else if (flash_off == PTFW_FLASH_OFFSET) {
-        if (len < (uint32_t)sizeof(ptfw_header_t) || len > PTFW_MAX_SLOT)
+    } else if (flash_off == fw_off) {
+        if (len < (uint32_t)sizeof(ptfw_header_t) || len > fw_max)
             return -3;
         ptfw_header_t hdr;
         uint8_t *hd = (uint8_t *)(void *)&hdr;
@@ -273,12 +323,24 @@ int spi_flash_write_image(uint32_t flash_off, const uint8_t *data, uint32_t len)
                 return -3;
         }
     } else {
-        return -4; // Hard-locked: only gateware (0x000000) and app (0x0C0000) slots permitted
+        return -4; // Hard-locked: only gateware and app slots permitted (Golden/MAC untouched)
     }
 
-    if ((flash_off + len) > PTCF_FLASH_OFFSET)
+    if (BOARD_IS_G2C()) {
+        if (flash_off == gw_off && (flash_off + len) > (G2C_GATEWARE_FLASH_OFFSET + G2C_GATEWARE_MAX_SLOT))
+            return -4;
+        if (flash_off == fw_off && (flash_off + len) > cf_off)
+            return -4;
+    } else if (BOARD_IS_G2()) {
+        if (flash_off == gw_off && (flash_off + len) > 0x008C0000u)
+            return -4;
+        if (flash_off == fw_off && (flash_off + len) > cf_off)
+            return -4;
+    } else if ((flash_off + len) > cf_off) {
         return -4;
+    }
 
+    (void)ptcf_save_async_flush();
     if (!g_flash_woken)
         (void)spi_flash_wakeup();
     uint32_t rdid = spi_flash_rdid();
@@ -287,9 +349,18 @@ int spi_flash_write_image(uint32_t flash_off, const uint8_t *data, uint32_t len)
     if (flash_clear_bp() != 0)
         return -6;
 
-    for (uint32_t sec = flash_off; sec < (flash_off + len); sec += 0x10000u) {
-        if (sec >= PTCF_FLASH_OFFSET)
+    for (uint32_t sec = flash_off; sec < (flash_off + len); sec += sec_step) {
+        if (sec >= cf_off)
             return -4;
+        if (BOARD_IS_G2C()) {
+            if (sec < G2C_GATEWARE_FLASH_OFFSET ||
+                (sec >= (G2C_GATEWARE_FLASH_OFFSET + G2C_GATEWARE_MAX_SLOT) && sec < fw_off))
+                return -4;
+        } else if (BOARD_IS_G2()) {
+            if (sec < G2_GATEWARE_FLASH_OFFSET ||
+                (sec >= 0x008C0000u && sec < G2_PTFW_FLASH_OFFSET))
+                return -4;
+        }
         if (flash_erase_sector_64k(sec) != 0)
             return -7;
     }
@@ -312,7 +383,7 @@ int spi_flash_write_image(uint32_t flash_off, const uint8_t *data, uint32_t len)
         uint32_t chunk = len - off;
         if (chunk > sizeof(rbuf))
             chunk = (uint32_t)sizeof(rbuf);
-        spi_flash_read(flash_off + off, rbuf, chunk);
+        spi_flash_read_raw(flash_off + off, rbuf, chunk);
         for (uint32_t i = 0u; i < chunk; i++) {
             if (rbuf[i] != data[off + i])
                 return -9;
@@ -322,47 +393,243 @@ int spi_flash_write_image(uint32_t flash_off, const uint8_t *data, uint32_t len)
     return 0;
 }
 
-static int spifs_ensure_4mb_ready(void)
+static inline uint32_t spifs_base(void)
+{
+    if (BOARD_IS_G2C()) return G2C_SPIFS_FLASH_OFFSET;
+    if (BOARD_IS_G2())  return G2_SPIFS_FLASH_OFFSET;
+    return SPIFS_FLASH_OFFSET;
+}
+
+static inline uint32_t spifs_size(void)
+{
+    if (BOARD_IS_G2C()) return G2C_SPIFS_FLASH_SIZE;
+    if (BOARD_IS_G2())  return G2_SPIFS_FLASH_SIZE;
+    return SPIFS_FLASH_SIZE;
+}
+
+static inline uint32_t spifs_phys_sector_bytes(void)
+{
+    return BOARD_IS_G2() ? flash_sector_size() : SPIFS_SECTOR_SIZE;
+}
+
+#ifdef SPI_FLASH_HOST_MOCK
+static uint8_t g_sc_buf_host[G2_FLASH_SECTOR_SIZE];
+static inline uint8_t *sc_buf(void) { return g_sc_buf_host; }
+#else
+static inline uint8_t *sc_buf(void) { return (uint8_t *)(uintptr_t)SPIFS_SECTOR_CACHE_ADDR; }
+#endif
+
+static uint8_t  g_sc_valid = 0u;
+static uint8_t  g_sc_dirty = 0u;
+static uint8_t  g_sc_needs_erase = 0u;
+static uint32_t g_sc_sec_off = 0u;
+static uint32_t g_sc_psec = 0u;
+static uint8_t  g_sc_pg_dirty[128];
+
+static int spifs_ensure_ready(void)
 {
     if (!g_flash_woken)
         (void)spi_flash_wakeup();
-    if (spi_flash_detect_bytes(spi_flash_rdid()) < (SPIFS_FLASH_OFFSET + SPIFS_FLASH_SIZE))
+    uint32_t min_end = spifs_base() + spifs_size() + (BOARD_IS_G2() ? flash_sector_size() : 0u);
+    if (spi_flash_detect_bytes(spi_flash_rdid()) < min_end)
         return -1;
     return flash_clear_bp();
 }
 
+static __attribute__((unused)) int sc_page_has_non_ff(const uint8_t *p)
+{
+    for (uint32_t i = 0u; i < 256u; i++) {
+        if (p[i] != 0xFFu)
+            return 1;
+    }
+    return 0;
+}
+
+static __attribute__((unused)) int sc_flush(void)
+{
+    if (!g_sc_valid || !g_sc_dirty)
+        return 0;
+    uint32_t sz = spifs_size();
+    if (g_sc_psec == 0u || (g_sc_sec_off + g_sc_psec) > sz)
+        return -4;
+    if (spifs_ensure_ready() != 0)
+        return -2;
+    uint32_t phys_base = spifs_base() + g_sc_sec_off;
+    uint8_t *buf = sc_buf();
+    uint32_t npages = g_sc_psec >> 8;
+
+    if (g_sc_needs_erase) {
+        if (flash_erase_sector_64k(phys_base) != 0)
+            return -5;
+        for (uint32_t pg = 0u; pg < npages; pg++) {
+            const uint8_t *p = buf + (pg << 8);
+            if (sc_page_has_non_ff(p)) {
+                if (flash_program_page(phys_base + (pg << 8), p, 256u) != 0)
+                    return -3;
+            }
+        }
+    } else {
+        for (uint32_t pg = 0u; pg < npages; pg++) {
+            if ((g_sc_pg_dirty[pg >> 3] & (uint8_t)(1u << (pg & 7u))) != 0u) {
+                if (flash_program_page(phys_base + (pg << 8), buf + (pg << 8), 256u) != 0)
+                    return -3;
+            }
+        }
+    }
+
+    g_sc_dirty = 0u;
+    g_sc_needs_erase = 0u;
+    for (uint32_t i = 0u; i < sizeof(g_sc_pg_dirty); i++)
+        g_sc_pg_dirty[i] = 0u;
+    return 0;
+}
+
+static __attribute__((unused)) int sc_load(uint32_t sec_off)
+{
+    uint32_t psec = spifs_phys_sector_bytes();
+    if (g_sc_valid && g_sc_sec_off == sec_off && g_sc_psec == psec)
+        return 0;
+    if (g_sc_valid && g_sc_dirty) {
+        int rc = sc_flush();
+        if (rc != 0)
+            return rc;
+    }
+    if (!g_flash_woken)
+        (void)spi_flash_wakeup();
+    uint32_t base = spifs_base();
+    uint32_t min_end = base + spifs_size() + flash_sector_size();
+    if (spi_flash_detect_bytes(spi_flash_rdid()) < min_end)
+        return -2;
+    spi_flash_read(base + sec_off, sc_buf(), psec);
+    g_sc_valid = 1u;
+    g_sc_dirty = 0u;
+    g_sc_needs_erase = 0u;
+    g_sc_sec_off = sec_off;
+    g_sc_psec = psec;
+    for (uint32_t i = 0u; i < sizeof(g_sc_pg_dirty); i++)
+        g_sc_pg_dirty[i] = 0u;
+    return 0;
+}
+
+void spi_flash_region_reset_cache(void)
+{
+    g_sc_valid = 0u;
+    g_sc_dirty = 0u;
+    g_sc_needs_erase = 0u;
+    g_sc_sec_off = 0u;
+    g_sc_psec = 0u;
+    for (uint32_t i = 0u; i < sizeof(g_sc_pg_dirty); i++)
+        g_sc_pg_dirty[i] = 0u;
+}
+
+#ifdef SIM_M5B_SELFTEST
+#define SPIFS_USE_SECTOR_CACHE() (0)
+#else
+#define SPIFS_USE_SECTOR_CACHE() (BOARD_IS_G2())
+#endif
+
+int spi_flash_region_sync(void)
+{
+    (void)ptcf_save_async_flush();
+    if (!SPIFS_USE_SECTOR_CACHE())
+        return 0;
+    return sc_flush();
+}
+
 int spi_flash_region_read(uint32_t off, void *dst, uint32_t len)
 {
-    if (!dst || off > SPIFS_FLASH_SIZE || len > (SPIFS_FLASH_SIZE - off))
+    (void)ptcf_save_async_flush();
+    uint32_t sz = spifs_size();
+    if (!dst || off > sz || len > (sz - off))
         return -1;
     if (len == 0u)
         return 0;
     if (!g_flash_woken)
         (void)spi_flash_wakeup();
-    if (spi_flash_detect_bytes(spi_flash_rdid()) < (SPIFS_FLASH_OFFSET + SPIFS_FLASH_SIZE))
+    uint32_t base = spifs_base();
+    uint32_t min_end = base + sz + (BOARD_IS_G2() ? flash_sector_size() : 0u);
+    if (spi_flash_detect_bytes(spi_flash_rdid()) < min_end)
         return -2;
-    spi_flash_read(SPIFS_FLASH_OFFSET + off, (uint8_t *)dst, len);
+    if (!SPIFS_USE_SECTOR_CACHE()) {
+        spi_flash_read(base + off, (uint8_t *)dst, len);
+        return 0;
+    }
+
+    uint32_t psec = spifs_phys_sector_bytes();
+    uint8_t *out = (uint8_t *)dst;
+    uint32_t done = 0u;
+    while (done < len) {
+        uint32_t cur = off + done;
+        uint32_t sec_off = cur & ~(psec - 1u);
+        uint32_t in_sec = cur - sec_off;
+        uint32_t chunk = psec - in_sec;
+        if (chunk > (len - done))
+            chunk = len - done;
+        if (g_sc_valid && g_sc_sec_off == sec_off && g_sc_psec == psec) {
+            const uint8_t *sb = sc_buf() + in_sec;
+            for (uint32_t i = 0u; i < chunk; i++)
+                out[done + i] = sb[i];
+        } else {
+            spi_flash_read(base + cur, out + done, chunk);
+        }
+        done += chunk;
+    }
     return 0;
 }
 
 int spi_flash_region_prog(uint32_t off, const void *src, uint32_t len)
 {
-    if (!src || off > SPIFS_FLASH_SIZE || len > (SPIFS_FLASH_SIZE - off))
+    (void)ptcf_save_async_flush();
+    uint32_t sz = spifs_size();
+    if (!src || off > sz || len > (sz - off))
         return -1;
     if (len == 0u)
         return 0;
-    if (spifs_ensure_4mb_ready() != 0)
-        return -2;
+    if (!SPIFS_USE_SECTOR_CACHE()) {
+        if (spifs_ensure_ready() != 0)
+            return -2;
+        uint32_t base = spifs_base();
+        const uint8_t *p = (const uint8_t *)src;
+        uint32_t done = 0u;
+        while (done < len) {
+            uint32_t addr = base + off + done;
+            uint32_t page_rem = 256u - (addr & 0xFFu);
+            uint32_t chunk = len - done;
+            if (chunk > page_rem)
+                chunk = page_rem;
+            if (flash_program_page(addr, p + done, chunk) != 0)
+                return -3;
+            done += chunk;
+        }
+        return 0;
+    }
+
+    uint32_t psec = spifs_phys_sector_bytes();
     const uint8_t *p = (const uint8_t *)src;
     uint32_t done = 0u;
     while (done < len) {
-        uint32_t addr = SPIFS_FLASH_OFFSET + off + done;
-        uint32_t page_rem = 256u - (addr & 0xFFu);
-        uint32_t chunk = len - done;
-        if (chunk > page_rem)
-            chunk = page_rem;
-        if (flash_program_page(addr, p + done, chunk) != 0)
-            return -3;
+        uint32_t cur = off + done;
+        uint32_t sec_off = cur & ~(psec - 1u);
+        uint32_t in_sec = cur - sec_off;
+        uint32_t chunk = psec - in_sec;
+        if (chunk > (len - done))
+            chunk = len - done;
+        if (sc_load(sec_off) != 0)
+            return -2;
+        uint8_t *sb = sc_buf();
+        for (uint32_t i = 0u; i < chunk; i++) {
+            uint32_t pos = in_sec + i;
+            uint8_t old_v = sb[pos];
+            uint8_t new_v = p[done + i];
+            if (old_v != new_v) {
+                if ((old_v & new_v) != new_v)
+                    g_sc_needs_erase = 1u;
+                sb[pos] = new_v;
+                uint32_t pg = pos >> 8;
+                g_sc_pg_dirty[pg >> 3] |= (uint8_t)(1u << (pg & 7u));
+                g_sc_dirty = 1u;
+            }
+        }
         done += chunk;
     }
     return 0;
@@ -370,11 +637,34 @@ int spi_flash_region_prog(uint32_t off, const void *src, uint32_t len)
 
 int spi_flash_region_erase_4k(uint32_t off)
 {
-    if ((off & (SPIFS_SECTOR_SIZE - 1u)) != 0u || off >= SPIFS_FLASH_SIZE)
+    (void)ptcf_save_async_flush();
+    uint32_t sz = spifs_size();
+    if ((off & (SPIFS_SECTOR_SIZE - 1u)) != 0u || off >= sz)
         return -1;
-    if (spifs_ensure_4mb_ready() != 0)
+    if (!SPIFS_USE_SECTOR_CACHE()) {
+        if (spifs_ensure_ready() != 0)
+            return -2;
+        return flash_erase_sector_4k(spifs_base() + off);
+    }
+
+    uint32_t psec = spifs_phys_sector_bytes();
+    uint32_t sec_off = off & ~(psec - 1u);
+    uint32_t in_sec = off - sec_off;
+    if (sc_load(sec_off) != 0)
         return -2;
-    return flash_erase_sector_4k(SPIFS_FLASH_OFFSET + off);
+    uint8_t *sb = sc_buf() + in_sec;
+    int any_non_ff = 0;
+    for (uint32_t i = 0u; i < SPIFS_SECTOR_SIZE; i++) {
+        if (sb[i] != 0xFFu) {
+            any_non_ff = 1;
+            sb[i] = 0xFFu;
+        }
+    }
+    if (any_non_ff) {
+        g_sc_dirty = 1u;
+        g_sc_needs_erase = 1u;
+    }
+    return 0;
 }
 
 _Static_assert(offsetof(panotune_cfg_t, ext_crc32) == 88u, "panotune_cfg_t v2 crc offset mismatch");
@@ -418,14 +708,14 @@ static void ptcf_set_ext8_defaults(panotune_cfg_t *c)
     c->ota_minute = 0u;
 }
 
-int ptcf_load(panotune_cfg_t *cfg)
+static int ptcf_load_raw(panotune_cfg_t *cfg)
 {
     if (!cfg)
         return -1;
     if (!g_flash_woken)
         (void)spi_flash_wakeup();
     uint8_t *bytes = (uint8_t *)cfg;
-    spi_flash_read(PTCF_FLASH_OFFSET, bytes, (uint32_t)sizeof(*cfg));
+    spi_flash_read_raw(ptcf_flash_offset(), bytes, (uint32_t)sizeof(*cfg));
     if (cfg->magic != PTCF_MAGIC || cfg->version != PTCF_VERSION)
         return -2;
     uint32_t c = spi_flash_crc32(bytes, PTCF_V1_SIZE - 4u);
@@ -526,11 +816,14 @@ int ptcf_load(panotune_cfg_t *cfg)
     return 0;
 }
 
-int ptcf_save(const panotune_cfg_t *cfg_in, int dry_run)
+int ptcf_load(panotune_cfg_t *cfg)
 {
-    if (!cfg_in || !ptcf_validate_mac(cfg_in->mac))
-        return -1;
+    (void)ptcf_save_async_flush();
+    return ptcf_load_raw(cfg);
+}
 
+static void ptcf_prepare_cfg(panotune_cfg_t *c_out, const panotune_cfg_t *cfg_in)
+{
     panotune_cfg_t c = *cfg_in;
     c.magic     = PTCF_MAGIC;
     c.version   = PTCF_VERSION;
@@ -619,12 +912,170 @@ int ptcf_save(const panotune_cfg_t *cfg_in, int dry_run)
     }
     c.ext8_crc32 = spi_flash_crc32(((const uint8_t *)&c) + PTCF_V7_SIZE,
                                    (uint32_t)sizeof(c) - PTCF_V7_SIZE - 4u);
+    *c_out = c;
+}
+
+typedef enum {
+    PTCF_AS_IDLE = 0,
+    PTCF_AS_ERASING,
+    PTCF_AS_PROG
+} ptcf_async_state_t;
+
+static ptcf_async_state_t g_ptcf_async_state = PTCF_AS_IDLE;
+static panotune_cfg_t     g_ptcf_async_cfg;
+static panotune_cfg_t     g_ptcf_async_next;
+static int                g_ptcf_async_requeue = 0;
+static uint32_t           g_ptcf_async_off = 0u;
+static uint32_t           g_ptcf_async_t0_us = 0u;
+static int                g_ptcf_async_last_rc = 0;
+
+static int ptcf_async_begin_erase(void)
+{
+    if (!g_flash_woken)
+        (void)spi_flash_wakeup();
+    if (flash_clear_bp() != 0)
+        return -6;
+    g_ptcf_async_off = 0u;
+    flash_erase_sector_64k_start(ptcf_flash_offset());
+    g_ptcf_async_t0_us = flash_now_us();
+    g_ptcf_async_state = PTCF_AS_ERASING;
+    return 0;
+}
+
+static int ptcf_async_issue_next_page(void)
+{
+    const uint32_t total = (uint32_t)sizeof(g_ptcf_async_cfg);
+    if (g_ptcf_async_off >= total) {
+        panotune_cfg_t rb;
+        int vrc = 0;
+        if (ptcf_load_raw(&rb) != 0) {
+            vrc = -4;
+        } else {
+            const uint8_t *pa = (const uint8_t *)&g_ptcf_async_cfg;
+            const uint8_t *pb = (const uint8_t *)&rb;
+            for (uint32_t i = 0u; i < total; i++) {
+                if (pa[i] != pb[i]) {
+                    vrc = -5;
+                    break;
+                }
+            }
+        }
+        g_ptcf_async_last_rc = vrc;
+        if (g_ptcf_async_requeue) {
+            g_ptcf_async_cfg = g_ptcf_async_next;
+            g_ptcf_async_requeue = 0;
+            int erc = ptcf_async_begin_erase();
+            if (erc != 0) {
+                g_ptcf_async_last_rc = erc;
+                g_ptcf_async_state = PTCF_AS_IDLE;
+                return erc;
+            }
+            return 0;
+        }
+        g_ptcf_async_state = PTCF_AS_IDLE;
+        return vrc;
+    }
+
+    uint32_t cur = ptcf_flash_offset() + g_ptcf_async_off;
+    uint32_t page_rem = 256u - (cur & 0xFFu);
+    uint32_t chunk = total - g_ptcf_async_off;
+    if (chunk > page_rem)
+        chunk = page_rem;
+    const uint8_t *src = (const uint8_t *)&g_ptcf_async_cfg;
+    flash_program_page_start(cur, src + g_ptcf_async_off, chunk);
+    g_ptcf_async_off += chunk;
+    g_ptcf_async_t0_us = flash_now_us();
+    g_ptcf_async_state = PTCF_AS_PROG;
+    return 0;
+}
+
+int ptcf_save_async_busy(void)
+{
+    return (g_ptcf_async_state != PTCF_AS_IDLE) ? 1 : 0;
+}
+
+int ptcf_save_async_start(const panotune_cfg_t *cfg_in)
+{
+    if (!cfg_in || !ptcf_validate_mac(cfg_in->mac))
+        return -1;
+
+    panotune_cfg_t prep;
+    ptcf_prepare_cfg(&prep, cfg_in);
+
+    if (g_ptcf_async_state != PTCF_AS_IDLE) {
+        g_ptcf_async_next = prep;
+        g_ptcf_async_requeue = 1;
+        return 0;
+    }
+
+    g_ptcf_async_cfg = prep;
+    g_ptcf_async_requeue = 0;
+    g_ptcf_async_last_rc = 0;
+    int rc = ptcf_async_begin_erase();
+    if (rc != 0) {
+        g_ptcf_async_last_rc = rc;
+        g_ptcf_async_state = PTCF_AS_IDLE;
+    }
+    return rc;
+}
+
+int ptcf_save_async_poll(void)
+{
+    if (g_ptcf_async_state == PTCF_AS_IDLE)
+        return 0;
+    if (g_ptcf_async_state == PTCF_AS_ERASING) {
+        if ((flash_rdsr() & 0x01u) == 0u)
+            return ptcf_async_issue_next_page();
+        if ((flash_now_us() - g_ptcf_async_t0_us) > 4000000u) {
+            g_ptcf_async_requeue = 0;
+            g_ptcf_async_last_rc = -2;
+            g_ptcf_async_state = PTCF_AS_IDLE;
+            return -2;
+        }
+        return 0;
+    }
+    if (g_ptcf_async_state == PTCF_AS_PROG) {
+        if ((flash_rdsr() & 0x01u) == 0u)
+            return ptcf_async_issue_next_page();
+        if ((flash_now_us() - g_ptcf_async_t0_us) > 50000u) {
+            g_ptcf_async_requeue = 0;
+            g_ptcf_async_last_rc = -3;
+            g_ptcf_async_state = PTCF_AS_IDLE;
+            return -3;
+        }
+        return 0;
+    }
+    return 0;
+}
+
+int ptcf_save_async_flush(void)
+{
+    int rc = 0;
+    while (ptcf_save_async_busy()) {
+        int prc = ptcf_save_async_poll();
+        if (prc != 0)
+            rc = prc;
+        if (ptcf_save_async_busy())
+            flash_call_yield();
+    }
+    return (rc != 0) ? rc : g_ptcf_async_last_rc;
+}
+
+int ptcf_save(const panotune_cfg_t *cfg_in, int dry_run)
+{
+    if (!cfg_in || !ptcf_validate_mac(cfg_in->mac))
+        return -1;
+
+    panotune_cfg_t c;
+    ptcf_prepare_cfg(&c, cfg_in);
 
     if (dry_run)
         return 0;
 
-    // Hard-locked solely to PTCF_FLASH_OFFSET (0x0F0000); bitstream/fw sectors are untouched.
-    const uint32_t addr = PTCF_FLASH_OFFSET;
+    (void)ptcf_save_async_flush();
+
+    // Hard-locked solely to ptcf_flash_offset() (G1: 0x0F0000, G2: 0x940000); bitstream/fw sectors are untouched.
+    const uint32_t addr = ptcf_flash_offset();
 
     if (flash_clear_bp() != 0)
         return -6;
@@ -647,7 +1098,7 @@ int ptcf_save(const panotune_cfg_t *cfg_in, int dry_run)
     }
 
     panotune_cfg_t rb;
-    if (ptcf_load(&rb) != 0)
+    if (ptcf_load_raw(&rb) != 0)
         return -4;
     const uint8_t *pa = (const uint8_t *)&c;
     const uint8_t *pb = (const uint8_t *)&rb;

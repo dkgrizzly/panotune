@@ -437,7 +437,7 @@ int main(int argc, char **argv)
         http_cli.start_client(phy, cli_port++, 80, std::move(req), cur_cyc);
     };
 
-    const uint64_t MAX_CYC = 45000000ULL;
+    const uint64_t MAX_CYC = 65000000ULL;
     for (uint64_t cyc = 0; cyc < MAX_CYC && st != S_DONE; cyc++) {
         cur_cyc = cyc;
         top->rst_n = (cyc >= 20) ? 1 : 0;

@@ -7,7 +7,11 @@
 #include "spi_flash.h"
 
 #define OTA_MANIFEST_BUF_CAP 12288u
-#define OTA_TARGET_NAME      "panologic-g1"
+static inline const char *ota_target_name(void)
+{
+    if (BOARD_IS_G2C()) return "panologic-g2-c";
+    return BOARD_IS_G2() ? "panologic-g2" : "panologic-g1";
+}
 
 static ota_ops_t    g_ops;
 static ota_status_t g_st;
@@ -610,7 +614,7 @@ int ota_parse_manifest(const char *json, uint32_t len, ota_manifest_t *out)
 
     if (!out->version[0])
         return -7;
-    if (out->target[0] && !o_eq(out->target, OTA_TARGET_NAME))
+    if (out->target[0] && !o_eq(out->target, ota_target_name()))
         return -8;
     if (o_slen(out->firmware.sha256) != 64u || !out->firmware.url[0] || out->firmware.size < 64u)
         return -9;
@@ -726,10 +730,10 @@ static void evaluate_manifest(void)
     m->gateware.need_update = 0u;
     m->gateware.staged = 0u;
     if (vcmp > 0 && o_slen(m->gateware.sha256) == 64u &&
-        m->gateware.size >= 64u && m->gateware.size <= GATEWARE_MAX_SLOT &&
+        m->gateware.size >= 64u && m->gateware.size <= gateware_max_slot() &&
         m->gateware.url[0]) {
         char cur_gw_sha[65];
-        if (sha256_flash_region(GATEWARE_FLASH_OFFSET, m->gateware.size, cur_gw_sha) != 0 ||
+        if (sha256_flash_region(gateware_flash_offset(), m->gateware.size, cur_gw_sha) != 0 ||
             !o_eq_ci(cur_gw_sha, m->gateware.sha256)) {
             m->gateware.need_update = 1u;
             m->gateware.staged = (uint8_t)is_artifact_staged(&m->gateware, 0);
@@ -1284,7 +1288,7 @@ int ota_mgr_apply(int stop_if_busy)
             return -35;
         }
         if (!g_ops.write_flash_image ||
-            g_ops.write_flash_image(PTFW_FLASH_OFFSET, g_ops.stage_buf, blen) != 0) {
+            g_ops.write_flash_image(ptfw_flash_offset(), g_ops.stage_buf, blen) != 0) {
             g_st.state = OTA_ST_ERROR;
             g_st.last_err = -36;
             o_scpy(g_st.error, sizeof(g_st.error), "fw_flash_err");
@@ -1304,7 +1308,7 @@ int ota_mgr_apply(int stop_if_busy)
             return -37;
         }
         if (!g_ops.write_flash_image ||
-            g_ops.write_flash_image(GATEWARE_FLASH_OFFSET, g_ops.stage_buf, blen) != 0) {
+            g_ops.write_flash_image(gateware_flash_offset(), g_ops.stage_buf, blen) != 0) {
             g_st.state = OTA_ST_ERROR;
             g_st.last_err = -38;
             o_scpy(g_st.error, sizeof(g_st.error), "gw_flash_err");

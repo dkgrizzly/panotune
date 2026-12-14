@@ -262,7 +262,7 @@ static void load_mac_from_flash(uint8_t mac[6])
 {
     panotune_cfg_t cfg;
     uint8_t *bytes = (uint8_t *)&cfg;
-    spi_read_buf(PTCF_FLASH_OFFSET, bytes, PTCF_V1_SIZE);
+    spi_read_buf(ptcf_flash_offset(), bytes, PTCF_V1_SIZE);
 
     if (cfg.magic == PTCF_MAGIC &&
         cfg.version == PTCF_VERSION &&
@@ -270,6 +270,26 @@ static void load_mac_from_flash(uint8_t mac[6])
         for (uint32_t i = 0; i < 6u; i++)
             mac[i] = cfg.mac[i];
         return;
+    }
+
+    if (BOARD_IS_G2C()) {
+        uint8_t fac[3];
+        spi_read_buf(G2C_FACTORY_MAC_OFFSET_A, fac, 3u);
+        if ((fac[0] | fac[1] | fac[2]) == 0u || (fac[0] & fac[1] & fac[2]) == 0xFFu)
+            spi_read_buf(G2C_FACTORY_MAC_OFFSET_B, fac, 3u);
+        if ((fac[0] | fac[1] | fac[2]) != 0u && (fac[0] & fac[1] & fac[2]) != 0xFFu) {
+            mac[0] = 0x00u; mac[1] = 0x1Cu; mac[2] = 0x02u;
+            mac[3] = fac[0]; mac[4] = fac[1]; mac[5] = fac[2];
+            return;
+        }
+    } else if (BOARD_IS_G2()) {
+        uint8_t fac[3];
+        spi_read_buf(G2_FACTORY_MAC_OFFSET, fac, 3u);
+        if ((fac[0] | fac[1] | fac[2]) != 0u && (fac[0] & fac[1] & fac[2]) != 0xFFu) {
+            mac[0] = 0x00u; mac[1] = 0x1Cu; mac[2] = 0x02u;
+            mac[3] = fac[0]; mac[4] = fac[1]; mac[5] = fac[2];
+            return;
+        }
     }
 
     mac[0] = 0x00u; mac[1] = 0x1Cu; mac[2] = 0x02u;
@@ -290,10 +310,10 @@ void boot_main(void)
     uint8_t mac[6];
     load_mac_from_flash(mac);
 
-    // Read 32-byte PTFW header at 0x0C0000
+    // Read 32-byte PTFW header (G1: 0x0C0000, G2: 0x900000)
     ptfw_header_t hdr;
     uint8_t *hdr_bytes = (uint8_t *)&hdr;
-    spi_read_buf(PTFW_FLASH_OFFSET, hdr_bytes, sizeof(hdr));
+    spi_read_buf(ptfw_flash_offset(), hdr_bytes, sizeof(hdr));
 
     // Enter Ethernet netboot monitor if button is held or no valid PTFW image in flash
     if ((REG_GPIO_IN & 1u) != 0u || hdr.magic != PTFW_MAGIC || hdr.version != PTFW_VERSION) {
@@ -305,7 +325,7 @@ void boot_main(void)
     }
 
     if (hdr.comp_size == 0u ||
-        (sizeof(hdr) + hdr.comp_size) > PTFW_MAX_SLOT ||
+        (sizeof(hdr) + hdr.comp_size) > ptfw_max_slot() ||
         hdr.uncomp_size == 0u ||
         hdr.uncomp_size > 0x00100000u ||
         (hdr.load_addr & 3u) != 0u ||
@@ -318,7 +338,7 @@ void boot_main(void)
 
     // Stream payload directly into destination memory (via D-cache)
     uint8_t *dst = (uint8_t *)hdr.load_addr;
-    spi_begin_read(PTFW_FLASH_OFFSET + sizeof(hdr));
+    spi_begin_read(ptfw_flash_offset() + sizeof(hdr));
     if (hdr.flags & PTFW_FLAG_LZ4) {
         int out_len = lz4_decompress_stream(spi_stream_byte, 0,
                                             hdr.comp_size, dst, hdr.uncomp_size);

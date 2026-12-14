@@ -2,6 +2,7 @@
 // Unified Storage VFS (USB FAT32 Primary + 4 MB SPI NOR LittleFS Fallback)
 
 #include "vfs.h"
+#include "panotune_regs.h"
 #include <stddef.h>
 
 #if !defined(PMOD_HOST_TEST) && !defined(NET_HOST_TEST) && !defined(VFS_HOST_TEST)
@@ -206,7 +207,9 @@ static int bd_erase(const struct lfs_config *c, lfs_block_t block)
 
 static int bd_sync(const struct lfs_config *c)
 {
-    (void)c;
+    vfs_fs_t *vfs = (vfs_fs_t *)c->context;
+    if (vfs && vfs->spi_ops.sync)
+        return (vfs->spi_ops.sync(vfs->spi_ops.ctx) == 0) ? 0 : LFS_ERR_IO;
     return 0;
 }
 
@@ -277,8 +280,8 @@ static void setup_lfs_cfg(vfs_fs_t *vfs)
     vfs->lfs_cfg.sync             = bd_sync;
     vfs->lfs_cfg.read_size        = 16u;
     vfs->lfs_cfg.prog_size        = 256u;
-    vfs->lfs_cfg.block_size       = VFS_SPIFS_BLOCK_SIZE;
-    vfs->lfs_cfg.block_count      = VFS_SPIFS_BLOCK_COUNT;
+    vfs->lfs_cfg.block_size       = vfs->spifs_block_size ? vfs->spifs_block_size : VFS_SPIFS_BLOCK_SIZE;
+    vfs->lfs_cfg.block_count      = vfs->spifs_block_count ? vfs->spifs_block_count : VFS_SPIFS_BLOCK_COUNT;
     vfs->lfs_cfg.cache_size       = 256u;
     vfs->lfs_cfg.lookahead_size   = 64u;
     vfs->lfs_cfg.block_cycles     = 500;
@@ -299,7 +302,24 @@ int vfs_spi_init(vfs_fs_t *vfs, const vfs_spi_ops_t *ops)
     vfs->spi_rdid  = ops->rdid(ops->ctx);
     vfs->spi_rdsr  = ops->rdsr ? ops->rdsr(ops->ctx) : 0u;
     vfs->spi_bytes = vfs_detect_flash_bytes(vfs->spi_rdid);
-    if (vfs->spi_bytes < (VFS_SPIFS_OFFSET + VFS_SPIFS_SIZE)) {
+    if (BOARD_IS_G2C()) {
+        vfs->spifs_offset      = VFS_SPIFS_G2C_OFFSET;
+        vfs->spifs_size        = VFS_SPIFS_G2C_SIZE;
+        vfs->spifs_block_size  = VFS_SPIFS_BLOCK_SIZE;
+        vfs->spifs_block_count = VFS_SPIFS_G2C_BLOCK_COUNT;
+    } else if (BOARD_IS_G2()) {
+        vfs->spifs_offset      = VFS_SPIFS_G2_OFFSET;
+        vfs->spifs_size        = VFS_SPIFS_G2_SIZE;
+        vfs->spifs_block_size  = VFS_SPIFS_BLOCK_SIZE;
+        vfs->spifs_block_count = VFS_SPIFS_G2_BLOCK_COUNT;
+    } else {
+        vfs->spifs_offset      = VFS_SPIFS_OFFSET;
+        vfs->spifs_size        = VFS_SPIFS_SIZE;
+        vfs->spifs_block_size  = VFS_SPIFS_BLOCK_SIZE;
+        vfs->spifs_block_count = VFS_SPIFS_BLOCK_COUNT;
+    }
+    uint32_t min_flash_end = vfs->spifs_offset + vfs->spifs_size + (BOARD_IS_G2() ? flash_sector_size() : 0u);
+    if (vfs->spi_bytes < min_flash_end) {
         vfs->spi_present = 0u;
         vfs->spi_mounted = 0u;
         vfs_refresh_active(vfs);
@@ -363,8 +383,9 @@ int vfs_spi_stats(vfs_fs_t *vfs, uint32_t *total_bytes, uint32_t *used_bytes, ui
     lfs_ssize_t used_blk = lfs_fs_size(&vfs->lfs);
     if (used_blk < 0)
         return -2;
-    uint32_t tot  = VFS_SPIFS_SIZE;
-    uint32_t used = (uint32_t)used_blk * VFS_SPIFS_BLOCK_SIZE;
+    uint32_t bsz  = vfs->spifs_block_size ? vfs->spifs_block_size : VFS_SPIFS_BLOCK_SIZE;
+    uint32_t tot  = vfs->spifs_size ? vfs->spifs_size : VFS_SPIFS_SIZE;
+    uint32_t used = (uint32_t)used_blk * bsz;
     if (used > tot)
         used = tot;
     if (total_bytes) *total_bytes = tot;

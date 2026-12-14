@@ -467,6 +467,10 @@ void pmod_mgr_set_net_api(pmod_mgr_t *mgr, const pmod_kernel_api_t *net_api)
     mgr->api.stream_sync_adjust         = net_api->stream_sync_adjust;
     mgr->api.stream_get_pipeline_frames = net_api->stream_get_pipeline_frames;
     mgr->api.audio_dma_fifo_level       = net_api->audio_dma_fifo_level;
+    mgr->api.stream_prepare_audio       = net_api->stream_prepare_audio;
+    mgr->api.stream_tag_timestamp       = net_api->stream_tag_timestamp;
+    mgr->api.stream_get_sync_anchor     = net_api->stream_get_sync_anchor;
+    mgr->api.stream_report_sync_diag    = net_api->stream_report_sync_diag;
 }
 
 void pmod_mgr_set_codec_unload_cb(pmod_mgr_t *mgr, void (*cb)(const pmod_codec_ops_t *ops))

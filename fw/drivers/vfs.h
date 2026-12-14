@@ -8,10 +8,18 @@
 #include "fat32.h"
 #include "lfs.h"
 
-#define VFS_SPIFS_OFFSET      0x100000u
-#define VFS_SPIFS_SIZE        0x300000u
-#define VFS_SPIFS_BLOCK_SIZE  4096u
-#define VFS_SPIFS_BLOCK_COUNT (VFS_SPIFS_SIZE / VFS_SPIFS_BLOCK_SIZE)
+#define VFS_SPIFS_OFFSET          0x100000u
+#define VFS_SPIFS_SIZE            0x300000u
+#define VFS_SPIFS_BLOCK_SIZE      4096u
+#define VFS_SPIFS_BLOCK_COUNT     (VFS_SPIFS_SIZE / VFS_SPIFS_BLOCK_SIZE)
+
+#define VFS_SPIFS_G2_OFFSET       0x980000u
+#define VFS_SPIFS_G2_SIZE         0x640000u
+#define VFS_SPIFS_G2_BLOCK_COUNT  (VFS_SPIFS_G2_SIZE / VFS_SPIFS_BLOCK_SIZE)
+
+#define VFS_SPIFS_G2C_OFFSET      0x6D0000u
+#define VFS_SPIFS_G2C_SIZE        0x120000u
+#define VFS_SPIFS_G2C_BLOCK_COUNT (VFS_SPIFS_G2C_SIZE / VFS_SPIFS_BLOCK_SIZE)
 
 typedef enum {
     VFS_NONE = 0,
@@ -46,6 +54,7 @@ typedef struct {
     int      (*prog)(void *ctx, uint32_t off, const void *src, uint32_t len);
     int      (*erase_4k)(void *ctx, uint32_t off);
     void      *ctx;
+    int      (*sync)(void *ctx);
 } vfs_spi_ops_t;
 
 typedef struct {
@@ -68,6 +77,10 @@ typedef struct {
     uint8_t            lfs_lookahead_buf[64];
     uint32_t           spi_rdid;
     uint32_t           spi_bytes;
+    uint32_t           spifs_offset;
+    uint32_t           spifs_size;
+    uint32_t           spifs_block_size;
+    uint32_t           spifs_block_count;
     uint8_t            spi_rdsr;
     uint8_t            spi_present;
     uint8_t            spi_mounted;

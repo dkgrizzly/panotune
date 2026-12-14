@@ -3,7 +3,11 @@
 
 `timescale 1ns / 1ps
 
-module gpio_ctrl (
+module gpio_ctrl #(
+    parameter integer CLK_MHZ        = 25,
+    parameter integer BTN_ACTIVE_LOW = 0,
+    parameter integer LED_ACTIVE_LOW = 1
+) (
     input  wire        clk,
     input  wire        rst_n,
 
@@ -32,12 +36,14 @@ module gpio_ctrl (
     input  wire        uart_rxd
 );
 
+    localparam [15:0] DEFAULT_BAUD_DIV = (CLK_MHZ >= 50) ? 16'd433 : 16'd216;
+
     reg [6:0]  gpio_out = 7'b000_0000;
     reg        gpio_irq_en = 1'b0;
     reg        gpio_irq_stat = 1'b0;
-    reg [15:0] baud_div = 16'd216; // 115200 @ 25 MHz
+    reg [15:0] baud_div = DEFAULT_BAUD_DIV;
     reg [24:0] led_pwm = 25'd0;    // [24]=en, [23:16]=B, [15:8]=G, [7:0]=R
-    reg [11:0] pwm_cnt = 12'd0;    // 6.1 kHz RGB PWM @ 25 MHz
+    reg [12:0] pwm_cnt = 13'd0;    // ~6.1 kHz RGB PWM @ 25 MHz & 50 MHz
 
     // Button synchronizer + edge detect
     reg [2:0] btn_sync = 3'b000;
@@ -90,15 +96,15 @@ module gpio_ctrl (
             gpio_out      <= 7'b000_0000;
             gpio_irq_en   <= 1'b0;
             gpio_irq_stat <= 1'b0;
-            baud_div      <= 16'd216;
+            baud_div      <= DEFAULT_BAUD_DIV;
             led_pwm       <= 25'd0;
-            pwm_cnt       <= 12'd0;
+            pwm_cnt       <= 13'd0;
             dph_active    <= 1'b0;
             dph_write     <= 1'b0;
             dph_addr      <= 8'd0;
         end else begin
-            btn_sync <= {btn_sync[1:0], button};
-            pwm_cnt  <= pwm_cnt + 12'd1;
+            btn_sync <= {btn_sync[1:0], (BTN_ACTIVE_LOW != 0) ? ~button : button};
+            pwm_cnt  <= pwm_cnt + 13'd1;
 
             if (btn_rising)
                 gpio_irq_stat <= 1'b1;
@@ -123,14 +129,19 @@ module gpio_ctrl (
         end
     end
 
-    wire pwm_r_on = (led_pwm[7:0]   == 8'hFF) ? 1'b1 : (pwm_cnt[11:4] < led_pwm[7:0]);
-    wire pwm_g_on = (led_pwm[15:8]  == 8'hFF) ? 1'b1 : (pwm_cnt[11:4] < led_pwm[15:8]);
-    wire pwm_b_on = (led_pwm[23:16] == 8'hFF) ? 1'b1 : (pwm_cnt[11:4] < led_pwm[23:16]);
+    wire [7:0] pwm_cmp = (CLK_MHZ >= 50) ? pwm_cnt[12:5] : pwm_cnt[11:4];
+    wire pwm_r_on = (led_pwm[7:0]   == 8'hFF) ? 1'b1 : (pwm_cmp < led_pwm[7:0]);
+    wire pwm_g_on = (led_pwm[15:8]  == 8'hFF) ? 1'b1 : (pwm_cmp < led_pwm[15:8]);
+    wire pwm_b_on = (led_pwm[23:16] == 8'hFF) ? 1'b1 : (pwm_cmp < led_pwm[23:16]);
 
-    // Active-LOW physical LEDs on Panologic G1
-    assign led_red   = ~(led_pwm[24] ? pwm_r_on : gpio_out[0]);
-    assign led_green = ~(led_pwm[24] ? pwm_g_on : gpio_out[1]);
-    assign led_blue  = ~(led_pwm[24] ? pwm_b_on : gpio_out[2]);
+    wire raw_r = led_pwm[24] ? pwm_r_on : gpio_out[0];
+    wire raw_g = led_pwm[24] ? pwm_g_on : gpio_out[1];
+    wire raw_b = led_pwm[24] ? pwm_b_on : gpio_out[2];
+
+    // Active-LOW physical LEDs on G1, active-HIGH on G2
+    assign led_red   = (LED_ACTIVE_LOW != 0) ? ~raw_r : raw_r;
+    assign led_green = (LED_ACTIVE_LOW != 0) ? ~raw_g : raw_g;
+    assign led_blue  = (LED_ACTIVE_LOW != 0) ? ~raw_b : raw_b;
 
     assign usb_rst_n  = gpio_out[4];
     assign uhub_rst_n = gpio_out[5];

@@ -171,7 +171,187 @@ static void ddc_delay_us(uint32_t us)
 
 static inline void ddc_set(int scl, int sda)
 {
-    REG_VGA_DDC = ((uint32_t)(scl ? 1u : 0u) << 0) | ((uint32_t)(sda ? 1u : 0u) << 1);
+    REG_VGA_DDC = ((uint32_t)(scl ? 1u : 0u) << 0) |
+                  ((uint32_t)(sda ? 1u : 0u) << 1) |
+                  VGA_DDC_ENC_SCL_OE_N | VGA_DDC_ENC_SDA_OE_N;
+}
+
+static inline void enc_set(int scl, int sda)
+{
+    REG_VGA_DDC = VGA_DDC_SCL_OE_N | VGA_DDC_SDA_OE_N |
+                  (scl ? VGA_DDC_ENC_SCL_OE_N : 0u) |
+                  (sda ? VGA_DDC_ENC_SDA_OE_N : 0u);
+}
+
+static inline int enc_get_sda(void)
+{
+    return (REG_VGA_DDC & VGA_DDC_ENC_SDA_IN) ? 1 : 0;
+}
+
+static int enc_i2c_tx_byte(uint8_t b)
+{
+    for (int i = 7; i >= 0; i--) {
+        int bit = (b >> i) & 1u;
+        enc_set(0, bit);
+        ddc_delay_us(5u);
+        enc_set(1, bit);
+        ddc_delay_us(6u);
+        enc_set(0, bit);
+        ddc_delay_us(4u);
+    }
+    enc_set(0, 1);
+    ddc_delay_us(5u);
+    enc_set(1, 1);
+    ddc_delay_us(6u);
+    int ack = !enc_get_sda();
+    enc_set(0, 1);
+    ddc_delay_us(5u);
+    return ack;
+}
+
+static uint8_t g_ch_lines = 0u;
+static uint8_t g_ch_ok[2] = { 0u, 0u };
+static uint8_t g_ch_vid   = 0u;
+static uint8_t g_ch_did   = 0u;
+static uint8_t g_ch_pm    = 0u;
+static uint8_t g_ch_dc    = 0u;
+static uint8_t g_ch_tpcp  = 0u;
+
+static int ch7301_write_reg(uint8_t addr7, uint8_t reg, uint8_t val)
+{
+    int ok = 0;
+    enc_set(1, 0);
+    ddc_delay_us(6u);
+    enc_set(0, 0);
+    ddc_delay_us(6u);
+
+    if (enc_i2c_tx_byte((uint8_t)(addr7 << 1))) {
+        if (enc_i2c_tx_byte(reg) && enc_i2c_tx_byte(val))
+            ok = 1;
+    }
+
+    enc_set(0, 0);
+    ddc_delay_us(5u);
+    enc_set(1, 0);
+    ddc_delay_us(5u);
+    enc_set(1, 1);
+    ddc_delay_us(10u);
+    return ok;
+}
+
+static uint8_t enc_i2c_rx_byte(int send_ack)
+{
+    uint8_t v = 0u;
+    for (int i = 7; i >= 0; i--) {
+        enc_set(0, 1);
+        ddc_delay_us(5u);
+        enc_set(1, 1);
+        ddc_delay_us(6u);
+        if (enc_get_sda())
+            v |= (uint8_t)(1u << i);
+        enc_set(0, 1);
+        ddc_delay_us(4u);
+    }
+    enc_set(0, send_ack ? 0 : 1);
+    ddc_delay_us(5u);
+    enc_set(1, send_ack ? 0 : 1);
+    ddc_delay_us(6u);
+    enc_set(0, 1);
+    ddc_delay_us(5u);
+    return v;
+}
+
+static int ch7301_read_reg(uint8_t addr7, uint8_t reg, uint8_t *out)
+{
+    int ok = 0;
+    enc_set(1, 0);
+    ddc_delay_us(6u);
+    enc_set(0, 0);
+    ddc_delay_us(6u);
+
+    if (enc_i2c_tx_byte((uint8_t)(addr7 << 1)) && enc_i2c_tx_byte(reg)) {
+        enc_set(0, 1);
+        ddc_delay_us(5u);
+        enc_set(1, 1);
+        ddc_delay_us(6u);
+        enc_set(1, 0);
+        ddc_delay_us(6u);
+        enc_set(0, 0);
+        ddc_delay_us(6u);
+        if (enc_i2c_tx_byte((uint8_t)((addr7 << 1) | 1u))) {
+            if (out)
+                *out = enc_i2c_rx_byte(0);
+            ok = 1;
+        }
+    }
+
+    enc_set(0, 0);
+    ddc_delay_us(5u);
+    enc_set(1, 0);
+    ddc_delay_us(5u);
+    enc_set(1, 1);
+    ddc_delay_us(10u);
+    return ok;
+}
+
+static void ch7301_init_g2(void)
+{
+    static const uint8_t seq[][2] = {
+        { 0x1Cu, 0x00u }, /* Clock Mode: 1x DDR XCLK/XCLK* */
+        { 0x1Du, 0x47u }, /* Input Clock Delay: neutral (XCLK already +90 deg) */
+        { 0x1Fu, 0x80u }, /* IDF=0 (12-bit DDR RGB888), active-LOW H/V sync */
+        { 0x21u, 0x09u }, /* DAC Control: SYNCO=10 (VGA H/V) + DACBP=1 (VGA RGB DAC) */
+        { 0x33u, 0x08u }, /* TPCP: <= 65 MHz (25 MHz) DVI PLL charge pump */
+        { 0x34u, 0x16u }, /* TPD:  <= 65 MHz (25 MHz) DVI PLL divider */
+        { 0x36u, 0x60u }, /* TPF:  <= 65 MHz (25 MHz) DVI PLL filter */
+        { 0x48u, 0x18u }, /* Test Pattern: normal video */
+        { 0x49u, 0xC0u }  /* PM: DVIP=1, DVIL=1 (DVI ON), DACPD=0000 (VGA DACs ON), FPD=0 */
+    };
+    static const uint8_t addrs[2] = { 0x76u, 0x75u };
+
+    enc_set(1, 1);
+#ifdef SIM_M5B_SELFTEST
+    ddc_delay_us(50u);
+#else
+    ddc_delay_us(5000u);
+#endif
+    g_ch_lines = (uint8_t)((REG_VGA_DDC >> 10) & 3u);
+    g_ch_ok[0] = 0u;
+    g_ch_ok[1] = 0u;
+    g_ch_vid   = 0u;
+    g_ch_did   = 0u;
+    g_ch_pm    = 0u;
+    g_ch_dc    = 0u;
+    g_ch_tpcp  = 0u;
+
+    for (uint32_t d = 0u; d < 2u; d++) {
+        uint8_t ack_all = 1u;
+        for (uint32_t i = 0u; i < (uint32_t)(sizeof(seq) / sizeof(seq[0])); i++) {
+            if (!ch7301_write_reg(addrs[d], seq[i][0], seq[i][1]))
+                ack_all = 0u;
+        }
+        g_ch_ok[d] = ack_all;
+    }
+
+    (void)ch7301_read_reg(0x76u, 0x4Au, &g_ch_vid);
+    (void)ch7301_read_reg(0x76u, 0x4Bu, &g_ch_did);
+    (void)ch7301_read_reg(0x76u, 0x49u, &g_ch_pm);
+    (void)ch7301_read_reg(0x76u, 0x21u, &g_ch_dc);
+    (void)ch7301_read_reg(0x76u, 0x33u, &g_ch_tpcp);
+}
+
+void vga_get_ch7301_diag(uint8_t *enc_lines, uint8_t *dvi0_ok, uint8_t *vid,
+                         uint8_t *did, uint8_t *pm, uint8_t *dc, uint8_t *tpcp,
+                         uint8_t *dvi1_ok)
+{
+    if (enc_lines) *enc_lines = g_ch_lines;
+    if (dvi0_ok)   *dvi0_ok   = g_ch_ok[0];
+    if (dvi1_ok)   *dvi1_ok   = g_ch_ok[1];
+    if (vid)       *vid       = g_ch_vid;
+    if (did)       *did       = g_ch_did;
+    if (pm)        *pm        = g_ch_pm;
+    if (dc)        *dc        = g_ch_dc;
+    if (tpcp)      *tpcp      = g_ch_tpcp;
 }
 
 static inline int ddc_get_sda(void)
@@ -719,6 +899,8 @@ void vga_init(void)
     vga_render_default_art();
 
     g_vga_mode = VGA_MODE_AUTO;
+    if (BOARD_IS_G2())
+        ch7301_init_g2();
     (void)vga_ddc_detect();
     vga_apply_ctrl();
 }

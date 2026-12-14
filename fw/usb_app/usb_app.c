@@ -210,23 +210,34 @@ static void log_hex32_tag(const char *tag, uint32_t v)
 static void bringup_storage_and_hid(void)
 {
     uint16_t tracks = 0u;
-    if (g_usb.msc_idx >= 0) {
-        int mrc = usb_msc_init(&g_msc, &g_usb.devs[g_usb.msc_idx]);
+    g_usb.msc_idx = -1;
+    g_msc.ready = 0u;
+    g_fs.mounted = 0u;
+    for (uint8_t di = 0u; di < g_usb.dev_count && di < USB_MAX_DEVS; di++) {
+        usb_device_t *dev = &g_usb.devs[di];
+        if (!dev->has_msc)
+            continue;
+        int mrc = usb_msc_init(&g_msc, dev);
         if (mrc != 0) {
             log_hex32_tag("MSC INIT FAIL rc=0x", (uint32_t)mrc);
-        } else {
-            log_hex32_tag("MSC READY blocks=0x", g_msc.block_count);
-            int frc = fat32_mount(&g_fs, fat_read_msc, &g_msc);
-            if (frc != 0) {
-                log_hex32_tag("FAT32 MOUNT FAIL rc=0x", (uint32_t)frc);
-            } else {
-                scan_root_ctx_t sc = { 0u, 0u };
-                (void)fat32_list_dir(&g_fs, "/", count_tracks_cb, &sc);
-                tracks = sc.tracks;
-                app_log("FAT32 MOUNT OK\n");
-                (void)fat32_list_dir(&g_fs, "/panotune/modules", load_mods_cb, 0);
-            }
+            g_msc.ready = 0u;
+            continue;
         }
+        log_hex32_tag("MSC READY blocks=0x", g_msc.block_count);
+        int frc = fat32_mount(&g_fs, fat_read_msc, &g_msc);
+        if (frc != 0) {
+            log_hex32_tag("FAT32 MOUNT FAIL rc=0x", (uint32_t)frc);
+            g_fs.mounted = 0u;
+            g_msc.ready = 0u;
+            continue;
+        }
+        g_usb.msc_idx = (int8_t)di;
+        scan_root_ctx_t sc = { 0u, 0u };
+        (void)fat32_list_dir(&g_fs, "/", count_tracks_cb, &sc);
+        tracks = sc.tracks;
+        app_log("FAT32 MOUNT OK\n");
+        (void)fat32_list_dir(&g_fs, "/panotune/modules", load_mods_cb, 0);
+        break;
     }
     ui_on_usb_mount(&g_ui, tracks);
 

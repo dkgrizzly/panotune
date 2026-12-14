@@ -38,43 +38,56 @@
 #define SS_SYNC_LOCKED     3
 
 #define SS_TIME_BURST_CNT  8u
+#define SS_BUFFER_CAPACITY 196608u
 #define SS_HOLD_WINDOW_US  140000LL
-#define SS_COARSE_ERR_US   25000LL
-#define SS_COARSE_MAX_FRM  8192
+#define SS_HARD_ERR_US     40000LL
+#define SS_COARSE_MAX_FRM  48000
 
 typedef struct {
     int64_t  offset_us;       // server_us - local_us at last_us
-    int64_t  drift_ppm_q16;   // (server_rate - local_rate) in ppm * 65536
+    int64_t  drift_ppb;       // (server_rate - local_rate) * 1e9 (1 ppm = 1000 ppb)
     int64_t  p00;             // us^2
-    int64_t  p01;             // us * (16 * ppm)
-    int64_t  p11;             // (16 * ppm)^2
+    int64_t  p01;             // us * ppb
+    int64_t  p11;             // ppb^2
     uint64_t last_us;
     int64_t  min_rtt_us;
     uint32_t count;
+    uint8_t  use_drift;
 } ss_kalman_t;
 
 static const pmod_kernel_api_t *g_api = 0;
 
-static int      g_running        = 0;
-static int      g_sock           = -1;
-static int      g_conn_mode      = SS_MODE_IDLE;
-static int      g_phase          = SS_PHASE_HTTP_REQ;
-static int      g_noise_cfg      = 0;     // 1 if pairing keys configured
-static int      g_noise_active   = 0;     // 1 once Noise handshake started/done
-static int      g_hello_sent     = 0;
-static int      g_server_hello   = 0;
-static int      g_stream_active  = 0;
-static uint32_t g_sr             = 48000u;
-static uint8_t  g_bits           = 16u;
-static uint8_t  g_ch             = 2u;
+static int      g_running         = 0;
+static int      g_sock            = -1;
+static int      g_conn_mode       = SS_MODE_IDLE;
+static int      g_phase           = SS_PHASE_HTTP_REQ;
+static int      g_noise_cfg       = 0;     // 1 if pairing keys configured
+static int      g_noise_active    = 0;     // 1 once Noise handshake started/done
+static int      g_hello_sent      = 0;
+static int      g_server_hello    = 0;
+static int      g_initial_state_sent = 0;
+static int      g_stream_active   = 0;
+static int      g_codec_is_pcm    = 1;
+static uint32_t g_sr              = 48000u;
+static uint8_t  g_bits            = 16u;
+static uint8_t  g_ch              = 2u;
+static int32_t  g_output_delay_ms = 0;
 static uint32_t g_last_time_ms    = 0u;
-static uint32_t g_last_time_rx_ms = 0u;
+static uint32_t g_next_burst_ms   = 0u;
 static uint8_t  g_time_burst_rem  = 0u;
 static uint8_t  g_time_inflight   = 0u;
+static uint8_t  g_burst_has_best  = 0u;
+static int64_t  g_burst_best_err  = 0;
+static int64_t  g_burst_best_meas = 0;
+static uint64_t g_burst_best_t4   = 0ULL;
 static uint32_t g_last_slip_ms    = 0u;
+static uint32_t g_last_err_chk_ms = 0u;
+static uint32_t g_last_diag_ms    = 0u;
 static uint32_t g_reconn_ms       = 0u;
 static int      g_sync_state      = SS_SYNC_NONE;
 static int64_t  g_first_srv_ts    = 0;
+static int64_t  g_phase_err_us    = 0;
+static uint8_t  g_phase_valid     = 0u;
 static uint32_t g_hold_start_ms   = 0u;
 static uint8_t  g_big_err_streak  = 0u;
 static uint32_t g_slips_issued    = 0u;
@@ -151,6 +164,44 @@ static int64_t ss_div_s64(int64_t num, int64_t den)
     }
     uint64_t uq = ss_div_u64(u_num, u_den);
     return neg ? -(int64_t)uq : (int64_t)uq;
+}
+
+static int64_t ss_muldiv_s64(int64_t a, int64_t b, int64_t den)
+{
+    if (den == 0 || a == 0 || b == 0)
+        return 0;
+    int neg = 0;
+    uint64_t ua, ub, uden;
+    if (a < 0)   { neg ^= 1; ua   = (uint64_t)(-(a + 1)) + 1ULL; } else ua   = (uint64_t)a;
+    if (b < 0)   { neg ^= 1; ub   = (uint64_t)(-(b + 1)) + 1ULL; } else ub   = (uint64_t)b;
+    if (den < 0) { neg ^= 1; uden = (uint64_t)(-(den + 1)) + 1ULL; } else uden = (uint64_t)den;
+
+    uint64_t a0 = (uint32_t)ua, a1 = ua >> 32;
+    uint64_t b0 = (uint32_t)ub, b1 = ub >> 32;
+    uint64_t p00 = a0 * b0;
+    uint64_t p01 = a0 * b1;
+    uint64_t p10 = a1 * b0;
+    uint64_t p11 = a1 * b1;
+    uint64_t mid = (p00 >> 32) + (uint32_t)p01 + (uint32_t)p10;
+    uint64_t lo  = (uint32_t)p00 | (mid << 32);
+    uint64_t hi  = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32);
+
+    uint64_t q = 0ULL, r = 0ULL;
+    for (int i = 0; i < 128; i++) {
+        uint64_t bit = (hi >> 63) & 1ULL;
+        hi = (hi << 1) | (lo >> 63);
+        lo <<= 1;
+        uint64_t ov = r >> 63;
+        r = (r << 1) | bit;
+        q <<= 1;
+        if (ov || r >= uden) {
+            r -= uden;
+            q |= 1ULL;
+        }
+    }
+    if (q > 9223372036854775807ULL)
+        q = 9223372036854775807ULL;
+    return neg ? -(int64_t)q : (int64_t)q;
 }
 
 static uint32_t s_len(const char *s)
@@ -362,7 +413,7 @@ static uint32_t b64_decode(const char *in, uint32_t in_len, uint8_t *out, uint32
 }
 
 // -----------------------------------------------------------------------------
-// 2D Kalman Filter for Sub-Millisecond Clock Sync (Offset + Drift)
+// 2D Kalman Filter for Sub-Millisecond Clock Sync (Sendspin Spec Section 9.1)
 // -----------------------------------------------------------------------------
 static void ss_kalman_init(ss_kalman_t *k)
 {
@@ -370,74 +421,119 @@ static void ss_kalman_init(ss_kalman_t *k)
     k->min_rtt_us = 1000000LL;
 }
 
-static void ss_kalman_update(ss_kalman_t *k, int64_t t1_cli_tx, int64_t t2_srv_rx,
-                             int64_t t3_srv_tx, int64_t t4_cli_rx)
+static void ss_kalman_update_sample(ss_kalman_t *k, int64_t meas_off, int64_t max_err, uint64_t now_us)
 {
-    int64_t rtt = (t4_cli_rx - t1_cli_tx) - (t3_srv_tx - t2_srv_rx);
-    if (rtt < 0) rtt = 0;
-    int64_t meas_off = ss_div_s64((t2_srv_rx - t1_cli_tx) + (t3_srv_tx - t4_cli_rx), 2);
-    uint64_t now_us = (uint64_t)t4_cli_rx;
-
-    if (k->count == 0u) {
-        k->offset_us  = meas_off;
-        k->drift_ppm_q16 = 0;
-        k->last_us    = now_us;
-        k->min_rtt_us = rtt;
-        k->p00        = 1000000LL;   // (1000 us)^2
-        k->p01        = 0;
-        k->p11        = 2560000LL;   // (100 * 16 ppm)^2
-        k->count      = 1u;
-        return;
-    }
-
+    if (max_err <= 0)
+        max_err = 1;
+    int64_t rtt = max_err * 2;
     if (rtt < k->min_rtt_us)
         k->min_rtt_us = rtt;
     else
         k->min_rtt_us += ss_div_s64(rtt - k->min_rtt_us, 32);
 
-    if (k->count >= 4u && rtt > (k->min_rtt_us * 4 + 20000LL))
-        return; // Outlier spike rejection
+    if (k->count > 0u && now_us <= k->last_us)
+        return;
 
-    int64_t dt_us = (now_us > k->last_us) ? (int64_t)(now_us - k->last_us) : 1000LL;
-    if (dt_us > 10000000LL) dt_us = 10000000LL;
-    int64_t dt_q16 = ss_div_s64(dt_us * 65536LL, 1000000LL);
+    int64_t R = ss_muldiv_s64(max_err, max_err, 4); /* (0.5 * max_error)^2 */
+    if (R < 1)
+        R = 1;
 
-    int64_t x0_pred = k->offset_us + ((dt_q16 * k->drift_ppm_q16) >> 32);
-    int64_t p01_dt  = (k->p01 * dt_q16) >> 20;
-    int64_t p11_dt  = (k->p11 * dt_q16) >> 20;
-    int64_t p11_dt2 = (p11_dt * dt_q16) >> 20;
-    int64_t p00_pred = k->p00 + 2 * p01_dt + p11_dt2 + 64LL;
+    if (k->count == 0u) {
+        k->offset_us  = meas_off;
+        k->drift_ppb  = 0;
+        k->last_us    = now_us;
+        k->min_rtt_us = rtt;
+        k->p00        = R;
+        k->p01        = 0;
+        k->p11        = 0;
+        k->use_drift  = 0u;
+        k->count      = 1u;
+        return;
+    }
+
+    int64_t dt_us = (int64_t)(now_us - k->last_us);
+    if (k->count == 1u) {
+        int64_t dt_floor = (dt_us < 1000LL) ? 1000LL : dt_us;
+        k->drift_ppb = ss_muldiv_s64(meas_off - k->offset_us, 1000000000LL, dt_floor);
+        int64_t p_sum = k->p00 + R;
+        k->p11 = ss_muldiv_s64(ss_muldiv_s64(p_sum, 1000000000LL, dt_floor), 1000000000LL, dt_floor);
+        if (k->p11 < 100LL)
+            k->p11 = 100LL;
+        if (k->p11 > 100000000000000LL)
+            k->p11 = 100000000000000LL;
+        k->offset_us = meas_off;
+        k->p00       = R;
+        k->p01       = 0;
+        k->last_us   = now_us;
+        k->use_drift = 0u;
+        k->count     = 2u;
+        return;
+    }
+
+    if (dt_us > 60000000LL)
+        dt_us = 60000000LL;
+    int64_t offset_p = k->offset_us + ss_muldiv_s64(k->drift_ppb, dt_us, 1000000000LL);
+    int64_t p01_dt   = ss_muldiv_s64(k->p01, dt_us, 1000000000LL);
+    int64_t p11_dt   = ss_muldiv_s64(k->p11, dt_us, 1000000000LL);
+    int64_t p11_dt2  = ss_muldiv_s64(p11_dt, dt_us, 1000000000LL);
+    int64_t q_dd     = ss_div_s64(dt_us + 5000LL, 10000LL);
+    int64_t p00_pred = k->p00 + 2 * p01_dt + p11_dt2;
     int64_t p01_pred = k->p01 + p11_dt;
-    int64_t p11_pred = k->p11 + 64LL;
+    int64_t p11_pred = k->p11 + q_dd;
 
-    int64_t r_half = rtt >> 1;
-    int64_t R = 62500LL + r_half * r_half;
+    int64_t innov     = meas_off - offset_p;
+    int64_t abs_innov = (innov < 0) ? -innov : innov;
+    if (k->count < 100u) {
+        k->count++;
+    } else if (abs_innov > 3 * max_err) {
+        p00_pred *= 4;
+        p01_pred *= 4;
+        p11_pred *= 4;
+    }
+
     int64_t S = p00_pred + R;
-    if (S < 1) S = 1;
+    if (S < 1)
+        S = 1;
+    int64_t p00_new = p00_pred - ss_muldiv_s64(p00_pred, p00_pred, S);
+    int64_t p01_new = p01_pred - ss_muldiv_s64(p00_pred, p01_pred, S);
+    int64_t p11_new = p11_pred - ss_muldiv_s64(p01_pred, p01_pred, S);
+    if (p00_new < 1LL)
+        p00_new = 1LL;
+    if (p11_new < 100LL)
+        p11_new = 100LL;
+    if (p11_new > 100000000000000LL)
+        p11_new = 100000000000000LL;
 
-    int64_t innov  = meas_off - x0_pred;
-    int64_t k0_q16 = ss_div_s64(p00_pred * 65536LL, S);
-    int64_t k1_q16 = ss_div_s64(p01_pred * 4096LL, S); // (ppm*65536) / us
+    k->offset_us = offset_p + ss_muldiv_s64(p00_pred, innov, S);
+    k->drift_ppb = k->drift_ppb + ss_muldiv_s64(p01_pred, innov, S);
+    k->p00       = p00_new;
+    k->p01       = p01_new;
+    k->p11       = p11_new;
+    k->last_us   = now_us;
 
-    k->offset_us     = x0_pred + ((k0_q16 * innov) >> 16);
-    k->drift_ppm_q16 = k->drift_ppm_q16 + k1_q16 * innov;
-    k->p00           = p00_pred - ((k0_q16 * p00_pred) >> 16);
-    k->p01           = p01_pred - ((k0_q16 * p01_pred) >> 16);
-    int64_t k1p_q16  = ss_div_s64(p01_pred * 65536LL, S);
-    k->p11           = p11_pred - ((k1p_q16 * p01_pred) >> 16);
-    if (k->p00 < 100LL) k->p00 = 100LL;
-    if (k->p11 < 256LL) k->p11 = 256LL;
-    k->last_us = now_us;
-    k->count++;
+    int64_t ad = (k->drift_ppb < 0) ? -k->drift_ppb : k->drift_ppb;
+    if (ad > 2000000LL)
+        ad = 2000000LL;
+    k->use_drift = (ad * ad > 4 * k->p11) ? 1u : 0u;
 }
+
+#ifdef PMOD_HOST_TEST
+static void ss_kalman_update(ss_kalman_t *k, int64_t t1_cli_tx, int64_t t2_srv_rx,
+                             int64_t t3_srv_tx, int64_t t4_cli_rx)
+{
+    int64_t max_err  = ss_div_s64((t4_cli_rx - t1_cli_tx) - (t3_srv_tx - t2_srv_rx), 2);
+    int64_t meas_off = ss_div_s64((t2_srv_rx - t1_cli_tx) + (t3_srv_tx - t4_cli_rx), 2);
+    ss_kalman_update_sample(k, meas_off, max_err, (uint64_t)t4_cli_rx);
+}
+#endif
 
 static int64_t ss_kalman_server_to_local(const ss_kalman_t *k, int64_t srv_us)
 {
-    int64_t approx_loc = srv_us - k->offset_us;
-    int64_t dt_us = (int64_t)approx_loc - (int64_t)k->last_us;
-    int64_t dt_q16 = ss_div_s64(dt_us * 65536LL, 1000000LL);
-    int64_t eff_off = k->offset_us + ((dt_q16 * k->drift_ppm_q16) >> 32);
-    return srv_us - eff_off;
+    int64_t d = k->use_drift ? k->drift_ppb : 0;
+    if (d == 0)
+        return srv_us - k->offset_us;
+    int64_t delta = srv_us - k->offset_us - (int64_t)k->last_us;
+    return (int64_t)k->last_us + ss_muldiv_s64(delta, 1000000000LL, 1000000000LL + d);
 }
 
 // -----------------------------------------------------------------------------
@@ -595,6 +691,48 @@ static int api_has_sync_hooks(void)
             g_api->stream_get_pipeline_frames) ? 1 : 0;
 }
 
+static int api_has_prep_hook(void)
+{
+    return (g_api &&
+            g_api->api_size >= (uint32_t)(__builtin_offsetof(pmod_kernel_api_t, stream_prepare_audio) +
+                                          sizeof(g_api->stream_prepare_audio)) &&
+            g_api->stream_prepare_audio) ? 1 : 0;
+}
+
+static int api_has_anchor_hooks(void)
+{
+    return (g_api &&
+            g_api->api_size >= (uint32_t)(__builtin_offsetof(pmod_kernel_api_t, stream_get_sync_anchor) +
+                                          sizeof(g_api->stream_get_sync_anchor)) &&
+            g_api->stream_tag_timestamp &&
+            g_api->stream_get_sync_anchor) ? 1 : 0;
+}
+
+static int api_has_diag_hook(void)
+{
+    return (g_api &&
+            g_api->api_size >= (uint32_t)(__builtin_offsetof(pmod_kernel_api_t, stream_report_sync_diag) +
+                                          sizeof(g_api->stream_report_sync_diag)) &&
+            g_api->stream_report_sync_diag) ? 1 : 0;
+}
+
+static void ss_push_diag_now(uint32_t ms)
+{
+    if (!api_has_diag_hook())
+        return;
+    g_last_diag_ms = ms;
+    int32_t half = (g_kalman.drift_ppb >= 0) ? 50 : -50;
+    int32_t drift_x10 = (int32_t)ss_div_s64(g_kalman.drift_ppb + half, 100);
+    g_api->stream_report_sync_diag((int32_t)g_kalman.count,
+                                   g_kalman.offset_us,
+                                   drift_x10,
+                                   (int32_t)g_kalman.min_rtt_us,
+                                   (int32_t)(g_phase_valid ? g_phase_err_us : 0),
+                                   g_sync_state,
+                                   g_resyncs_issued,
+                                   SS_BUFFER_CAPACITY);
+}
+
 static uint64_t ss_now_us(void)
 {
     if (!g_api)
@@ -628,11 +766,14 @@ static void ss_enter_standby(void)
     g_stream_active  = 0;
     g_sync_state     = SS_SYNC_NONE;
     g_big_err_streak = 0u;
+    g_phase_err_us   = 0;
+    g_phase_valid    = 0u;
     g_meta_album[0]  = 0;
     if (api_has_sync_hooks())
         g_api->stream_set_start_hold(0);
     if (g_api && g_api->stream_reset)
         g_api->stream_reset("sendspin", g_host_str[0] ? g_host_str : "Sendspin");
+    ss_push_diag_now(ss_now_ms());
 }
 
 static const char *preferred_art_fmt(void)
@@ -706,7 +847,7 @@ static void send_client_hello(void)
                     "{\"codec\":\"flac\",\"channels\":2,\"sample_rate\":44100,\"bit_depth\":16}");
     }
     p = app_str(g_tx_json, p, sizeof(g_tx_json),
-                "],\"buffer_capacity\":262144,\"supported_commands\":[\"volume\",\"mute\"]}");
+                "],\"buffer_capacity\":196608,\"supported_commands\":[\"volume\",\"mute\"]}");
     if (art_fmt) {
         p = app_str(g_tx_json, p, sizeof(g_tx_json),
                     ",\"artwork@v1_support\":{\"channels\":[{\"source\":\"album\",\"format\":\"");
@@ -736,11 +877,14 @@ static void send_client_state(int vol, int muted)
     const char *art_fmt = preferred_art_fmt();
     uint32_t p = 0u;
     p = app_str(g_tx_json, p, sizeof(g_tx_json),
-                "{\"type\":\"client/state\",\"payload\":{\"player\":{\"state\":\"synchronized\",\"volume\":");
+                "{\"type\":\"client/state\",\"payload\":{\"available\":true,\"player\":{\"state\":\"synchronized\",\"volume\":");
     p = app_i32(g_tx_json, p, sizeof(g_tx_json), vol);
     p = app_str(g_tx_json, p, sizeof(g_tx_json), ",\"muted\":");
     p = app_str(g_tx_json, p, sizeof(g_tx_json), muted ? "true" : "false");
-    p = app_str(g_tx_json, p, sizeof(g_tx_json), "}");
+    p = app_str(g_tx_json, p, sizeof(g_tx_json), ",\"output_delay_ms\":");
+    p = app_i32(g_tx_json, p, sizeof(g_tx_json), g_output_delay_ms);
+    p = app_str(g_tx_json, p, sizeof(g_tx_json),
+                ",\"required_lead_time_ms\":80,\"min_buffer_ms\":50,\"supported_commands\":[\"volume\",\"mute\",\"set_output_delay\"]}");
     if (art_fmt) {
         p = app_str(g_tx_json, p, sizeof(g_tx_json),
                     ",\"artwork\":{\"channels\":[{\"source\":\"album\",\"format\":\"");
@@ -749,6 +893,30 @@ static void send_client_state(int vol, int muted)
     }
     p = app_str(g_tx_json, p, sizeof(g_tx_json), "}}");
     ss_send_json(g_tx_json, p);
+}
+
+static void emit_current_client_state(void)
+{
+    if (g_api && g_api->player_get_info) {
+        pmod_player_info_t info;
+        if (g_api->player_get_info(&info) == 0) {
+            send_client_state((int)info.vol, info.mute ? 1 : 0);
+            return;
+        }
+    }
+    send_client_state(75, 0);
+}
+
+static void start_time_burst(uint32_t ms)
+{
+    g_time_burst_rem  = SS_TIME_BURST_CNT;
+    g_burst_has_best  = 0u;
+    g_burst_best_err  = 0;
+    g_burst_best_meas = 0;
+    g_burst_best_t4   = 0ULL;
+    g_time_inflight   = 1u;
+    g_last_time_ms    = ms;
+    send_client_time();
 }
 
 // -----------------------------------------------------------------------------
@@ -765,25 +933,14 @@ static void handle_sendspin_json(const char *msg, uint32_t len)
         g_server_hello = 1;
         if (g_api->log_puts)
             g_api->log_puts("SENDSPIN HELLO OK\n");
-        if (g_api->player_get_info) {
-            pmod_player_info_t info;
-            if (g_api->player_get_info(&info) == 0)
-                send_client_state((int)info.vol, info.mute ? 1 : 0);
-        } else {
-            send_client_state(75, 0);
-        }
-        g_time_burst_rem = SS_TIME_BURST_CNT;
-        g_time_inflight  = 1u;
-        g_last_time_ms   = ss_now_ms();
-        send_client_time();
+        start_time_burst(ss_now_ms());
         return;
     }
 
     if (s_eq(mtype, "server/activate")) {
-        if (g_api->player_get_info) {
-            pmod_player_info_t info;
-            if (g_api->player_get_info(&info) == 0)
-                send_client_state((int)info.vol, info.mute ? 1 : 0);
+        if (g_kalman.count >= 1u) {
+            emit_current_client_state();
+            g_initial_state_sent = 1;
         }
         return;
     }
@@ -793,12 +950,37 @@ static void handle_sendspin_json(const char *msg, uint32_t len)
         if (json_get_i64(msg, len, "client_transmitted", &t1) == 0 &&
             json_get_i64(msg, len, "server_received", &t2) == 0 &&
             json_get_i64(msg, len, "server_transmitted", &t3) == 0) {
-            uint64_t t4 = ss_now_us();
-            ss_kalman_update(&g_kalman, t1, t2, t3, (int64_t)t4);
-            g_time_inflight   = 0u;
-            g_last_time_rx_ms = ss_now_ms();
+            uint64_t t4  = ss_now_us();
+            uint32_t now = ss_now_ms();
+            int64_t rtt      = (int64_t)t4 - t1 - (t3 - t2);
+            int64_t max_err  = ss_div_s64(rtt, 2);
+            int64_t meas_off = ss_div_s64((t2 - t1) + (t3 - (int64_t)t4), 2);
+            g_time_inflight = 0u;
+            if (!g_burst_has_best ||
+                (max_err > 0 && (g_burst_best_err <= 0 || max_err < g_burst_best_err))) {
+                g_burst_has_best  = 1u;
+                g_burst_best_err  = max_err;
+                g_burst_best_meas = meas_off;
+                g_burst_best_t4   = t4;
+            }
             if (g_time_burst_rem > 0u)
                 g_time_burst_rem--;
+            if (g_time_burst_rem > 0u) {
+                g_time_inflight = 1u;
+                g_last_time_ms  = now;
+                send_client_time();
+            } else {
+                if (g_burst_has_best) {
+                    ss_kalman_update_sample(&g_kalman, g_burst_best_meas, g_burst_best_err, g_burst_best_t4);
+                    g_burst_has_best = 0u;
+                    if (!g_initial_state_sent && g_kalman.count >= 1u) {
+                        emit_current_client_state();
+                        g_initial_state_sent = 1;
+                    }
+                    ss_push_diag_now(now);
+                }
+                g_next_burst_ms = now + ((g_kalman.count < 4u) ? 1000u : 5000u);
+            }
         }
         return;
     }
@@ -813,8 +995,11 @@ static void handle_sendspin_json(const char *msg, uint32_t len)
         g_sr   = (sr > 0) ? (uint32_t)sr : 48000u;
         g_ch   = (ch == 1) ? 1u : 2u;
         g_bits = (bits == 24) ? 24u : 16u;
+        g_codec_is_pcm   = s_eq(codec, "flac") ? 0 : 1;
         g_stream_active  = 1;
         g_big_err_streak = 0u;
+        g_phase_err_us   = 0;
+        g_phase_valid    = 0u;
         g_sync_state     = api_has_sync_hooks() ? SS_SYNC_WAIT_FIRST : SS_SYNC_LOCKED;
 
         if (g_api->stream_reset)
@@ -828,9 +1013,11 @@ static void handle_sendspin_json(const char *msg, uint32_t len)
         if (g_api->stream_set_title)
             g_api->stream_set_title(g_meta_title[0] ? g_meta_title : "Sendspin Multi-Room");
         if (g_api->stream_set_hint) {
-            int ctype = s_eq(codec, "flac") ? 3 /* FLAC */ : 1 /* PCM */;
+            int ctype = g_codec_is_pcm ? 1 /* PCM */ : 3 /* FLAC */;
             g_api->stream_set_hint(ctype, g_sr, g_bits, g_ch, 0u);
         }
+        if (api_has_prep_hook())
+            g_api->stream_prepare_audio(g_sr);
         if (api_has_sync_hooks())
             g_api->stream_set_start_hold(1);
         char chdr_b64[1024];
@@ -840,6 +1027,7 @@ static void handle_sendspin_json(const char *msg, uint32_t len)
             if (dlen > 0u)
                 (void)g_api->stream_push_bytes(g_cdec_hdr, dlen);
         }
+        ss_push_diag_now(ss_now_ms());
         return;
     }
 
@@ -858,7 +1046,7 @@ static void handle_sendspin_json(const char *msg, uint32_t len)
     }
 
     if (s_eq(mtype, "server/command")) {
-        int64_t vol = -1;
+        int64_t vol = -1, od = -1;
         int muted = -1;
         if (json_get_i64(msg, len, "volume", &vol) == 0) {
             if (vol < 0) vol = 0;
@@ -871,10 +1059,15 @@ static void handle_sendspin_json(const char *msg, uint32_t len)
             if (g_api->wm8750_set_mute)
                 (void)g_api->wm8750_set_mute(muted ? 1 : 0);
         }
-        if (g_api->player_get_info) {
-            pmod_player_info_t info;
-            if (g_api->player_get_info(&info) == 0)
-                send_client_state((int)info.vol, info.mute ? 1 : 0);
+        if (json_get_i64(msg, len, "output_delay_ms", &od) == 0 ||
+            json_get_i64(msg, len, "static_delay_ms", &od) == 0) {
+            if (od < 0) od = 0;
+            if (od > 5000) od = 5000;
+            g_output_delay_ms = (int32_t)od;
+        }
+        if (g_initial_state_sent || g_kalman.count >= 1u) {
+            emit_current_client_state();
+            g_initial_state_sent = 1;
         }
         return;
     }
@@ -913,6 +1106,85 @@ static void handle_artwork_chunk(const uint8_t *pay, uint32_t len)
     (void)g_api->art_decode((len > 9u) ? (pay + 9u) : 0, len - 9u);
 }
 
+static void ss_record_phase_err(int64_t err, uint32_t ms)
+{
+    int64_t abs_err = (err < 0) ? -err : err;
+    int     has_sync = api_has_sync_hooks();
+    if (has_sync && abs_err > SS_HARD_ERR_US) {
+        if ((uint32_t)(ms - g_last_err_chk_ms) >= 10u || g_big_err_streak == 0u) {
+            g_last_err_chk_ms = ms;
+            g_big_err_streak++;
+            if (g_big_err_streak >= 2u) {
+                int64_t delta = ss_us_to_frames(-err, g_sr);
+                if (delta > SS_COARSE_MAX_FRM)  delta = SS_COARSE_MAX_FRM;
+                if (delta < -SS_COARSE_MAX_FRM) delta = -SS_COARSE_MAX_FRM;
+                if (delta != 0) {
+                    g_api->stream_sync_adjust((int32_t)delta);
+                    g_resyncs_issued++;
+                }
+                g_big_err_streak = 0u;
+                g_phase_err_us   = 0;
+                g_phase_valid    = 0u;
+                ss_push_diag_now(ms);
+            }
+        }
+        return;
+    }
+
+    g_big_err_streak = 0u;
+    if (!g_phase_valid) {
+        g_phase_err_us = err;
+        g_phase_valid  = 1u;
+    } else {
+        int64_t diff = err - g_phase_err_us;
+        if (diff > 10000LL || diff < -10000LL)
+            g_phase_err_us = err;
+        else
+            g_phase_err_us = (g_phase_err_us * 3 + err) >> 2;
+    }
+}
+
+static void ss_service_sync(uint32_t ms)
+{
+    if (!g_stream_active || g_sync_state != SS_SYNC_LOCKED || g_kalman.count == 0u || g_sr == 0u)
+        return;
+
+    if (api_has_anchor_hooks()) {
+        int64_t  anc_srv_ts  = 0;
+        uint64_t anc_play_us = 0ULL;
+        if (g_api->stream_get_sync_anchor(&anc_srv_ts, &anc_play_us) == 1) {
+            int64_t target_loc = ss_kalman_server_to_local(&g_kalman, anc_srv_ts);
+            ss_record_phase_err((int64_t)anc_play_us - target_loc, ms);
+        }
+    }
+
+    if (g_phase_valid && g_api->audio_dma_slip) {
+        int64_t abs_err = (g_phase_err_us < 0) ? -g_phase_err_us : g_phase_err_us;
+        if (abs_err >= 100LL) {
+            uint32_t cadence_ms = 150u;
+            if (abs_err >= 5000LL)      cadence_ms = 6u;
+            else if (abs_err >= 1000LL) cadence_ms = 15u;
+            else if (abs_err >= 250LL)  cadence_ms = 50u;
+            if ((uint32_t)(ms - g_last_slip_ms) >= cadence_ms) {
+                g_last_slip_ms = ms;
+                int64_t step_us = (int64_t)ss_div_u64(1000000ULL, (uint64_t)g_sr);
+                if (step_us < 10LL) step_us = 10LL;
+                if (g_phase_err_us > 0) {
+                    (void)g_api->audio_dma_slip(-1); /* Late -> drop 1 sample */
+                    g_phase_err_us -= step_us;
+                } else {
+                    (void)g_api->audio_dma_slip(+1); /* Early -> insert 1 sample */
+                    g_phase_err_us += step_us;
+                }
+                g_slips_issued++;
+            }
+        }
+    }
+
+    if ((uint32_t)(ms - g_last_diag_ms) >= 100u)
+        ss_push_diag_now(ms);
+}
+
 static void maybe_release_startup_hold(uint64_t now_u, uint32_t ms)
 {
     if (g_sync_state != SS_SYNC_HOLD || !api_has_sync_hooks())
@@ -926,15 +1198,14 @@ static void maybe_release_startup_hold(uint64_t now_u, uint32_t ms)
         g_sync_state     = SS_SYNC_LOCKED;
         g_last_slip_ms   = ms;
         g_big_err_streak = 0u;
+        ss_push_diag_now(ms);
         return;
     }
-    if (g_kalman.count < 3u && held_ms < 250u)
-        return;
 
     int64_t target_loc = ss_kalman_server_to_local(&g_kalman, g_first_srv_ts);
     int64_t lead_us    = target_loc - (int64_t)now_u;
     uint32_t in_free   = g_api->stream_in_free ? g_api->stream_in_free() : 262144u;
-    if (lead_us > SS_HOLD_WINDOW_US && in_free >= 65536u)
+    if (lead_us > SS_HOLD_WINDOW_US && in_free >= 16384u)
         return;
 
     int64_t delta_frames = ss_us_to_frames(lead_us, g_sr);
@@ -944,32 +1215,50 @@ static void maybe_release_startup_hold(uint64_t now_u, uint32_t ms)
     g_sync_state     = SS_SYNC_LOCKED;
     g_last_slip_ms   = ms;
     g_big_err_streak = 0u;
+    g_phase_valid    = 0u;
+    ss_push_diag_now(ms);
 }
 
 static void handle_audio_chunk(const uint8_t *pay, uint32_t len)
 {
     if (len < 9u || !g_stream_active)
         return;
-    int64_t srv_ts = (int64_t)rd64be(pay + 1u);
+    int64_t raw_srv_ts = (int64_t)rd64be(pay + 1u);
+    int64_t eff_srv_ts = raw_srv_ts - (int64_t)g_output_delay_ms * 1000LL;
     const uint8_t *audio = pay + 9u;
     uint32_t alen = len - 9u;
 
     uint64_t now_u = ss_now_us();
     uint32_t ms    = ss_now_ms();
-    int      has_sync = api_has_sync_hooks();
+    int      has_sync   = api_has_sync_hooks();
+    int      has_anchor = api_has_anchor_hooks();
 
-    /* Sample pipeline latency BEFORE pushing this chunk so pred_play_us reflects this chunk's queue depth */
+    if ((g_sync_state == SS_SYNC_WAIT_FIRST || g_sync_state == SS_SYNC_HOLD) &&
+        g_codec_is_pcm && g_kalman.count > 0u && g_sr > 0u) {
+        int64_t  target_loc = ss_kalman_server_to_local(&g_kalman, eff_srv_ts);
+        uint32_t bps        = (g_bits == 24u) ? 3u : 2u;
+        uint32_t bpf        = bps * (g_ch ? g_ch : 2u);
+        uint32_t cfrm       = (bpf > 0u) ? (alen / bpf) : 0u;
+        int64_t  dur_us     = (int64_t)ss_frames_to_us(cfrm, g_sr);
+        if (target_loc + dur_us <= (int64_t)now_u)
+            return;
+    }
+
     uint32_t pipe_frames = 0u;
-    if (has_sync)
-        pipe_frames = g_api->stream_get_pipeline_frames();
-    else if (g_api->stream_get_dma_fill)
-        pipe_frames = g_api->stream_get_dma_fill() >> 2;
+    if (!has_anchor) {
+        if (has_sync)
+            pipe_frames = g_api->stream_get_pipeline_frames();
+        else if (g_api->stream_get_dma_fill)
+            pipe_frames = g_api->stream_get_dma_fill() >> 2;
+    }
 
+    if (has_anchor && alen > 0u)
+        g_api->stream_tag_timestamp(eff_srv_ts);
     if (g_api->stream_push_bytes && alen > 0u)
         (void)g_api->stream_push_bytes(audio, alen);
 
     if (g_sync_state == SS_SYNC_WAIT_FIRST) {
-        g_first_srv_ts  = srv_ts;
+        g_first_srv_ts  = eff_srv_ts;
         g_hold_start_ms = ms;
         g_sync_state    = SS_SYNC_HOLD;
     }
@@ -978,42 +1267,16 @@ static void handle_audio_chunk(const uint8_t *pay, uint32_t len)
         return;
     }
 
-    if (g_kalman.count > 0u && g_sr > 0u && (g_api->audio_dma_slip || has_sync)) {
-        int64_t target_loc   = ss_kalman_server_to_local(&g_kalman, srv_ts);
-        int64_t buf_us       = (int64_t)ss_frames_to_us(pipe_frames, g_sr);
-        int64_t pred_play_us = (int64_t)now_u + buf_us;
-        int64_t phase_err    = pred_play_us - target_loc;
-        int64_t abs_err      = (phase_err < 0) ? -phase_err : phase_err;
-        uint32_t cadence_ms  = (abs_err >= 1000LL) ? 10u : 50u;
-
-        if ((uint32_t)(ms - g_last_slip_ms) >= cadence_ms) {
-            g_last_slip_ms = ms;
-            if (has_sync && abs_err > SS_COARSE_ERR_US) {
-                g_big_err_streak++;
-                if (g_big_err_streak >= 2u) {
-                    int64_t delta = ss_us_to_frames(-phase_err, g_sr);
-                    if (delta > SS_COARSE_MAX_FRM)  delta = SS_COARSE_MAX_FRM;
-                    if (delta < -SS_COARSE_MAX_FRM) delta = -SS_COARSE_MAX_FRM;
-                    if (delta != 0) {
-                        g_api->stream_sync_adjust((int32_t)delta);
-                        g_resyncs_issued++;
-                    }
-                    g_big_err_streak = 0u;
-                    return;
-                }
-            } else {
-                g_big_err_streak = 0u;
-            }
-            if (g_api->audio_dma_slip) {
-                if (phase_err > 100LL) {
-                    (void)g_api->audio_dma_slip(-1); // Behind/late -> drop 1 sample
-                    g_slips_issued++;
-                } else if (phase_err < -100LL) {
-                    (void)g_api->audio_dma_slip(+1); // Early/ahead -> insert 1 sample
-                    g_slips_issued++;
-                }
+    if (g_kalman.count > 0u && g_sr > 0u) {
+        if (!has_anchor) {
+            if (g_api->audio_dma_slip || has_sync) {
+                int64_t target_loc   = ss_kalman_server_to_local(&g_kalman, eff_srv_ts);
+                int64_t buf_us       = (int64_t)ss_frames_to_us(pipe_frames, g_sr);
+                int64_t pred_play_us = (int64_t)now_u + buf_us;
+                ss_record_phase_err(pred_play_us - target_loc, ms);
             }
         }
+        ss_service_sync(ms);
     }
 }
 
@@ -1152,23 +1415,31 @@ static void rx_copy_out(uint8_t *dst, uint32_t off, uint32_t n)
 
 static void reset_conn_state(void)
 {
-    g_hdr_len      = 0u;
-    g_rx_head      = 0u;
-    g_rx_len       = 0u;
-    g_frag_len     = 0u;
-    g_frag_op      = 0u;
-    g_noise_active = 0;
-    g_hello_sent      = 0;
-    g_server_hello    = 0;
-    g_sync_state      = SS_SYNC_NONE;
-    g_big_err_streak  = 0u;
-    g_time_burst_rem  = SS_TIME_BURST_CNT;
-    g_time_inflight   = 0u;
-    g_last_time_ms    = 0u;
-    g_last_time_rx_ms = 0u;
-    g_meta_title[0]   = 0;
+    g_hdr_len            = 0u;
+    g_rx_head            = 0u;
+    g_rx_len             = 0u;
+    g_frag_len           = 0u;
+    g_frag_op            = 0u;
+    g_noise_active       = 0;
+    g_hello_sent         = 0;
+    g_server_hello       = 0;
+    g_initial_state_sent = 0;
+    g_sync_state         = SS_SYNC_NONE;
+    g_big_err_streak     = 0u;
+    g_phase_err_us       = 0;
+    g_phase_valid        = 0u;
+    g_time_burst_rem     = 0u;
+    g_time_inflight      = 0u;
+    g_burst_has_best     = 0u;
+    g_last_time_ms       = 0u;
+    g_next_burst_ms      = 0u;
+    g_last_slip_ms       = 0u;
+    g_last_err_chk_ms    = 0u;
+    g_last_diag_ms       = 0u;
+    g_meta_title[0]      = 0;
     ss_memzero(&g_noise, sizeof(g_noise));
     ss_kalman_init(&g_kalman);
+    ss_push_diag_now(0u);
 }
 
 static void on_ws_accept(int sock_id, void *ctx)
@@ -1321,10 +1592,7 @@ static void pump_ws_rx(void)
 {
     if (g_sock < 0)
         return;
-    for (int f = 0; f < 4 && g_sock >= 0; f++) {
-        if (g_stream_active && g_api->stream_in_free && g_api->stream_in_free() < 8192u)
-            return;
-
+    for (int f = 0; f < 8 && g_sock >= 0; f++) {
         if (g_rx_len == 0u)
             g_rx_head = 0u;
         if (g_rx_len < 14u)
@@ -1355,6 +1623,15 @@ static void pump_ws_rx(void)
             g_api->net_tcp_close(g_sock);
             g_sock = -1;
             return;
+        }
+
+        /* Hold only binary media frames on input-ring backpressure; never starve JSON/time/control frames */
+        if ((opcode == 0x02u || (opcode == 0x00u && g_frag_op == 0x02u)) &&
+            (plen >= 512u || !g_noise_active) &&
+            g_stream_active && g_api->stream_in_free) {
+            uint32_t in_free = g_api->stream_in_free();
+            if (in_free < 8192u || (plen > 9u && plen <= 65536u && in_free < (plen - 9u)))
+                return;
         }
         if (g_rx_len < tot) {
             uint32_t missing = tot - g_rx_len;
@@ -1645,24 +1922,21 @@ static void sendspin_poll(void)
 
     if (g_sync_state == SS_SYNC_HOLD)
         maybe_release_startup_hold(ss_now_us(), ss_now_ms());
+    else if (g_sync_state == SS_SYNC_LOCKED)
+        ss_service_sync(ss_now_ms());
 
     if (g_sock >= 0 && g_phase == SS_PHASE_WS_OPEN && g_server_hello) {
         uint32_t now = ss_now_ms();
-        if (g_time_burst_rem > 0u) {
-            if (g_time_inflight) {
-                if ((uint32_t)(now - g_last_time_ms) >= 200u) {
-                    g_last_time_ms = now;
-                    send_client_time();
-                }
-            } else if ((uint32_t)(now - g_last_time_rx_ms) >= 25u) {
-                g_time_inflight = 1u;
-                g_last_time_ms  = now;
-                send_client_time();
+        if (g_time_inflight) {
+            if ((uint32_t)(now - g_last_time_ms) >= 200u) {
+                /* Drop timed-out burst per Sendspin Spec Section 9 and retry cleanly */
+                g_time_inflight  = 0u;
+                g_time_burst_rem = 0u;
+                g_burst_has_best = 0u;
+                g_next_burst_ms  = now + 200u;
             }
-        } else if ((uint32_t)(now - g_last_time_ms) >= 500u) {
-            g_time_inflight = 1u;
-            g_last_time_ms  = now;
-            send_client_time();
+        } else if (g_time_burst_rem == 0u && (int32_t)(now - g_next_burst_ms) >= 0) {
+            start_time_burst(now);
         }
     }
 }

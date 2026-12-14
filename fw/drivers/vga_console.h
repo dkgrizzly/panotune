@@ -126,5 +126,8 @@ int  vga_is_spr_2x(void);
 uint32_t vga_get_art_rev(void);
 const uint8_t *vga_get_art_buf(uint32_t *len_out, uint16_t *dim_out);
 void vga_render_ui(const vga_ui_state_t *st);
+void vga_get_ch7301_diag(uint8_t *enc_lines, uint8_t *dvi0_ok, uint8_t *vid,
+                         uint8_t *did, uint8_t *pm, uint8_t *dc, uint8_t *tpcp,
+                         uint8_t *dvi1_ok);
 
 #endif

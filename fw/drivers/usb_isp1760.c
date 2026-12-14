@@ -2,6 +2,7 @@
 // Clean-Room NXP ISP1760/ISP1761 + SMSC USB2513 Host Controller Driver (SPEC-006)
 
 #include "usb_isp1760.h"
+#include "usb_ulpi.h"
 #include "panotune_regs.h"
 
 #define ISP_REG(off)   (*(volatile uint32_t *)(USB_BASE + (uint32_t)(off)))
@@ -324,6 +325,8 @@ int usb_ctrl_xfer(const usb_device_t *dev,
                   uint16_t wValue, uint16_t wIndex,
                   void *data, uint16_t wLength)
 {
+    if (BOARD_IS_G2())
+        return usb_ulpi_ctrl_xfer(dev, bmRequestType, bRequest, wValue, wIndex, data, wLength);
 #ifdef SIM_M4_SELFTEST
     return ctrl_xfer_once(dev, bmRequestType, bRequest, wValue, wIndex, data, wLength);
 #else
@@ -341,6 +344,8 @@ int usb_ctrl_xfer(const usb_device_t *dev,
 int usb_bulk_xfer(usb_device_t *dev, uint8_t ep, uint8_t dir_in,
                   uint16_t mps, uint8_t *dt_io, void *data, uint32_t len)
 {
+    if (BOARD_IS_G2())
+        return usb_ulpi_bulk_xfer(dev, ep, dir_in, mps, dt_io, data, len);
     uint8_t *p = (uint8_t *)data;
     uint32_t done = 0u;
     while (done < len) {
@@ -398,6 +403,8 @@ static const usb_hid_ep_t *get_hid_ep_const(const usb_device_t *dev, uint8_t ep_
 
 int usb_int_in_arm_slot(usb_device_t *dev, uint8_t ep_idx, uint8_t slot)
 {
+    if (BOARD_IS_G2())
+        return usb_ulpi_int_in_arm_slot(dev, ep_idx, slot);
     if (!dev || slot >= 4u)
         return -1;
     usb_hid_ep_t fb;
@@ -428,6 +435,8 @@ int usb_int_in_arm_slot(usb_device_t *dev, uint8_t ep_idx, uint8_t slot)
 int usb_int_in_poll_slot(usb_device_t *dev, uint8_t ep_idx, uint8_t slot,
                          void *buf, uint16_t max_len)
 {
+    if (BOARD_IS_G2())
+        return usb_ulpi_int_in_poll_slot(dev, ep_idx, slot, buf, max_len);
     if (!dev || slot >= 4u)
         return -1;
     usb_hid_ep_t fb;
@@ -770,6 +779,8 @@ static int enum_usb_dev(usb_bus_state_t *bus, uint8_t speed,
 
 int usb_scan_bus(usb_bus_state_t *bus)
 {
+    if (BOARD_IS_G2())
+        return usb_ulpi_scan_bus(bus);
     g_int_active_mask = 0u;
     g_int_done_latch  = 0u;
     ISP_REG(ISP_INT_SKIP) = 0xFFFFFFFFu;
@@ -819,6 +830,8 @@ int usb_scan_bus(usb_bus_state_t *bus)
 
 int usb_host_init(usb_bus_state_t *bus, usb_log_fn_t log_fn)
 {
+    if (BOARD_IS_G2())
+        return usb_ulpi_host_init(bus, log_fn);
     g_log = log_fn;
     mem_zero(bus, sizeof(*bus));
 

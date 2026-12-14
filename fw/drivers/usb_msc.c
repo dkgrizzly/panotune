@@ -68,6 +68,8 @@ static int bot_scsi_cmd(usb_msc_t *msc, const uint8_t *cdb, uint8_t cdb_len,
     int rc = usb_bulk_xfer(dev, dev->msc_ep_out, 0u, dev->msc_mps_out,
                            &dev->msc_dt_out, cbw, 31u);
     if (rc < 0) {
+        msc->dbg_stage = 1u;
+        msc->dbg_rc    = rc;
         bot_reset_recovery(msc);
         return -1;
     }
@@ -80,6 +82,8 @@ static int bot_scsi_cmd(usb_msc_t *msc, const uint8_t *cdb, uint8_t cdb_len,
         if (rc == -2) {
             clear_halt(dev, ep, dt);
         } else if (rc < 0 || (!dir_in && rc < (int)data_len)) {
+            msc->dbg_stage = 2u;
+            msc->dbg_rc    = rc;
             bot_reset_recovery(msc);
             return -1;
         }
@@ -96,10 +100,17 @@ static int bot_scsi_cmd(usb_msc_t *msc, const uint8_t *cdb, uint8_t cdb_len,
     }
     if (rc < 13 || rd32le(csw + 0) != 0x53425355u ||
         rd32le(csw + 4) != msc->tag || csw[12] == 2u) {
+        msc->dbg_stage = 3u;
+        msc->dbg_rc    = (rc < 13) ? rc : (int32_t)csw[12];
         bot_reset_recovery(msc);
         return -1;
     }
-    return (csw[12] == 0u) ? 0 : -(100 + (int)csw[12]);
+    if (csw[12] != 0u) {
+        msc->dbg_stage = 4u;
+        msc->dbg_rc    = (int32_t)csw[12];
+        return -(100 + (int)csw[12]);
+    }
+    return 0;
 }
 
 int usb_msc_init(usb_msc_t *msc, usb_device_t *dev)

@@ -4,33 +4,37 @@
 
 `timescale 1ns / 1ps
 
-module icache (
-    input  wire        clk,
-    input  wire        rst_n,
+module icache #(
+    parameter integer MEM_ADDR_W = 25
+) (
+    input  wire                  clk,
+    input  wire                  rst_n,
 
     // AHB-Lite Slave (Instruction Fetch)
-    input  wire        hsel,
-    input  wire [1:0]  htrans,
-    input  wire [31:0] haddr,
-    input  wire        hready_in,
-    output reg  [31:0] hrdata,
-    output reg         hreadyout,
-    output wire        hresp,
+    input  wire                  hsel,
+    input  wire [1:0]            htrans,
+    input  wire [31:0]           haddr,
+    input  wire                  hready_in,
+    output reg  [31:0]           hrdata,
+    output reg                   hreadyout,
+    output wire                  hresp,
 
     // Cache Invalidate
-    input  wire        flush,
+    input  wire                  flush,
 
     // PanoTune Memory Bus Master
-    output reg         mem_req,
-    output wire        mem_we,
-    output wire        mem_burst,
-    output wire [24:2] mem_addr,
-    output wire [31:0] mem_wdata,
-    output wire [3:0]  mem_wstrb,
-    input  wire [31:0] mem_rdata,
-    input  wire        mem_rvalid,
-    input  wire        mem_ready
+    output reg                   mem_req,
+    output wire                  mem_we,
+    output wire                  mem_burst,
+    output wire [MEM_ADDR_W-1:2] mem_addr,
+    output wire [31:0]           mem_wdata,
+    output wire [3:0]            mem_wstrb,
+    input  wire [31:0]           mem_rdata,
+    input  wire                  mem_rvalid,
+    input  wire                  mem_ready
 );
+
+    localparam integer TAG_W = MEM_ADDR_W - 14;
 
     localparam [2:0]
         ST_IDLE      = 3'd0,
@@ -38,25 +42,25 @@ module icache (
         ST_FILL_WAIT = 3'd2,
         ST_MISS_DONE = 3'd3;
 
-    (* ram_style = "block" *) reg [31:0] data_mem [0:4095];
-    (* ram_style = "block" *) reg [10:0] tag_mem  [0:1023];
+    (* ram_style = "block" *) reg [31:0]      data_mem [0:4095];
+    (* ram_style = "block" *) reg [TAG_W-1:0] tag_mem  [0:1023];
     reg [1023:0] valid_vec = 1024'd0;
 
-    reg [2:0]  state = ST_IDLE;
-    reg        dph_active = 1'b0;
-    reg [24:2] req_addr   = 23'd0;
-    reg [1:0]  beat_cnt   = 2'd0;
-    reg [31:0] miss_word  = 32'd0;
-    reg        flush_pend = 1'b0;
+    reg [2:0]            state = ST_IDLE;
+    reg                  dph_active = 1'b0;
+    reg [MEM_ADDR_W-1:2] req_addr   = {(MEM_ADDR_W-2){1'b0}};
+    reg [1:0]            beat_cnt   = 2'd0;
+    reg [31:0]           miss_word  = 32'd0;
+    reg                  flush_pend = 1'b0;
 
-    wire [9:0]  ahb_idx  = haddr[13:4];
-    wire [11:0] ahb_didx = haddr[13:2];
-    wire [9:0]  req_idx  = req_addr[13:4];
-    wire [10:0] req_tag  = req_addr[24:14];
-    wire [1:0]  req_off  = req_addr[3:2];
+    wire [9:0]        ahb_idx  = haddr[13:4];
+    wire [11:0]       ahb_didx = haddr[13:2];
+    wire [9:0]        req_idx  = req_addr[13:4];
+    wire [TAG_W-1:0]  req_tag  = req_addr[MEM_ADDR_W-1:14];
+    wire [1:0]        req_off  = req_addr[3:2];
 
-    reg [31:0] data_ram_q = 32'd0;
-    reg [10:0] tag_ram_q  = 11'd0;
+    reg [31:0]      data_ram_q = 32'd0;
+    reg [TAG_W-1:0] tag_ram_q  = {TAG_W{1'b0}};
 
     wire hit_now = (state == ST_IDLE) && dph_active && !flush && !flush_pend
                    && valid_vec[req_idx] && (tag_ram_q == req_tag);
@@ -96,7 +100,7 @@ module icache (
         if (!rst_n) begin
             state      <= ST_IDLE;
             dph_active <= 1'b0;
-            req_addr   <= 23'd0;
+            req_addr   <= {(MEM_ADDR_W-2){1'b0}};
             beat_cnt   <= 2'd0;
             miss_word  <= 32'd0;
             valid_vec  <= 1024'd0;
@@ -119,7 +123,7 @@ module icache (
                         flush_pend <= 1'b0;
                     end else if (hready_in) begin
                         dph_active <= hsel && htrans[1];
-                        req_addr   <= haddr[24:2];
+                        req_addr   <= haddr[MEM_ADDR_W-1:2];
                         flush_pend <= 1'b0;
                     end
                 end
@@ -160,7 +164,7 @@ module icache (
                 ST_MISS_DONE: begin
                     if (hready_in) begin
                         dph_active <= hsel && htrans[1];
-                        req_addr   <= haddr[24:2];
+                        req_addr   <= haddr[MEM_ADDR_W-1:2];
                     end else begin
                         dph_active <= 1'b0;
                     end
@@ -175,7 +179,7 @@ module icache (
 
     assign mem_we    = 1'b0;
     assign mem_burst = 1'b1;
-    assign mem_addr  = {req_addr[24:4], 2'b00};
+    assign mem_addr  = {req_addr[MEM_ADDR_W-1:4], 2'b00};
     assign mem_wdata = 32'd0;
     assign mem_wstrb = 4'b0000;
     assign hresp     = 1'b0;

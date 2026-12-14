@@ -177,6 +177,8 @@ def main() -> int:
     ap.add_argument("--corrupt-crc", action="store_true", help="Flip payload CRC32 for negative tests")
     ap.add_argument("--flash-bin", help="Optional 1 MB M25P80 binary output with PTFW at 0x0C0000")
     ap.add_argument("--flash-hex", help="Optional M25P80 byte hex output (1 byte/line) for $readmemh")
+    ap.add_argument("--g2", action="store_true", help="Emit sparse G2 16 MB M25P128 $readmemh (@8c000d MAC + @900000 PTFW)")
+    ap.add_argument("--factory-mac", default="ca:fe:02", help="3-byte G2 factory MAC suffix (hex colon-separated)")
     args = ap.parse_args()
 
     with open(args.input, "rb") as f:
@@ -200,16 +202,29 @@ def main() -> int:
     )
 
     if args.flash_bin or args.flash_hex:
-        flash = bytearray([0xFF] * FLASH_SIZE)
-        flash[FW_FLASH_OFFSET:FW_FLASH_OFFSET + len(ptfw)] = ptfw
-        if args.flash_bin:
-            with open(args.flash_bin, "wb") as f:
-                f.write(flash)
-        if args.flash_hex:
-            # Emit full 1 MB byte-per-line hex for Verilog M25P80 model
-            with open(args.flash_hex, "w", encoding="ascii") as f:
-                for b in flash:
-                    f.write(f"{b:02x}\n")
+        if args.g2:
+            if args.flash_hex:
+                mac_parts = [int(x, 16) for x in args.factory_mac.replace("-", ":").split(":")]
+                if len(mac_parts) != 3:
+                    raise SystemExit("--factory-mac must have 3 bytes (e.g. ca:fe:02)")
+                with open(args.flash_hex, "w", encoding="ascii") as f:
+                    f.write("@8c000d\n")
+                    for b in mac_parts:
+                        f.write(f"{b:02x}\n")
+                    f.write("@900000\n")
+                    for b in ptfw:
+                        f.write(f"{b:02x}\n")
+        else:
+            flash = bytearray([0xFF] * FLASH_SIZE)
+            flash[FW_FLASH_OFFSET:FW_FLASH_OFFSET + len(ptfw)] = ptfw
+            if args.flash_bin:
+                with open(args.flash_bin, "wb") as f:
+                    f.write(flash)
+            if args.flash_hex:
+                # Emit full 1 MB byte-per-line hex for Verilog M25P80 model
+                with open(args.flash_hex, "w", encoding="ascii") as f:
+                    for b in flash:
+                        f.write(f"{b:02x}\n")
 
     return 0
 

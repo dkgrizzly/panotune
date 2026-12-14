@@ -63,6 +63,61 @@ static uint32_t                g_last_push_ms    = 0u;
 static uint32_t                g_dry_since_ms    = 0u;
 static uint32_t                g_frames_per_kb   = 400u;
 
+#define STREAM_HW_PIPE_FRAMES 20u
+#define STREAM_TS_TAG_CAP     128u
+#define STREAM_TS_TAG_MASK    (STREAM_TS_TAG_CAP - 1u)
+
+typedef struct {
+    uint64_t byte_pos;
+    int64_t  ts_us;
+} stream_ts_tag_t;
+
+static uint32_t           g_hw_prepared_sr    = 0u;
+static uint32_t           g_sync_pad_frames   = 0u;
+static uint64_t           g_bytes_in64        = 0ULL;
+static uint64_t           g_bytes_consumed64  = 0ULL;
+static stream_ts_tag_t    g_ts_tags[STREAM_TS_TAG_CAP];
+static uint32_t           g_ts_head           = 0u;
+static uint32_t           g_ts_tail           = 0u;
+static uint32_t           g_ts_count          = 0u;
+static int                g_anchor_valid      = 0;
+static int64_t            g_anchor_srv_ts     = 0;
+static uint64_t           g_anchor_play_loc_us = 0ULL;
+static stream_sync_diag_t g_sync_diag;
+
+static uint64_t se_time_us64(void)
+{
+    uint32_t lo = REG_TIME_US_LO;
+    uint32_t hi = REG_TIME_US_HI;
+    return ((uint64_t)hi << 32) | lo;
+}
+
+static uint64_t se_div_u64(uint64_t num, uint64_t den)
+{
+    if (den == 0u)
+        return 0u;
+    uint64_t q = 0u;
+    uint64_t r = 0u;
+    for (int i = 0; i < 64; i++) {
+        uint64_t bit = (num >> 63) & 1u;
+        num <<= 1;
+        r = (r << 1) | bit;
+        q <<= 1;
+        if (r >= den) {
+            r -= den;
+            q |= 1u;
+        }
+    }
+    return q;
+}
+
+static uint64_t se_frames_to_us(uint32_t frames, uint32_t sr)
+{
+    if (sr == 0u || frames == 0u)
+        return 0ULL;
+    return se_div_u64((uint64_t)frames * 1000000ULL, (uint64_t)sr);
+}
+
 static void stream_sync_hw_mono(void)
 {
     audio_dma_set_hw_mono(g_mono_mode && !g_cur_is_mono_out && g_pcm_ch != 1u);
@@ -156,10 +211,12 @@ static inline uint8_t in_peek(uint32_t off)
 static void in_consume(uint32_t n)
 {
     if (n >= g_in_len) {
+        g_bytes_consumed64 += g_in_len;
         g_in_head = 0u;
         g_in_len  = 0u;
         return;
     }
+    g_bytes_consumed64 += n;
     g_in_head = (g_in_head + n) & STREAM_IN_MASK;
     g_in_len -= n;
 }
@@ -194,6 +251,7 @@ static void consume_or_skip(uint32_t n)
     if (n <= g_in_len) {
         in_consume(n);
     } else {
+        g_bytes_consumed64 += g_in_len;
         g_skip_bytes += (n - g_in_len);
         g_in_head     = 0u;
         g_in_len      = 0u;
@@ -261,19 +319,30 @@ static void write_dma_frames(const uint32_t *lr, uint32_t n_frames)
         g_dma_queued = STREAM_DMA_BYTES;
 }
 
-static void start_audio_hw(uint32_t sr)
+void stream_prepare_audio(uint32_t sr)
 {
     if (sr != 44100u && sr != 48000u && sr != 88200u && sr != 96000u)
         sr = 48000u;
     g_sr = sr;
     int is_44k = (sr == 44100u || sr == 88200u);
     (void)idt_set_rate_family(is_44k);
-    (void)idt_wait_lock(is_44k ? 11289u : 12288u, 300u);
     (void)wm8750_set_rate(sr, 0);
+    g_hw_prepared_sr = sr;
+}
+
+static void start_audio_hw(uint32_t sr)
+{
+    if (sr != 44100u && sr != 48000u && sr != 88200u && sr != 96000u)
+        sr = 48000u;
+    if (g_hw_prepared_sr != sr)
+        stream_prepare_audio(sr);
+    else
+        g_sr = sr;
     (void)wm8750_set_mute(0);
-    (void)audio_dma_start(STREAM_DMA_PHYS, STREAM_DMA_BYTES, sr, 0);
+    (void)audio_dma_start(STREAM_DMA_PHYS, STREAM_DMA_BYTES, g_sr, 0);
     g_dma_last_rd = 0u;
-    g_dma_queued  = g_dma_wr_off;
+    if (g_dma_queued > STREAM_DMA_BYTES)
+        g_dma_queued = STREAM_DMA_BYTES;
     g_dma_last_us = REG_TIME_US_LO;
     g_dma_started = 1;
     g_state       = STREAM_PLAYING;
@@ -337,6 +406,21 @@ void stream_reset(const char *proto_name, const char *url)
     g_last_push_ms     = net_now_ms();
     g_dry_since_ms     = 0u;
     g_frames_per_kb    = 400u;
+    g_hw_prepared_sr   = 0u;
+    g_sync_pad_frames  = 0u;
+    g_bytes_in64       = 0ULL;
+    g_bytes_consumed64 = 0ULL;
+    g_ts_head          = 0u;
+    g_ts_tail          = 0u;
+    g_ts_count         = 0u;
+    g_anchor_valid     = 0;
+    g_anchor_srv_ts    = 0;
+    g_anchor_play_loc_us = 0ULL;
+    {
+        uint8_t *dp = (uint8_t *)&g_sync_diag;
+        for (uint32_t di = 0u; di < sizeof(g_sync_diag); di++)
+            dp[di] = 0u;
+    }
     if (proto_name && proto_name[0] && !(proto_name[0] == 'i' && proto_name[1] == 'd'))
         g_state = is_speaker_proto(proto_name) ? STREAM_STANDBY : STREAM_BUFFERING;
     else
@@ -478,6 +562,8 @@ uint32_t stream_push_bytes(const uint8_t *data, uint32_t len)
         len          -= sk;
         g_skip_bytes -= sk;
         g_bytes_in   += sk;
+        g_bytes_in64 += sk;
+        g_bytes_consumed64 += sk;
         pushed       += sk;
         if (g_state == STREAM_IDLE || g_state == STREAM_STANDBY)
             g_state = STREAM_BUFFERING;
@@ -494,8 +580,9 @@ uint32_t stream_push_bytes(const uint8_t *data, uint32_t len)
     se_copy_fast(g_in_buf + wr_pos, data, first);
     if (take > first)
         se_copy_fast(g_in_buf, data + first, take - first);
-    g_in_len   += take;
-    g_bytes_in += take;
+    g_in_len     += take;
+    g_bytes_in   += take;
+    g_bytes_in64 += take;
     if (take > 0u && (g_state == STREAM_IDLE || g_state == STREAM_STANDBY))
         g_state = STREAM_BUFFERING;
     return pushed + take;
@@ -608,6 +695,29 @@ void stream_pump(void)
     /* Run at highest priority until DMA output ring is full or more input data is needed */
     for (uint32_t iter = 0u; iter < 64u; iter++) {
         uint32_t q = dma_sync_queued();
+        if (g_sync_pad_frames > 0u) {
+            uint32_t free_f = (STREAM_DMA_BYTES > q) ? ((STREAM_DMA_BYTES - q) >> 2) : 0u;
+            if (free_f == 0u)
+                break;
+            uint32_t pf = (g_sync_pad_frames < free_f) ? g_sync_pad_frames : free_f;
+            if (pf > 1024u)
+                pf = 1024u;
+            uint32_t wr_idx = g_dma_wr_off >> 2;
+            for (uint32_t k = 0u; k < pf; k++) {
+                STREAM_DMA_UNCACHED[wr_idx] = 0u;
+                wr_idx = (wr_idx + 1u) & (STREAM_DMA_FRAMES - 1u);
+            }
+            g_dma_wr_off       = wr_idx << 2;
+            g_dma_queued      += pf << 2;
+            if (g_dma_queued > STREAM_DMA_BYTES)
+                g_dma_queued = STREAM_DMA_BYTES;
+            g_sync_pad_frames -= pf;
+            uint32_t start_thresh = g_hold_used ? 8192u : STREAM_PREBUF_BYTES;
+            if (!g_dma_started && !g_start_hold && dma_sync_queued() >= start_thresh)
+                start_audio_hw(g_sr);
+            net_poll_rx();
+            continue;
+        }
         uint32_t max_blk_bytes = 8192u;
         if (g_codec == STREAM_CODEC_DYNAMIC) {
             uint32_t mb = g_dyn_max_blk ? g_dyn_max_blk : 1024u;
@@ -631,6 +741,7 @@ void stream_pump(void)
         if (av == 0u && (g_codec != STREAM_CODEC_DYNAMIC || !g_eos || g_dyn_eof))
             break;
 
+        uint64_t blk_start_byte = g_bytes_consumed64;
         uint32_t produced = 0u;
         uint32_t dyn_cons = 0u;
         int      direct_dma = 0;
@@ -696,24 +807,56 @@ void stream_pump(void)
                 continue;
             break;
         }
-        if (direct_dma) {
-            g_dma_wr_off  = ((wr_idx + produced) & (STREAM_DMA_FRAMES - 1u)) << 2;
-            g_frames_dec += produced;
-            g_dma_queued += produced << 2;
-            if (g_dma_queued > STREAM_DMA_BYTES)
-                g_dma_queued = STREAM_DMA_BYTES;
-        } else {
+        {
             uint32_t off = 0u;
-            if (g_sync_drop_frames > 0u) {
+            if (!direct_dma && g_sync_drop_frames > 0u) {
                 uint32_t drop = (g_sync_drop_frames < produced) ? g_sync_drop_frames : produced;
                 g_sync_drop_frames -= drop;
-                off = drop;
+                off       = drop;
                 produced -= drop;
             }
-            if (produced > 0u)
+            if (g_dma_started && g_ts_count > 0u && g_sr > 0u) {
+                uint64_t blk_end_byte = g_bytes_consumed64;
+                uint64_t now_after_us = se_time_us64();
+                uint32_t q_after_f    = (dma_sync_queued() >> 2) + audio_dma_fifo_level() + STREAM_HW_PIPE_FRAMES;
+                while (g_ts_count > 0u && g_ts_tags[g_ts_head].byte_pos < blk_start_byte) {
+                    g_ts_head = (g_ts_head + 1u) & STREAM_TS_TAG_MASK;
+                    g_ts_count--;
+                }
+                if (g_ts_count > 0u && g_ts_tags[g_ts_head].byte_pos < blk_end_byte) {
+                    stream_ts_tag_t tag = g_ts_tags[g_ts_head];
+                    g_ts_head = (g_ts_head + 1u) & STREAM_TS_TAG_MASK;
+                    g_ts_count--;
+                    uint32_t fi = 0u;
+                    if (g_codec == STREAM_CODEC_PCM) {
+                        uint32_t bps = (g_pcm_bits == 24u) ? 3u : 2u;
+                        uint32_t bpf = bps * (g_pcm_ch ? g_pcm_ch : 2u);
+                        if (bpf > 0u)
+                            fi = (uint32_t)(tag.byte_pos - blk_start_byte) / bpf;
+                    }
+                    if (off <= fi) {
+                        uint32_t q_f = q_after_f + (fi - off);
+                        g_anchor_srv_ts      = tag.ts_us;
+                        g_anchor_play_loc_us = now_after_us + se_frames_to_us(q_f, g_sr);
+                        g_anchor_valid       = 1;
+                    } else if (produced > 0u) {
+                        g_anchor_srv_ts      = tag.ts_us + (int64_t)se_frames_to_us(off - fi, g_sr);
+                        g_anchor_play_loc_us = now_after_us + se_frames_to_us(q_after_f, g_sr);
+                        g_anchor_valid       = 1;
+                    }
+                }
+            }
+            if (direct_dma) {
+                g_dma_wr_off  = ((wr_idx + produced) & (STREAM_DMA_FRAMES - 1u)) << 2;
+                g_frames_dec += produced;
+                g_dma_queued += produced << 2;
+                if (g_dma_queued > STREAM_DMA_BYTES)
+                    g_dma_queued = STREAM_DMA_BYTES;
+            } else if (produced > 0u) {
                 write_dma_frames(g_pcm_tmp + off, produced);
+            }
         }
-        uint32_t start_thresh = g_hold_used ? 1024u : STREAM_PREBUF_BYTES;
+        uint32_t start_thresh = g_hold_used ? 8192u : STREAM_PREBUF_BYTES;
         if (!g_dma_started && !g_start_hold && dma_sync_queued() >= start_thresh)
             start_audio_hw(g_sr);
         net_poll_rx();
@@ -724,7 +867,7 @@ void stream_pump(void)
 
     if (!g_dma_started) {
         uint32_t q = dma_sync_queued();
-        uint32_t start_thresh = g_hold_used ? 1024u : STREAM_PREBUF_BYTES;
+        uint32_t start_thresh = g_hold_used ? 8192u : STREAM_PREBUF_BYTES;
         if (!g_start_hold && (q >= start_thresh || (g_eos && q >= 32u))) {
             start_audio_hw(g_sr);
         } else if (g_eos && q < 32u &&
@@ -813,43 +956,57 @@ void stream_set_start_hold(int hold)
 {
     int prev = g_start_hold;
     g_start_hold = hold ? 1 : 0;
-    if (g_start_hold)
+    if (g_start_hold) {
         g_hold_used = 1;
+        if (g_sr != 0u && g_hw_prepared_sr != g_sr)
+            stream_prepare_audio(g_sr);
+    }
     if (prev && !g_start_hold && !g_dma_started &&
         (g_state == STREAM_BUFFERING || g_state == STREAM_STANDBY)) {
-        uint32_t q = dma_sync_queued();
-        if (q >= 32u) {
-            g_state = STREAM_BUFFERING;
-            start_audio_hw(g_sr);
-        } else if (stream_in_avail() > 0u) {
-            g_state = STREAM_BUFFERING;
+        g_state = STREAM_BUFFERING;
+        if (stream_in_avail() > 0u || g_sync_pad_frames > 0u)
             stream_pump();
-        }
+        if (!g_dma_started && dma_sync_queued() >= 32u)
+            start_audio_hw(g_sr);
     }
 }
 
 void stream_sync_adjust(int32_t delta_frames)
 {
     if (delta_frames > 0) {
-        uint32_t q      = dma_sync_queued();
-        uint32_t max_pad = (STREAM_DMA_BYTES > q) ? ((STREAM_DMA_BYTES - q) >> 2) : 0u;
-        uint32_t pad     = (uint32_t)delta_frames;
-        if (pad > max_pad)
-            pad = max_pad;
+        uint32_t pad = (uint32_t)delta_frames;
+        if (g_sync_drop_frames > 0u) {
+            uint32_t cancel = (pad < g_sync_drop_frames) ? pad : g_sync_drop_frames;
+            g_sync_drop_frames -= cancel;
+            pad -= cancel;
+        }
         if (pad > 0u) {
-            uint32_t wr_idx = g_dma_wr_off >> 2;
-            for (uint32_t i = 0u; i < pad; i++) {
-                STREAM_DMA_UNCACHED[wr_idx] = 0u;
-                wr_idx = (wr_idx + 1u) & (STREAM_DMA_FRAMES - 1u);
+            uint32_t q      = dma_sync_queued();
+            uint32_t free_f = (STREAM_DMA_BYTES > q) ? ((STREAM_DMA_BYTES - q) >> 2) : 0u;
+            uint32_t now_pad = (pad < free_f) ? pad : free_f;
+            if (now_pad > 0u) {
+                uint32_t wr_idx = g_dma_wr_off >> 2;
+                for (uint32_t i = 0u; i < now_pad; i++) {
+                    STREAM_DMA_UNCACHED[wr_idx] = 0u;
+                    wr_idx = (wr_idx + 1u) & (STREAM_DMA_FRAMES - 1u);
+                }
+                g_dma_wr_off  = wr_idx << 2;
+                g_dma_queued += now_pad << 2;
+                if (g_dma_queued > STREAM_DMA_BYTES)
+                    g_dma_queued = STREAM_DMA_BYTES;
+                pad -= now_pad;
             }
-            g_dma_wr_off  = wr_idx << 2;
-            g_dma_queued += pad << 2;
-            if (g_dma_queued > STREAM_DMA_BYTES)
-                g_dma_queued = STREAM_DMA_BYTES;
+            if (pad > 0u)
+                g_sync_pad_frames += pad;
         }
     } else if (delta_frames < 0) {
         uint32_t drop = (uint32_t)(-delta_frames);
-        if (!g_dma_started && g_dma_queued > 0u) {
+        if (g_sync_pad_frames > 0u) {
+            uint32_t c_pad = (drop < g_sync_pad_frames) ? drop : g_sync_pad_frames;
+            g_sync_pad_frames -= c_pad;
+            drop -= c_pad;
+        }
+        if (!g_dma_started && g_dma_queued > 0u && drop > 0u) {
             uint32_t qf   = g_dma_queued >> 2;
             uint32_t take = (drop < qf) ? drop : qf;
             g_dma_queued -= take << 2;
@@ -859,26 +1016,87 @@ void stream_sync_adjust(int32_t delta_frames)
         if (drop > 0u)
             g_sync_drop_frames += drop;
     }
+    g_anchor_valid = 0;
 }
+
+uint32_t stream_get_in_frames(void)
+{
+    if (g_codec == STREAM_CODEC_PCM) {
+        uint32_t bps = (g_pcm_bits == 24u) ? 3u : 2u;
+        uint32_t bpf = bps * (g_pcm_ch ? g_pcm_ch : 2u);
+        return (bpf > 0u) ? (g_in_len / bpf) : 0u;
+    }
+    if (g_codec == STREAM_CODEC_DYNAMIC) {
+        return (g_in_len >> 10) * g_frames_per_kb +
+               (((g_in_len & 1023u) * g_frames_per_kb) >> 10);
+    }
+    return g_in_len >> 2;
+}
+
+uint32_t stream_get_pad_frames(void)     { return g_sync_pad_frames; }
+uint32_t stream_get_drop_frames(void)    { return g_sync_drop_frames; }
+uint32_t stream_get_hw_pipe_frames(void) { return g_dma_started ? STREAM_HW_PIPE_FRAMES : 0u; }
 
 uint32_t stream_get_pipeline_frames(void)
 {
     uint32_t dma_frames = dma_sync_queued() >> 2;
     uint32_t cdc_frames = g_dma_started ? audio_dma_fifo_level() : 0u;
-    uint32_t in_frames  = 0u;
-    if (g_codec == STREAM_CODEC_PCM) {
-        uint32_t bps = (g_pcm_bits == 24u) ? 3u : 2u;
-        uint32_t bpf = bps * (g_pcm_ch ? g_pcm_ch : 2u);
-        in_frames = (bpf > 0u) ? (g_in_len / bpf) : 0u;
-    } else if (g_codec == STREAM_CODEC_DYNAMIC) {
-        in_frames = (g_in_len >> 10) * g_frames_per_kb +
-                    (((g_in_len & 1023u) * g_frames_per_kb) >> 10);
-    } else {
-        in_frames = g_in_len >> 2;
-    }
-    int64_t tot = (int64_t)dma_frames + (int64_t)cdc_frames +
-                  (int64_t)in_frames - (int64_t)g_sync_drop_frames;
+    uint32_t hw_frames  = g_dma_started ? STREAM_HW_PIPE_FRAMES : 0u;
+    uint32_t in_frames  = stream_get_in_frames();
+    int64_t tot = (int64_t)dma_frames + (int64_t)cdc_frames + (int64_t)hw_frames +
+                  (int64_t)g_sync_pad_frames + (int64_t)in_frames - (int64_t)g_sync_drop_frames;
     return (tot > 0) ? (uint32_t)tot : 0u;
+}
+
+void stream_tag_timestamp(int64_t ts_us)
+{
+    uint64_t pos = g_bytes_in64;
+    if (g_ts_count > 0u) {
+        uint32_t last = (g_ts_tail - 1u) & STREAM_TS_TAG_MASK;
+        if (g_ts_tags[last].byte_pos == pos) {
+            g_ts_tags[last].ts_us = ts_us;
+            return;
+        }
+    }
+    if (g_ts_count == STREAM_TS_TAG_CAP) {
+        g_ts_head = (g_ts_head + 1u) & STREAM_TS_TAG_MASK;
+        g_ts_count--;
+    }
+    g_ts_tags[g_ts_tail].byte_pos = pos;
+    g_ts_tags[g_ts_tail].ts_us    = ts_us;
+    g_ts_tail = (g_ts_tail + 1u) & STREAM_TS_TAG_MASK;
+    g_ts_count++;
+}
+
+int stream_get_sync_anchor(int64_t *srv_ts_out, uint64_t *play_loc_us_out)
+{
+    if (!g_anchor_valid)
+        return 0;
+    if (srv_ts_out)      *srv_ts_out      = g_anchor_srv_ts;
+    if (play_loc_us_out) *play_loc_us_out = g_anchor_play_loc_us;
+    g_anchor_valid = 0;
+    return 1;
+}
+
+void stream_report_sync_diag(int32_t kalman_cnt, int64_t offset_us,
+                             int32_t drift_ppm_x10, int32_t min_rtt_us,
+                             int32_t phase_err_us, int32_t sync_state,
+                             uint32_t resyncs, uint32_t buf_cap)
+{
+    g_sync_diag.kalman_cnt    = kalman_cnt;
+    g_sync_diag.offset_us     = offset_us;
+    g_sync_diag.drift_ppm_x10 = drift_ppm_x10;
+    g_sync_diag.min_rtt_us    = min_rtt_us;
+    g_sync_diag.phase_err_us  = phase_err_us;
+    g_sync_diag.sync_state    = sync_state;
+    g_sync_diag.resyncs       = resyncs;
+    g_sync_diag.buf_cap       = buf_cap;
+}
+
+void stream_get_sync_diag(stream_sync_diag_t *out)
+{
+    if (out)
+        *out = g_sync_diag;
 }
 
 void stream_set_mono_mode(int mono_en)

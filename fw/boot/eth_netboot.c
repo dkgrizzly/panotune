@@ -125,11 +125,29 @@ static void mdio_write(uint32_t phy, uint32_t reg, uint16_t val)
     }
 }
 
+static void eth_sync_speed(void)
+{
+    if (!BOARD_IS_G2())
+        return;
+    uint32_t ctrl = REG_ETH_CTRL;
+    if (mdio_read(g_phy_addr, 2u) == 0x0141u) {
+        uint16_t ssr = mdio_read(g_phy_addr, 17u);
+        if (((ssr >> 14) & 3u) == 2u)
+            ctrl |= ETH_CTRL_GMII;
+        else
+            ctrl &= ~ETH_CTRL_GMII;
+        REG_ETH_CTRL = ctrl;
+    }
+}
+
 static int phy_link_up(void)
 {
     (void)mdio_read(g_phy_addr, 1u);
     uint16_t bmsr = mdio_read(g_phy_addr, 1u);
-    return (bmsr != 0xFFFFu && (bmsr & (1u << 2)) != 0u);
+    int up = (bmsr != 0xFFFFu && (bmsr & (1u << 2)) != 0u);
+    if (up)
+        eth_sync_speed();
+    return up;
 }
 
 static void eth_tx_frame(const uint8_t *frame, uint32_t len)
@@ -584,10 +602,12 @@ void eth_netboot_main(const uint8_t mac[6])
     uart_puts("ETH NETBOOT\n");
     uart_flush();
 
-    // Reset KSZ8721BL PHY (active-low >= 10 ms)
-    g_gpio_rst_mask = 0u;
-    set_leds(LED_BLUE_BIT);
-    delay_us(10000u);
+    // Reset KSZ8721BL PHY on G1; keep 88E1119R out of reset on G2 (supplies 125 MHz osc)
+    if (!BOARD_IS_G2()) {
+        g_gpio_rst_mask = 0u;
+        set_leds(LED_BLUE_BIT);
+        delay_us(10000u);
+    }
     g_gpio_rst_mask = GPIO_ETH_RST_N;
     set_leds(LED_BLUE_BIT);
     delay_us(2000u);
@@ -608,6 +628,7 @@ void eth_netboot_main(const uint8_t mac[6])
     }
 
     REG_ETH_CTRL = ETH_CTRL_RX_EN | ETH_CTRL_TX_EN;
+    eth_sync_speed();
 
     g_net_state = NET_WAIT_LINK;
     uint32_t t_dhcp_start = 0u;

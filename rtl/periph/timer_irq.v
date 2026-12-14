@@ -20,7 +20,8 @@
 `endif
 
 module timer_irq #(
-    parameter [7:0] CLK_MHZ = 8'd25
+    parameter [31:0] SYS_ID_VAL = 32'h5054_0001,
+    parameter [7:0]  CLK_MHZ    = 8'd25
 ) (
     input  wire        clk,
     input  wire        rst_n,
@@ -50,7 +51,6 @@ module timer_irq #(
     output wire        timer_irq_out
 );
 
-    localparam [31:0] SYS_ID_VAL = 32'h5054_0001;
     localparam [31:0] GW_VER_VAL = {`GW_VER_MAJOR, `GW_VER_MINOR, `GW_VER_PATCH, `GW_VER_FLAGS};
     localparam [31:0] GW_GIT_VAL = `GW_GIT_REV;
 

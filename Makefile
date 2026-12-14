@@ -4,8 +4,11 @@
 SHELL := /bin/bash
 
 PART           := xc3s1600e-5-fg320
+G2_PART        ?= xc6slx150-2-fgg484
+G2C_PART       ?= xc6slx100-3-fgg484
 ISE_SETTINGS   ?= /opt/Xilinx/14.7/ISE_DS/settings64.sh
 OPENFPGALOADER ?= $(shell command -v /home/grizzly/.local/bin/openFPGALoader || command -v openFPGALoader)
+XC3SPROG       ?= xc3sprog
 CABLE          ?= dirtyJtag
 
 YOSYS          ?= yosys
@@ -57,12 +60,14 @@ HAZARD3_SRCS   := \
 
 NET_RTL_SRCS   := \
 	rtl/net/eth_crc32.v \
+	rtl/net/eth_crc32_8b.v \
 	rtl/net/dp_bram_8x32.v \
 	rtl/net/eth_mdio.v \
 	rtl/net/eth_mac.v
 
 USB_RTL_SRCS   := \
-	rtl/usb/isp1760_bridge.v
+	rtl/usb/isp1760_bridge.v \
+	rtl/usb/ulpi_usb_host.v
 
 AUDIO_RTL_SRCS := \
 	rtl/audio/dp_bram_1024x32_cdc.v \
@@ -107,6 +112,16 @@ LPDDR_SRCS     := \
 	rtl/mem/lpddr_phy_s3e.v \
 	rtl/mem/lpddr_ctrl.v
 
+DDR2_SRCS      := \
+	rtl/mem/ddr2_phy_s6.v \
+	rtl/mem/ddr2_ctrl.v
+
+G2_RTL_SRCS    := \
+	rtl/vga/dvi_ch7301_tx.v \
+	rtl/boards/g2/g2_clock_reset.v \
+	rtl/boards/g2/g2_audio_clkgen.v \
+	rtl/boards/g2/panotune_g2_top.v
+
 .PHONY: help check-tools check-licenses smoke-sim smoke-synth smoke-bit smoke-prog \
         gateware-bin release test-all test-flash-tools \
         rv32-check fw-boot fw-audio fw-usb fw-net fw-modules test-m1-unit test-m1-boot test-m2-lpddr test-m2-boot \
@@ -118,6 +133,8 @@ LPDDR_SRCS     := \
         test-m14-unit test-m14-verilator test-m15-unit test-m15-verilator \
         test-m16-unit test-m16-verilator \
         test-m17-unit test-m17-verilator test-m18-rtl test-m19-unit test-m19-verilator \
+        test-g2-ddr2 test-g2-eth test-g2-ulpi test-g2-dvi test-g2-unit test-g2-verilator \
+        soc-g2-synth soc-g2-ngd soc-g2-bit soc-g2-prog \
         test-img-unit test-hid-unit test-host-san soc-synth soc-bit soc-prog clean
 
 help:
@@ -333,6 +350,7 @@ USB_FW_SRCS := \
 	fw/usb_app/usb_app_start.S \
 	fw/usb_app/usb_app.c \
 	fw/drivers/usb_isp1760.c \
+	fw/drivers/usb_ulpi.c \
 	fw/drivers/usb_msc.c \
 	fw/drivers/fat32.c \
 	fw/drivers/usb_hid.c \
@@ -402,6 +420,7 @@ NET_FW_COLD_SRCS := \
 	fw/drivers/wm8750.c \
 	fw/drivers/spi_flash.c \
 	fw/drivers/usb_isp1760.c \
+	fw/drivers/usb_ulpi.c \
 	fw/drivers/usb_msc.c \
 	fw/drivers/fat32.c \
 	fw/drivers/vfs.c \
@@ -800,10 +819,10 @@ test-hid-unit: $(BUILD_DIR)
 		-o $(BUILD_DIR)/test_hid_unit
 	$(HOST_SAN_ENV) $(BUILD_DIR)/test_hid_unit
 
-test-host-san: test-m3-codecs test-m5b-unit test-m6-unit test-m9-unit test-m10-unit test-m11-unit test-m12a-unit test-m12b-unit test-m12c-unit test-m13-unit test-m14-unit test-m15-unit test-m16-unit test-m17-unit test-m18-unit test-m19-unit test-img-unit test-hid-unit
+test-host-san: test-m3-codecs test-m5b-unit test-m6-unit test-m9-unit test-m10-unit test-m11-unit test-m12a-unit test-m12b-unit test-m12c-unit test-m13-unit test-m14-unit test-m15-unit test-m16-unit test-m17-unit test-m18-unit test-m19-unit test-g2-unit test-img-unit test-hid-unit
 
 test-m14-unit: $(BUILD_DIR)
-	gcc -std=gnu11 -O2 -Wall -Werror $(HOST_SAN_FLAGS) -DPMOD_HOST_TEST $(LFS_DEFS) -Ifw/kernel -Ifw/drivers -Ifw/third_party/littlefs \
+	gcc -std=gnu11 -O2 -Wall -Werror $(HOST_SAN_FLAGS) -DPMOD_HOST_TEST $(LFS_DEFS) -Ifw/kernel -Ifw/drivers -Ifw/third_party/littlefs -Ifw/boot \
 		tools/test_m14_unit.c fw/drivers/fat32.c fw/drivers/vfs.c $(LFS_SRCS) fw/kernel/playlist.c \
 		-o $(BUILD_DIR)/test_m14_unit
 	$(HOST_SAN_ENV) $(BUILD_DIR)/test_m14_unit
@@ -853,7 +872,7 @@ test-m17-unit: $(BUILD_DIR)
 	$(HOST_SAN_ENV) $(BUILD_DIR)/test_m17_unit
 
 test-m18-unit: $(BUILD_DIR)
-	gcc -std=gnu11 -O2 -Wall $(HOST_SAN_FLAGS) -DPMOD_HOST_TEST $(LFS_DEFS) -Ifw/kernel -Ifw/net -Ifw/drivers -Ifw/third_party/littlefs \
+	gcc -std=gnu11 -O2 -Wall $(HOST_SAN_FLAGS) -DPMOD_HOST_TEST $(LFS_DEFS) -Ifw/kernel -Ifw/net -Ifw/drivers -Ifw/third_party/littlefs -Ifw/boot \
 		-Ifw/third_party/mbedtls_compat/cfg -Ifw/third_party/mbedtls/include -Ifw/third_party/mbedtls/library $(MBED_DEFS) \
 		tools/test_m18_unit.c fw/modules/tls_pmod.c fw/modules/tls_hw_alt.c fw/modules/tls_compat.c \
 		$(MBED_HOT_SRCS) $(MBED_COLD_SRCS) fw/modules/icecast_pmod.c fw/drivers/fat32.c fw/drivers/vfs.c $(LFS_SRCS) fw/kernel/playlist.c \
@@ -1090,11 +1109,124 @@ test-all: check-licenses rv32-check test-host-san test-flash-tools \
           test-m9-verilator test-m10-verilator test-m11-verilator \
           test-m12a-verilator test-m12b-verilator test-m12c-verilator \
           test-m13-verilator test-m14-verilator test-m15-verilator test-m16-verilator test-m17-verilator \
-          test-m18-rtl test-m18-verilator test-m19-verilator
-	@echo "=== ALL PANOTUNE M0-M19 REGRESSION TESTS PASSED ==="
+          test-m18-rtl test-m18-verilator test-m19-verilator \
+          test-g2-ddr2 test-g2-eth test-g2-ulpi test-g2-dvi test-g2-verilator
+	@echo "=== ALL PANOTUNE M0-M20 REGRESSION TESTS PASSED ==="
 
 soc-prog:
 	$(OPENFPGALOADER) -c $(CABLE) $(BUILD_DIR)/panotune_top_jtag.bit
+
+# -----------------------------------------------------------------------------
+# Panologic G2 (XC6SLX150-2-FGG484, 128 MB DDR2, GMII, ULPI USB, CH7301C DVI)
+# -----------------------------------------------------------------------------
+test-g2-ddr2: $(BUILD_DIR)
+	$(IVERILOG) -g2012 -DSIMULATION -Wall -o $(BUILD_DIR)/tb_g2_ddr2.vvp \
+		rtl/mem/ddr2_phy_s6.v rtl/mem/ddr2_ctrl.v sim/ddr2_model.v sim/tb_ddr2_ctrl.v
+	$(VVP) $(BUILD_DIR)/tb_g2_ddr2.vvp
+
+test-g2-eth: $(BUILD_DIR)
+	$(IVERILOG) -g2012 -DSIMULATION -Wall -o $(BUILD_DIR)/tb_g2_eth.vvp \
+		rtl/net/eth_crc32.v rtl/net/eth_crc32_8b.v rtl/net/eth_mdio.v \
+		rtl/net/dp_bram_8x32.v rtl/net/eth_mac.v sim/tb_eth_gmii.v
+	$(VVP) $(BUILD_DIR)/tb_g2_eth.vvp
+
+test-g2-ulpi: $(BUILD_DIR)
+	$(IVERILOG) -g2012 -DSIMULATION -Wall -o $(BUILD_DIR)/tb_g2_ulpi.vvp \
+		rtl/usb/ulpi_usb_host.v sim/tb_ulpi_usb.v
+	$(VVP) $(BUILD_DIR)/tb_g2_ulpi.vvp
+
+test-g2-dvi: $(BUILD_DIR)
+	$(IVERILOG) -g2012 -DSIMULATION -Wall -o $(BUILD_DIR)/tb_g2_dvi.vvp \
+		rtl/vga/dvi_ch7301_tx.v sim/tb_dvi_ch7301.v
+	$(VVP) $(BUILD_DIR)/tb_g2_dvi.vvp
+
+test-g2-unit: $(BUILD_DIR)
+	gcc -std=gnu11 -O2 -Wall -Werror -Wno-nonnull-compare $(HOST_SAN_FLAGS) \
+		-DPANOTUNE_HOST_BOARD_HOOK -DCLOCK_HOST_TEST -DPMOD_HOST_TEST -DSPI_FLASH_HOST_MOCK $(LFS_DEFS) \
+		-Ifw/boot -Ifw/drivers -Ifw/kernel -Ifw/net -Ifw/third_party/littlefs \
+		tools/test_g2_unit.c fw/net/ota_mgr.c fw/net/clock_cron.c fw/drivers/spi_flash.c \
+		fw/drivers/fat32.c fw/drivers/vfs.c $(LFS_SRCS) fw/kernel/pmod_loader.c fw/kernel/pmod_usb_mgr.c \
+		-o $(BUILD_DIR)/test_g2_unit
+	$(HOST_SAN_ENV) $(BUILD_DIR)/test_g2_unit
+
+test-g2-verilator: fw-boot fw-net
+	$(call build_net_fw,net_app_g2_sim,$(BUILD_DIR)/net_g2_sim_objs,-DSIM_M5B_SELFTEST -DSIM_M15_USB -DSIM_M4_SELFTEST)
+	$(PYTHON) tools/pack_fw.py $(BUILD_DIR)/net_app_g2_sim.bin -o $(BUILD_DIR)/net_app_g2_sim.ptfw \
+		--g2 --factory-mac ca:fe:02 --flash-hex $(BUILD_DIR)/flash_sim_g2.hex
+	$(VERILATOR) --cc --exe --build -j 4 -Wall -Wno-fatal \
+		-DSIMULATION $(HAZARD3_INC) \
+		--top-module soc_g2_sim_top \
+		-GFLASH_INIT_HEX=\"build/flash_sim_g2.hex\" \
+		sim/verilator/soc_g2_sim_top.v $(SOC_RTL_SRCS) $(DDR2_SRCS) \
+		sim/ddr2_model.v sim/models/m25p80_model.v \
+		sim/verilator/tb_soc_g2.cpp \
+		--Mdir $(BUILD_DIR)/obj_g2 -o tb_soc_g2
+	$(BUILD_DIR)/obj_g2/tb_soc_g2
+
+soc-g2-synth: fw-boot
+	$(YOSYS) -q -l $(BUILD_DIR)/g2_synth.log -p "\
+		verilog_defines -DTARGET_XC6S -DHAZARD3_NO_ASSERTIONS -DHAZARD3_REGFILE_RAM_STYLE_DISTRIBUTED \
+		  -DGW_VER_MAJOR=8'd$(PT_VER_MAJOR) -DGW_VER_MINOR=8'd$(PT_VER_MINOR) \
+		  -DGW_VER_PATCH=8'd$(PT_VER_PATCH) -DGW_VER_FLAGS=8'd$(PT_GIT_DIRTY) \
+		  -DGW_GIT_REV=32'h$(PT_GIT_REV); \
+		read_verilog $(HAZARD3_INC) $(SOC_RTL_SRCS) $(DDR2_SRCS) $(G2_RTL_SRCS); \
+		synth_xilinx -family xc6s -ise -flatten -nowidelut -top panotune_g2_top; \
+		delete t:\$$scopeinfo; \
+		stat; \
+		setundef -zero t:RAMB16* t:RAMB8*; \
+		write_edif -pvector ang $(BUILD_DIR)/panotune_g2_top.edif"
+	$(PYTHON) tools/fix_xilinx_edif.py $(BUILD_DIR)/panotune_g2_top.edif
+	@grep -E "Number of cells:|RAMB|DSP48" $(BUILD_DIR)/g2_synth.log || true
+
+soc-g2-ngd: soc-g2-synth
+	set -e; source "$(ISE_SETTINGS)" >/dev/null 2>&1; \
+	cd $(BUILD_DIR) && \
+	ngdbuild -p $(G2_PART) -uc ../constraints/pano_g2.ucf panotune_g2_top.edif panotune_g2_top.ngd
+
+soc-g2-bit: soc-g2-ngd
+	set -e; source "$(ISE_SETTINGS)" >/dev/null 2>&1; \
+	cd $(BUILD_DIR) && \
+	map -p $(G2_PART) -pr b -ol high -xe n -mt 2 -w -o panotune_g2_top_map.ncd panotune_g2_top.ngd panotune_g2_top.pcf && \
+	par -ol high -xe n -mt 4 -w panotune_g2_top_map.ncd panotune_g2_top.ncd panotune_g2_top.pcf && \
+	trce -v 3 -s 2 -n 3 -fastpaths panotune_g2_top.ncd panotune_g2_top.pcf -o panotune_g2_top.twr && \
+	bitgen -w -g Binary:Yes -g StartupClk:Cclk -g ConfigRate:26 -g Compress panotune_g2_top.ncd panotune_g2_top.bit panotune_g2_top.pcf && \
+	$(PYTHON) ../tools/bit2bin.py panotune_g2_top.bit -o gateware_g2.bin && \
+	bitgen -w -g StartupClk:JtagClk panotune_g2_top.ncd panotune_g2_top_jtag.bit panotune_g2_top.pcf
+	@ls -lh $(BUILD_DIR)/panotune_g2_top.bit $(BUILD_DIR)/gateware_g2.bin $(BUILD_DIR)/panotune_g2_top_jtag.bit
+
+soc-g2-prog:
+	$(XC3SPROG) -c xpc $(BUILD_DIR)/panotune_g2_top_jtag.bit
+
+soc-g2c-synth: fw-boot
+	$(YOSYS) -q -l $(BUILD_DIR)/g2c_synth.log -p "\
+		verilog_defines -DTARGET_XC6S -DSYS_ID_G2C -DHAZARD3_NO_ASSERTIONS -DHAZARD3_REGFILE_RAM_STYLE_DISTRIBUTED \
+		  -DGW_VER_MAJOR=8'd$(PT_VER_MAJOR) -DGW_VER_MINOR=8'd$(PT_VER_MINOR) \
+		  -DGW_VER_PATCH=8'd$(PT_VER_PATCH) -DGW_VER_FLAGS=8'd$(PT_GIT_DIRTY) \
+		  -DGW_GIT_REV=32'h$(PT_GIT_REV); \
+		read_verilog $(HAZARD3_INC) $(SOC_RTL_SRCS) $(DDR2_SRCS) $(G2_RTL_SRCS); \
+		synth_xilinx -family xc6s -ise -flatten -nowidelut -top panotune_g2_top; \
+		delete t:\$$scopeinfo; \
+		stat; \
+		setundef -zero t:RAMB16* t:RAMB8*; \
+		write_edif -pvector ang $(BUILD_DIR)/panotune_g2c_top.edif"
+	$(PYTHON) tools/fix_xilinx_edif.py $(BUILD_DIR)/panotune_g2c_top.edif
+	@grep -E "Number of cells:|RAMB|DSP48" $(BUILD_DIR)/g2c_synth.log || true
+
+soc-g2c-ngd: soc-g2c-synth
+	set -e; source "$(ISE_SETTINGS)" >/dev/null 2>&1; \
+	cd $(BUILD_DIR) && \
+	ngdbuild -p $(G2C_PART) -uc ../constraints/pano_g2.ucf panotune_g2c_top.edif panotune_g2c_top.ngd
+
+soc-g2c-bit: soc-g2c-ngd
+	set -e; source "$(ISE_SETTINGS)" >/dev/null 2>&1; \
+	cd $(BUILD_DIR) && \
+	map -p $(G2C_PART) -pr b -ol high -xe n -mt 2 -w -o panotune_g2c_top_map.ncd panotune_g2c_top.ngd panotune_g2c_top.pcf && \
+	par -ol high -xe n -mt 4 -w panotune_g2c_top_map.ncd panotune_g2c_top.ncd panotune_g2c_top.pcf && \
+	trce -v 3 -s 3 -n 3 -fastpaths panotune_g2c_top.ncd panotune_g2c_top.pcf -o panotune_g2c_top.twr && \
+	bitgen -w -g Binary:Yes -g StartupClk:Cclk -g ConfigRate:26 -g Compress panotune_g2c_top.ncd panotune_g2c_top.bit panotune_g2c_top.pcf && \
+	$(PYTHON) ../tools/bit2bin.py panotune_g2c_top.bit -o gateware_g2c.bin && \
+	bitgen -w -g StartupClk:JtagClk panotune_g2c_top.ncd panotune_g2c_top_jtag.bit panotune_g2c_top.pcf
+	@ls -lh $(BUILD_DIR)/panotune_g2c_top.bit $(BUILD_DIR)/gateware_g2c.bin $(BUILD_DIR)/panotune_g2c_top_jtag.bit
 
 clean:
 	rm -rf $(BUILD_DIR) obj_dir

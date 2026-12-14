@@ -10,6 +10,7 @@
 #include "audio_dma.h"
 #include "spi_flash.h"
 #include "usb_isp1760.h"
+#include "usb_ulpi.h"
 #include "usb_msc.h"
 #include "fat32.h"
 #include "vfs.h"
@@ -181,6 +182,47 @@ static uint32_t ji32(char *dst, uint32_t pos, uint32_t max, int32_t v)
     return ju32(dst, pos, max, (uint32_t)v);
 }
 
+static uint64_t na_div_u64(uint64_t num, uint64_t den)
+{
+    if (den == 0u)
+        return 0u;
+    uint64_t q = 0u, r = 0u;
+    for (int i = 0; i < 64; i++) {
+        uint64_t bit = (num >> 63) & 1u;
+        num <<= 1;
+        r = (r << 1) | bit;
+        q <<= 1;
+        if (r >= den) {
+            r -= den;
+            q |= 1u;
+        }
+    }
+    return q;
+}
+
+static uint32_t ji64(char *dst, uint32_t pos, uint32_t max, int64_t v)
+{
+    char tmp[24];
+    int n = 0;
+    uint64_t uv;
+    if (v < 0) {
+        if (pos + 1u < max) dst[pos++] = '-';
+        uv = (uint64_t)(-(v + 1)) + 1ULL;
+    } else {
+        uv = (uint64_t)v;
+    }
+    if (uv == 0u) tmp[n++] = '0';
+    while (uv > 0u && n < 24) {
+        uint64_t q = na_div_u64(uv, 10u);
+        tmp[n++] = (char)('0' + (int)(uv - q * 10u));
+        uv = q;
+    }
+    while (n > 0 && pos + 1u < max)
+        dst[pos++] = tmp[--n];
+    dst[pos] = 0;
+    return pos;
+}
+
 static uint32_t jip(char *dst, uint32_t pos, uint32_t max, uint32_t ip)
 {
     for (int s = 24; s >= 0; s -= 8) {
@@ -271,13 +313,13 @@ static int parse_u32_str(const char *s, uint32_t *out, int force_hex)
 static int flash_slot_bounds(const char *slot, uint32_t *off_out, uint32_t *max_out)
 {
     if (str_eq(slot, "gateware")) {
-        *off_out = GATEWARE_FLASH_OFFSET;
-        *max_out = GATEWARE_MAX_SLOT;
+        *off_out = gateware_flash_offset();
+        *max_out = gateware_max_slot();
         return 0;
     }
     if (str_eq(slot, "app")) {
-        *off_out = PTFW_FLASH_OFFSET;
-        *max_out = PTFW_MAX_SLOT;
+        *off_out = ptfw_flash_offset();
+        *max_out = ptfw_max_slot();
         return 0;
     }
     return -1;
@@ -458,12 +500,19 @@ static int spi_vfs_erase_cb(void *ctx, uint32_t off)
     return spi_flash_region_erase_4k(off);
 }
 
+static int spi_vfs_sync_cb(void *ctx)
+{
+    (void)ctx;
+    return spi_flash_region_sync();
+}
+
 static const vfs_spi_ops_t g_spi_vfs_ops = {
     .rdid     = spi_vfs_rdid_cb,
     .rdsr     = spi_vfs_rdsr_cb,
     .read     = spi_vfs_read_cb,
     .prog     = spi_vfs_prog_cb,
     .erase_4k = spi_vfs_erase_cb,
+    .sync     = spi_vfs_sync_cb,
     .ctx      = 0
 };
 
@@ -475,16 +524,90 @@ static void usb_mount_storage_and_hid(void)
     memset(&g_fs, 0, sizeof(g_fs));
     memset(&g_hid, 0, sizeof(g_hid));
 
-    if (g_usb.msc_idx >= 0) {
-        if (usb_msc_init(&g_msc, &g_usb.devs[g_usb.msc_idx]) == 0) {
-            if (fat32_mount(&g_fs, fat_read_msc, &g_msc) == 0) {
+    g_usb.msc_idx = -1;
+    for (uint8_t di = 0u; di < g_usb.dev_count && di < USB_MAX_DEVS; di++) {
+        usb_device_t *dev = &g_usb.devs[di];
+        if (!dev->has_msc)
+            continue;
+        int mrc = usb_msc_init(&g_msc, dev);
+        if (mrc == 0) {
+            char mline[64];
+            uint32_t mp = jstr(mline, 0u, sizeof(mline), "USB MSC OK a=");
+            mp = ji32(mline, mp, sizeof(mline), (int32_t)dev->addr);
+            mp = jstr(mline, mp, sizeof(mline), " blks=");
+            mp = ju32(mline, mp, sizeof(mline), g_msc.block_count);
+            mp = jstr(mline, mp, sizeof(mline), " v=");
+            mp = jstr(mline, mp, sizeof(mline), g_msc.vendor);
+            (void)jstr(mline, mp, sizeof(mline), "\n");
+            app_log(mline);
+
+            int frc = fat32_mount(&g_fs, fat_read_msc, &g_msc);
+            if (frc == 0) {
                 fat32_set_write_fn(&g_fs, fat_write_msc);
+                g_usb.msc_idx = (int8_t)di;
                 app_log("USB FAT32 MOUNT OK\n");
-            } else {
-                app_log("USB FAT32 MOUNT FAIL\n");
+                break;
             }
+            uint8_t sec[512];
+            int r0 = fat_read_msc(&g_msc, 0u, 1u, sec);
+            char fline[160];
+            uint32_t fp = jstr(fline, 0u, sizeof(fline), "USB FAT32 FAIL rc=");
+            fp = ji32(fline, fp, sizeof(fline), (int32_t)frc);
+            fp = jstr(fline, fp, sizeof(fline), " r0=");
+            fp = ji32(fline, fp, sizeof(fline), (int32_t)r0);
+            if (r0 == 0) {
+                uint32_t s03 = ((uint32_t)sec[0] << 24) | ((uint32_t)sec[1] << 16) |
+                               ((uint32_t)sec[2] << 8)  | (uint32_t)sec[3];
+                uint32_t lba0 = (uint32_t)sec[454] | ((uint32_t)sec[455] << 8) |
+                                ((uint32_t)sec[456] << 16) | ((uint32_t)sec[457] << 24);
+                uint32_t sig = ((uint32_t)sec[510] << 8) | (uint32_t)sec[511];
+                fp = jstr(fline, fp, sizeof(fline), " sec=");
+                fp = jhex(fline, fp, sizeof(fline), s03, 8);
+                fp = jstr(fline, fp, sizeof(fline), " pt0=");
+                fp = jhex(fline, fp, sizeof(fline), sec[450], 2);
+                fp = jstr(fline, fp, sizeof(fline), " lba0=");
+                fp = jhex(fline, fp, sizeof(fline), lba0, 8);
+                fp = jstr(fline, fp, sizeof(fline), " sig=");
+                fp = jhex(fline, fp, sizeof(fline), sig, 4);
+            } else {
+                ulpi_err_info_t ue;
+                usb_ulpi_get_last_err(&ue);
+                fp = jstr(fline, fp, sizeof(fline), " stg=");
+                fp = ji32(fline, fp, sizeof(fline), (int32_t)g_msc.dbg_stage);
+                fp = jstr(fline, fp, sizeof(fline), " drc=");
+                fp = ji32(fline, fp, sizeof(fline), g_msc.dbg_rc);
+                fp = jstr(fline, fp, sizeof(fline), " done=");
+                fp = ji32(fline, fp, sizeof(fline), (int32_t)ue.done);
+                fp = jstr(fline, fp, sizeof(fline), " tmo=");
+                fp = ji32(fline, fp, sizeof(fline), (int32_t)ue.tmo_cnt);
+                fp = jstr(fline, fp, sizeof(fline), " crc=");
+                fp = ji32(fline, fp, sizeof(fline), (int32_t)ue.crc_cnt);
+                fp = jstr(fline, fp, sizeof(fline), " nak=");
+                fp = ji32(fline, fp, sizeof(fline), (int32_t)ue.nak_cnt);
+                fp = jstr(fline, fp, sizeof(fline), " dte=");
+                fp = ji32(fline, fp, sizeof(fline), (int32_t)ue.dte_cnt);
+                fp = jstr(fline, fp, sizeof(fline), " gp=");
+                fp = jhex(fline, fp, sizeof(fline), ue.got_pid, 1);
+                fp = jstr(fline, fp, sizeof(fline), " dt=");
+                fp = ji32(fline, fp, sizeof(fline), (int32_t)ue.exp_dt);
+                fp = jstr(fline, fp, sizeof(fline), " st=");
+                fp = jhex(fline, fp, sizeof(fline), ue.stat, 8);
+                fp = jstr(fline, fp, sizeof(fline), " phy=");
+                fp = jhex(fline, fp, sizeof(fline), ue.phy, 8);
+            }
+            (void)jstr(fline, fp, sizeof(fline), "\n");
+            app_log(fline);
+            memset(&g_fs, 0, sizeof(g_fs));
+            memset(&g_msc, 0, sizeof(g_msc));
         } else {
-            app_log("USB MSC INIT FAIL\n");
+            char line[48];
+            uint32_t p = jstr(line, 0u, sizeof(line), "USB MSC INIT FAIL a=");
+            p = ji32(line, p, sizeof(line), (int32_t)dev->addr);
+            p = jstr(line, p, sizeof(line), " rc=");
+            p = ji32(line, p, sizeof(line), (int32_t)mrc);
+            (void)jstr(line, p, sizeof(line), "\n");
+            app_log(line);
+            memset(&g_msc, 0, sizeof(g_msc));
         }
     }
     vfs_refresh_active(&g_vfs);
@@ -499,7 +622,8 @@ static void usb_bringup(int full_init)
     if (full_init || !g_usb_inited) {
         int rc = usb_host_init(&g_usb, app_log);
         uint16_t id16 = (uint16_t)(g_usb.chip_id & 0xFFFFu);
-        g_usb_inited = (rc >= 0 || id16 == 0x1760u || id16 == 0x1761u);
+        g_usb_inited = (rc >= 0 || id16 == 0x1760u || id16 == 0x1761u ||
+                        g_usb.chip_id == ULPI_ID_MAGIC);
     } else {
         (void)usb_scan_bus(&g_usb);
     }
@@ -710,6 +834,27 @@ static void fill_cfg_common(panotune_cfg_t *nc)
     (void)jstr(nc->ota_url, 0u, sizeof(nc->ota_url), os->manifest_url);
 }
 
+static int      g_ptcf_defer_dirty  = 0;
+static uint32_t g_ptcf_defer_due_ms = 0u;
+
+static void flush_deferred_ptcf_save(void)
+{
+    if (g_ptcf_defer_dirty) {
+        g_ptcf_defer_dirty = 0;
+        (void)ptcf_save_async_start(&g_cfg);
+    }
+    (void)ptcf_save_async_flush();
+}
+
+static void spi_flash_audio_yield(void)
+{
+    if (g_fl_active)
+        return;
+    stream_pump();
+    if (g_usb_playing && !g_usb_file.is_lfs)
+        (void)usb_stream_pump();
+}
+
 static const char *k_device_get_name(void)
 {
     return g_dev_name_eff;
@@ -817,6 +962,36 @@ static int get_diag_cpu_json(char *out, uint32_t max_len)
     p = j_cpu_arr(out, p, max_len, g_cpu_hist_tot, start, cnt);
     p = jstr(out, p, max_len, ",\"audio\":");
     p = j_cpu_arr(out, p, max_len, g_cpu_hist_aud, start, cnt);
+    return (int)jstr(out, p, max_len, "}");
+}
+
+static int get_diag_sync_json(char *out, uint32_t max_len)
+{
+    stream_sync_diag_t sd;
+    stream_get_sync_diag(&sd);
+    uint32_t scnt = REG_AUD_SLIP_COUNT;
+    uint32_t p = jstr(out, 0u, max_len, "{\"ok\":true,\"rate\":");
+    p = ju32(out, p, max_len, stream_get_rate());
+    p = jstr(out, p, max_len, ",\"codec\":\"");      p = jstr(out, p, max_len, stream_codec_name());
+    p = jstr(out, p, max_len, "\",\"state\":\"");    p = jstr(out, p, max_len, stream_state_name());
+    p = jstr(out, p, max_len, "\",\"dma_frames\":"); p = ju32(out, p, max_len, stream_get_dma_fill() >> 2);
+    p = jstr(out, p, max_len, ",\"cdc_frames\":");  p = ju32(out, p, max_len, audio_dma_fifo_level());
+    p = jstr(out, p, max_len, ",\"in_frames\":");   p = ju32(out, p, max_len, stream_get_in_frames());
+    p = jstr(out, p, max_len, ",\"pad_frames\":");  p = ju32(out, p, max_len, stream_get_pad_frames());
+    p = jstr(out, p, max_len, ",\"drop_frames\":"); p = ju32(out, p, max_len, stream_get_drop_frames());
+    p = jstr(out, p, max_len, ",\"hw_pipe_frames\":"); p = ju32(out, p, max_len, stream_get_hw_pipe_frames());
+    p = jstr(out, p, max_len, ",\"pipe_frames\":"); p = ju32(out, p, max_len, stream_get_pipeline_frames());
+    p = jstr(out, p, max_len, ",\"slip_dup\":");    p = ju32(out, p, max_len, scnt >> 16);
+    p = jstr(out, p, max_len, ",\"slip_drop\":");   p = ju32(out, p, max_len, scnt & 0xFFFFu);
+    p = jstr(out, p, max_len, ",\"underruns\":");   p = ju32(out, p, max_len, REG_AUD_UNDERRUNS);
+    p = jstr(out, p, max_len, ",\"kalman_cnt\":");  p = ji32(out, p, max_len, sd.kalman_cnt);
+    p = jstr(out, p, max_len, ",\"offset_us\":");   p = ji64(out, p, max_len, sd.offset_us);
+    p = jstr(out, p, max_len, ",\"drift_ppm_x10\":"); p = ji32(out, p, max_len, sd.drift_ppm_x10);
+    p = jstr(out, p, max_len, ",\"min_rtt_us\":");  p = ji32(out, p, max_len, sd.min_rtt_us);
+    p = jstr(out, p, max_len, ",\"phase_err_us\":"); p = ji32(out, p, max_len, sd.phase_err_us);
+    p = jstr(out, p, max_len, ",\"sync_state\":");  p = ji32(out, p, max_len, sd.sync_state);
+    p = jstr(out, p, max_len, ",\"resyncs\":");     p = ju32(out, p, max_len, sd.resyncs);
+    p = jstr(out, p, max_len, ",\"buffer_capacity\":"); p = ju32(out, p, max_len, sd.buf_cap);
     return (int)jstr(out, p, max_len, "}");
 }
 
@@ -1434,6 +1609,10 @@ static void init_pmod_net_api(void)
     ext.stream_sync_adjust         = stream_sync_adjust;
     ext.stream_get_pipeline_frames = stream_get_pipeline_frames;
     ext.audio_dma_fifo_level       = audio_dma_fifo_level;
+    ext.stream_prepare_audio       = stream_prepare_audio;
+    ext.stream_tag_timestamp       = stream_tag_timestamp;
+    ext.stream_get_sync_anchor     = stream_get_sync_anchor;
+    ext.stream_report_sync_diag    = stream_report_sync_diag;
     pmod_mgr_set_net_api(&g_pmod, &ext);
 }
 
@@ -1591,7 +1770,19 @@ static int eth_phy_link_up(void)
     uint16_t bmsr = eth_mdio_read_reg((uint32_t)g_eth_phy_addr, 1u);
     if (bmsr == 0xFFFFu)
         return net_is_ready();
-    return (bmsr & (1u << 2)) ? 1 : 0;
+    int up = (bmsr & (1u << 2)) ? 1 : 0;
+    if (up && BOARD_IS_G2()) {
+        if (eth_mdio_read_reg((uint32_t)g_eth_phy_addr, 2u) == 0x0141u) {
+            uint16_t ssr = eth_mdio_read_reg((uint32_t)g_eth_phy_addr, 17u);
+            uint32_t ctrl = REG_ETH_CTRL;
+            if (((ssr >> 14) & 3u) == 2u)
+                ctrl |= ETH_CTRL_GMII;
+            else
+                ctrl &= ~ETH_CTRL_GMII;
+            REG_ETH_CTRL = ctrl;
+        }
+    }
+    return up;
 }
 
 #ifdef SIM_M17_FAST_BANNER
@@ -1689,6 +1880,27 @@ static int get_vga_json(char *out, uint32_t max_len)
     p = jstr(out, p, max_len, vga_vu_theme_name(vga_get_vu_theme()));
     p = jstr(out, p, max_len, "\",\"vu_hue\":");
     p = ji32(out, p, max_len, (int32_t)vga_get_vu_hue());
+    if (BOARD_IS_G2()) {
+        uint8_t lines = 0u, d0 = 0u, d1 = 0u, vid = 0u, did = 0u, pm = 0u, dc = 0u, tpcp = 0u;
+        vga_get_ch7301_diag(&lines, &d0, &vid, &did, &pm, &dc, &tpcp, &d1);
+        p = jstr(out, p, max_len, ",\"ch7301\":{\"lines\":");
+        p = ji32(out, p, max_len, (int32_t)lines);
+        p = jstr(out, p, max_len, ",\"dvi0_ok\":");
+        p = jstr(out, p, max_len, d0 ? "true" : "false");
+        p = jstr(out, p, max_len, ",\"dvi1_ok\":");
+        p = jstr(out, p, max_len, d1 ? "true" : "false");
+        p = jstr(out, p, max_len, ",\"vid\":");
+        p = ji32(out, p, max_len, (int32_t)vid);
+        p = jstr(out, p, max_len, ",\"did\":");
+        p = ji32(out, p, max_len, (int32_t)did);
+        p = jstr(out, p, max_len, ",\"pm\":");
+        p = ji32(out, p, max_len, (int32_t)pm);
+        p = jstr(out, p, max_len, ",\"dc\":");
+        p = ji32(out, p, max_len, (int32_t)dc);
+        p = jstr(out, p, max_len, ",\"tpcp\":");
+        p = ji32(out, p, max_len, (int32_t)tpcp);
+        p = jstr(out, p, max_len, "}");
+    }
     return (int)jstr(out, p, max_len, "}");
 }
 
@@ -1799,12 +2011,15 @@ static int get_raw_handler(const char *path, const char *query,
             parse_u32_str(off_s, &off, 0) != 0 ||
             parse_u32_str(len_s, &rd_len, 0) != 0)
             return 0;
-        if (off >= 0x100000u || rd_len == 0u || rd_len > (uint32_t)sizeof(g_fl_rd_buf) ||
-            rd_len > (0x100000u - off))
-            return 0;
         (void)spi_flash_wakeup();
         uint32_t rdid = spi_flash_rdid();
         if (rdid == 0u || rdid == 0xFFFFFFu)
+            return 0;
+        uint32_t fbytes = spi_flash_detect_bytes(rdid);
+        if (fbytes < 0x100000u)
+            fbytes = 0x100000u;
+        if (off >= fbytes || rd_len == 0u || rd_len > (uint32_t)sizeof(g_fl_rd_buf) ||
+            rd_len > (fbytes - off))
             return 0;
         spi_flash_read(off, g_fl_rd_buf, rd_len);
         *data_out  = g_fl_rd_buf;
@@ -2018,6 +2233,7 @@ static int ota_save_cfg_gw_pending_cb(int pending, uint32_t prev_rev)
     fill_cfg_common(&nc);
     nc.ota_gw_reboot_pending = pending ? 1u : 0u;
     nc.ota_gw_prev_rev       = prev_rev;
+    g_ptcf_defer_dirty = 0;
     int rc = ptcf_save(&nc, 0);
     if (rc == 0 && ptcf_load(&g_cfg) == 0)
         g_cfg_valid = 1;
@@ -2523,6 +2739,7 @@ static int handle_api(const char *method, const char *path, const char *query,
 
         panotune_cfg_t nc;
         fill_cfg_common(&nc);
+        g_ptcf_defer_dirty = 0;
         int rc = ptcf_save(&nc, 0);
         if (rc == 0 && ptcf_load(&g_cfg) == 0)
             g_cfg_valid = 1;
@@ -2585,6 +2802,8 @@ static int handle_api(const char *method, const char *path, const char *query,
             nc.static_gw = ipv;
         else
             nc.static_gw = 0u;
+        if (!dry)
+            g_ptcf_defer_dirty = 0;
         int rc = ptcf_save(&nc, dry);
         if (rc != 0) {
             *status_code_out = 400;
@@ -2687,10 +2906,10 @@ static int handle_api(const char *method, const char *path, const char *query,
         if ((has_vm || has_vs || has_vt || has_vh || has_ut) && save_v != 0) {
             panotune_cfg_t nc;
             fill_cfg_common(&nc);
-            if (ptcf_save(&nc, 0) == 0) {
-                g_cfg       = nc;
-                g_cfg_valid = 1;
-            }
+            g_cfg               = nc;
+            g_cfg_valid         = 1;
+            g_ptcf_defer_dirty  = 1;
+            g_ptcf_defer_due_ms = net_now_ms() + 1500u;
         }
         sync_vga_led_palette_now();
         update_vga_display(net_now_ms());
@@ -2740,6 +2959,9 @@ static int handle_api(const char *method, const char *path, const char *query,
 
     if (str_eq(method, "GET") && str_eq(path, "/api/diag/cpu"))
         return get_diag_cpu_json(json_out, max_json);
+
+    if (str_eq(method, "GET") && str_eq(path, "/api/diag/sync"))
+        return get_diag_sync_json(json_out, max_json);
 
     if (str_eq(method, "GET") && str_eq(path, "/api/lightshow"))
         return get_lightshow_json(json_out, max_json, -1);
@@ -2807,6 +3029,7 @@ static int handle_api(const char *method, const char *path, const char *query,
         if (http_json_get_int(jb, "save", &v) == 0 && v != 0) {
             panotune_cfg_t nc;
             fill_cfg_common(&nc);
+            g_ptcf_defer_dirty = 0;
             int rc = ptcf_save(&nc, 0);
             if (rc != 0) {
                 *status_code_out = 400;
@@ -3070,7 +3293,7 @@ static int handle_api(const char *method, const char *path, const char *query,
         if (g_vfs.spi_mounted)
             (void)vfs_spi_stats(&g_vfs, &sp_tot, &sp_used, &sp_free);
         else if (g_vfs.spi_present)
-            sp_tot = VFS_SPIFS_SIZE;
+            sp_tot = g_vfs.spifs_size ? g_vfs.spifs_size : (BOARD_IS_G2C() ? VFS_SPIFS_G2C_SIZE : (BOARD_IS_G2() ? VFS_SPIFS_G2_SIZE : VFS_SPIFS_SIZE));
         uint32_t gw_ver = REG_GW_VERSION;
         uint32_t gw_git = REG_GW_GIT_REV;
         uint32_t gw_maj = (gw_ver >> 24) & 0xFFu;
@@ -3078,7 +3301,9 @@ static int handle_api(const char *method, const char *path, const char *query,
         uint32_t gw_pat = (gw_ver >> 8) & 0xFFu;
         uint32_t gw_drt = (gw_ver & 1u);
         uint32_t p = 0u;
-        p = jstr(json_out, p, max_json, "{\"ok\":true,\"proto\":\"panotune-flash-v1\",\"rdid\":\"");
+        p = jstr(json_out, p, max_json, "{\"ok\":true,\"proto\":\"panotune-flash-v1\",\"board\":\"");
+        p = jstr(json_out, p, max_json, BOARD_IS_G2C() ? "panologic-g2-c" : (BOARD_IS_G2() ? "panologic-g2" : "panologic-g1"));
+        p = jstr(json_out, p, max_json, "\",\"rdid\":\"");
         p = jhex(json_out, p, max_json, rdid, 6);
         p = jstr(json_out, p, max_json, "\",\"rdsr\":");
         p = ji32(json_out, p, max_json, (int32_t)rdsr);
@@ -3092,6 +3317,16 @@ static int handle_api(const char *method, const char *path, const char *query,
         p = jstr(json_out, p, max_json, g_vfs.spi_mounted ? "true" : "false");
         p = jstr(json_out, p, max_json, ",\"spifs_total\":");
         p = ji32(json_out, p, max_json, (int32_t)sp_tot);
+        p = jstr(json_out, p, max_json, ",\"spifs_offset\":");
+        p = ju32(json_out, p, max_json, g_vfs.spifs_offset ? g_vfs.spifs_offset : (BOARD_IS_G2C() ? VFS_SPIFS_G2C_OFFSET : (BOARD_IS_G2() ? VFS_SPIFS_G2_OFFSET : VFS_SPIFS_OFFSET)));
+        p = jstr(json_out, p, max_json, ",\"spifs_block_size\":");
+        p = ju32(json_out, p, max_json, g_vfs.spifs_block_size ? g_vfs.spifs_block_size : VFS_SPIFS_BLOCK_SIZE);
+        p = jstr(json_out, p, max_json, ",\"golden_protected\":");
+        p = jstr(json_out, p, max_json, BOARD_IS_G2() ? "true" : "false");
+        p = jstr(json_out, p, max_json, ",\"golden_end\":");
+        p = ju32(json_out, p, max_json, BOARD_IS_G2C() ? (G2C_GATEWARE_FLASH_OFFSET - 1u) : (BOARD_IS_G2() ? (G2_GATEWARE_FLASH_OFFSET - 1u) : 0u));
+        p = jstr(json_out, p, max_json, ",\"ldr_settings_off\":");
+        p = ju32(json_out, p, max_json, BOARD_IS_G2C() ? G2C_LDR_SETTINGS_OFFSET : (BOARD_IS_G2() ? G2_LDR_SETTINGS_OFFSET : 0u));
         p = jstr(json_out, p, max_json, ",\"spifs_used\":");
         p = ji32(json_out, p, max_json, (int32_t)sp_used);
         p = jstr(json_out, p, max_json, ",\"spifs_free\":");
@@ -3118,15 +3353,19 @@ static int handle_api(const char *method, const char *path, const char *query,
         p = jstr(json_out, p, max_json, PT_FW_GIT_REV);
         p = jstr(json_out, p, max_json, "\",\"fw_dirty\":");
         p = ji32(json_out, p, max_json, (int32_t)(PT_FW_GIT_DIRTY ? 1 : 0));
-        p = jstr(json_out, p, max_json, ",\"slots\":{\"gateware\":{\"off\":0,\"max\":");
-        p = ji32(json_out, p, max_json, (int32_t)GATEWARE_MAX_SLOT);
-        p = jstr(json_out, p, max_json, "},\"app\":{\"off\":");
-        p = ji32(json_out, p, max_json, (int32_t)PTFW_FLASH_OFFSET);
+        p = jstr(json_out, p, max_json, ",\"slots\":{\"gateware\":{\"off\":");
+        p = ji32(json_out, p, max_json, (int32_t)gateware_flash_offset());
         p = jstr(json_out, p, max_json, ",\"max\":");
-        p = ji32(json_out, p, max_json, (int32_t)PTFW_MAX_SLOT);
+        p = ji32(json_out, p, max_json, (int32_t)gateware_max_slot());
+        p = jstr(json_out, p, max_json, "},\"app\":{\"off\":");
+        p = ji32(json_out, p, max_json, (int32_t)ptfw_flash_offset());
+        p = jstr(json_out, p, max_json, ",\"max\":");
+        p = ji32(json_out, p, max_json, (int32_t)ptfw_max_slot());
         p = jstr(json_out, p, max_json, "},\"config\":{\"off\":");
-        p = ji32(json_out, p, max_json, (int32_t)PTCF_FLASH_OFFSET);
-        p = jstr(json_out, p, max_json, ",\"max\":65536}}}");
+        p = ji32(json_out, p, max_json, (int32_t)ptcf_flash_offset());
+        p = jstr(json_out, p, max_json, ",\"max\":");
+        p = ji32(json_out, p, max_json, (int32_t)flash_sector_size());
+        p = jstr(json_out, p, max_json, "}}}");
         return (int)p;
     }
 
@@ -3280,6 +3519,7 @@ static int handle_api(const char *method, const char *path, const char *query,
         }
         if (g_usb_playing && g_usb_file.open && g_usb_file.is_lfs)
             stop_active_streams();
+        spi_flash_region_reset_cache();
         int rc = vfs_spi_format(&g_vfs);
         if (rc != 0) {
             *status_code_out = 500;
@@ -3397,7 +3637,7 @@ static int handle_api(const char *method, const char *path, const char *query,
         p = jstr(json_out, p, max_json, ",\"crc32\":\"");
         p = jhex(json_out, p, max_json, g_fl_crc, 8);
         p = jstr(json_out, p, max_json, "\",\"verified\":true,\"reboot_required\":true,\"power_cycle_required\":");
-        p = jstr(json_out, p, max_json, (g_fl_off == GATEWARE_FLASH_OFFSET) ? "true" : "false");
+        p = jstr(json_out, p, max_json, (g_fl_off == gateware_flash_offset()) ? "true" : "false");
         return (int)jstr(json_out, p, max_json, "}");
     }
 
@@ -3440,6 +3680,7 @@ static int handle_api(const char *method, const char *path, const char *query,
 
         panotune_cfg_t nc;
         fill_cfg_common(&nc);
+        g_ptcf_defer_dirty = 0;
         int rc = ptcf_save(&nc, 0);
         if (rc == 0 && ptcf_load(&g_cfg) == 0)
             g_cfg_valid = 1;
@@ -3592,6 +3833,7 @@ static int handle_api(const char *method, const char *path, const char *query,
                           cur->gw_reboot_pending, cur->gw_prev_rev);
         panotune_cfg_t nc;
         fill_cfg_common(&nc);
+        g_ptcf_defer_dirty = 0;
         int rc = ptcf_save(&nc, 0);
         if (rc == 0 && ptcf_load(&g_cfg) == 0)
             g_cfg_valid = 1;
@@ -3671,6 +3913,13 @@ static int console_ls_cb(const vfs_dirent_t *ent, void *user)
     return (lc->pos + 48u >= lc->max) ? 1 : 0;
 }
 
+static console_ls_ctx_t g_diag_ctx;
+static void console_diag_log(const char *s)
+{
+    if (g_diag_ctx.buf)
+        g_diag_ctx.pos = jstr(g_diag_ctx.buf, g_diag_ctx.pos, g_diag_ctx.max, s);
+}
+
 static void on_udp_ctrl(uint32_t src_ip, uint16_t src_port,
                         const uint8_t *data, uint32_t len, void *ctx)
 {
@@ -3711,6 +3960,7 @@ static void on_udp_ctrl(uint32_t src_ip, uint16_t src_port,
             memcpy(cbuf, data + 16, clen);
             cbuf[clen] = 0;
             if (str_eq(cbuf, "reboot")) {
+                flush_deferred_ptcf_save();
                 REG_SOFT_RESET = 0x52535401u;
                 return;
             }
@@ -3786,6 +4036,38 @@ static void on_udp_ctrl(uint32_t src_ip, uint16_t src_port,
                 usb_bringup(0);
                 tpay = jstr((char *)(rsp + 16), 0u, sizeof(rsp) - 16u,
                             vfs_is_mounted(&g_vfs) ? "USB RESCAN OK (mounted)\n" : "USB RESCAN DONE (not mounted)\n");
+            } else if (str_eq(cbuf, "usb reinit")) {
+                if (g_usb_playing) stop_active_streams();
+                usb_bringup(1);
+                tpay = jstr((char *)(rsp + 16), 0u, sizeof(rsp) - 16u,
+                            vfs_is_mounted(&g_vfs) ? "USB REINIT OK (mounted)\n" : "USB REINIT DONE (not mounted)\n");
+            } else if (str_eq(cbuf, "usb diag")) {
+                if (REG_ULPI_ID == ULPI_ID_MAGIC) {
+                    g_diag_ctx.buf = (char *)(rsp + 16);
+                    g_diag_ctx.pos = 0u;
+                    g_diag_ctx.max = sizeof(rsp) - 16u;
+                    usb_ulpi_diag(console_diag_log);
+                    tpay = g_diag_ctx.pos;
+                    g_diag_ctx.buf = 0;
+                } else {
+                    tpay = jstr((char *)(rsp + 16), 0u, sizeof(rsp) - 16u, "Not ULPI G2\n");
+                }
+            } else if (str_eq(cbuf, "usb trace")) {
+                if (REG_ULPI_ID == ULPI_ID_MAGIC) {
+                    if (g_usb_playing) stop_active_streams();
+                    g_diag_ctx.buf = (char *)(rsp + 16);
+                    g_diag_ctx.pos = 0u;
+                    g_diag_ctx.max = sizeof(rsp) - 16u;
+                    (void)usb_ulpi_host_init(&g_usb, console_diag_log);
+                    g_usb_inited = 1;
+                    tpay = g_diag_ctx.pos;
+                    g_diag_ctx.buf = 0;
+                } else {
+                    tpay = jstr((char *)(rsp + 16), 0u, sizeof(rsp) - 16u, "Not ULPI G2\n");
+                }
+            } else if (str_eq(cbuf, "usb bootlog")) {
+                const char *bl = usb_ulpi_get_boot_log();
+                tpay = jstr((char *)(rsp + 16), 0u, sizeof(rsp) - 16u, (bl && bl[0]) ? bl : "(empty)\n");
             } else if (str_eq(cbuf, "usb ls") || str_starts(cbuf, "usb ls ")) {
                 const char *lpath = str_eq(cbuf, "usb ls") ? "/" : (cbuf + 7);
                 if (!vfs_is_mounted(&g_vfs)) {
@@ -4232,8 +4514,25 @@ void app_main(void)
 
     (void)spi_flash_wakeup();
     g_cfg_valid = (ptcf_load(&g_cfg) == 0);
+    if (!g_cfg_valid && BOARD_IS_G2C()) {
+        uint8_t fac[3];
+        spi_flash_read(G2C_FACTORY_MAC_OFFSET_A, fac, 3u);
+        if ((fac[0] | fac[1] | fac[2]) == 0u || (fac[0] & fac[1] & fac[2]) == 0xFFu)
+            spi_flash_read(G2C_FACTORY_MAC_OFFSET_B, fac, 3u);
+        if ((fac[0] | fac[1] | fac[2]) != 0u && (fac[0] & fac[1] & fac[2]) != 0xFFu) {
+            mac[0] = 0x00u; mac[1] = 0x1Cu; mac[2] = 0x02u;
+            mac[3] = fac[0]; mac[4] = fac[1]; mac[5] = fac[2];
+        }
+    } else if (!g_cfg_valid && BOARD_IS_G2()) {
+        uint8_t fac[3];
+        spi_flash_read(G2_FACTORY_MAC_OFFSET, fac, 3u);
+        if ((fac[0] | fac[1] | fac[2]) != 0u && (fac[0] & fac[1] & fac[2]) != 0xFFu) {
+            mac[0] = 0x00u; mac[1] = 0x1Cu; mac[2] = 0x02u;
+            mac[3] = fac[0]; mac[4] = fac[1]; mac[5] = fac[2];
+        }
+    }
     if (vfs_spi_init(&g_vfs, &g_spi_vfs_ops) == 0 && g_vfs.spi_mounted)
-        app_log("SPIFS MOUNT OK (3 MB)\n");
+        app_log(BOARD_IS_G2C() ? "SPIFS MOUNT OK (1.125 MB)\n" : (BOARD_IS_G2() ? "SPIFS MOUNT OK (6.25 MB)\n" : "SPIFS MOUNT OK (3 MB)\n"));
     else if (!g_vfs.spi_present)
         app_log("SPIFS SKIP (1 MB flash)\n");
     else
@@ -4314,6 +4613,10 @@ void app_main(void)
         }
     }
 
+    if (BOARD_IS_G2()) {
+        eth_phy_detect();
+        (void)eth_phy_link_up();
+    }
     net_init(mac, ip, mask, gw, gw);
     net_mdns_set_identity(g_host_eff, g_dev_name_eff);
     (void)net_udp_bind(5054u, on_udp_ctrl, 0);
@@ -4352,9 +4655,12 @@ void app_main(void)
             vga_reblit_art_sync();
     }
 
+    spi_flash_set_yield_fn(spi_flash_audio_yield);
+
     int announced_ip = 0;
     uint32_t next_vu_ms = net_now_ms();
     uint32_t next_led_ms = next_vu_ms;
+    uint32_t next_ptcf_ms = next_vu_ms;
     uint32_t cpu_win_t0 = REG_TIME_US_LO;
     uint32_t cpu_busy_us = 0u;
     uint32_t cpu_audio_us = 0u;
@@ -4409,6 +4715,7 @@ void app_main(void)
             cpu_busy_us += (REG_TIME_US_LO - t0);
 
         if (g_reboot_at_ms != 0u && (int32_t)(net_now_ms() - g_reboot_at_ms) >= 0) {
+            flush_deferred_ptcf_save();
             REG_SOFT_RESET = 0x52535401u;
         }
 
@@ -4447,6 +4754,19 @@ void app_main(void)
             sync_vga_led_palette_now();
             cpu_busy_us += (REG_TIME_US_LO - t0);
             next_led_ms = ms_now + 30u;
+        }
+        if (!g_fl_active && (int32_t)(ms_now - next_ptcf_ms) >= 0) {
+            t0 = REG_TIME_US_LO;
+            int busy0 = ptcf_save_async_busy();
+            if (g_ptcf_defer_dirty && (int32_t)(ms_now - g_ptcf_defer_due_ms) >= 0) {
+                g_ptcf_defer_dirty = 0;
+                (void)ptcf_save_async_start(&g_cfg);
+            }
+            (void)ptcf_save_async_poll();
+            dt = REG_TIME_US_LO - t0;
+            if (busy0 || ptcf_save_async_busy() || dt >= 60u)
+                cpu_busy_us += dt;
+            next_ptcf_ms = ms_now + 5u;
         }
 
         uint32_t win_us = REG_TIME_US_LO - cpu_win_t0;

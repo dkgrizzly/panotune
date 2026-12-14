@@ -3,7 +3,10 @@
 
 `timescale 1ns / 1ps
 
-module idt_i2c_ctrl (
+module idt_i2c_ctrl #(
+    parameter integer CLK_MHZ           = 25,
+    parameter integer INTERNAL_MCLK_SEL = 0
+) (
     input  wire        clk,
     input  wire        rst_n,
 
@@ -23,6 +26,7 @@ module idt_i2c_ctrl (
     output reg         idt_sclk,
     output reg         idt_data,
     output reg         idt_strobe,
+    output reg         mclk_sel_44k1,
 
     // Audio Codec Open-Drain I2C Interface (WM8750BL)
     inout  wire        audio_scl,
@@ -106,7 +110,8 @@ module idt_i2c_ctrl (
     (* ASYNC_REG = "TRUE" *) reg [15:0] mclk_gray_s1 = 16'd0;
     reg [15:0] mclk_prev_bin = 16'd0;
     reg [15:0] mclk_edge_cnt = 16'd0;
-    reg [9:0]  win_cnt       = 10'd0;
+    reg [10:0] win_cnt       = 11'd0;
+    localparam [10:0] WIN_MAX = (CLK_MHZ >= 50) ? 11'h7FF : 11'h3FF;
 
     function [15:0] gray2bin16;
         input [15:0] g;
@@ -126,14 +131,16 @@ module idt_i2c_ctrl (
             mclk_gray_s1  <= 16'd0;
             mclk_prev_bin <= 16'd0;
             mclk_edge_cnt <= 16'd0;
-            win_cnt       <= 10'd0;
+            win_cnt       <= 11'd0;
         end else begin
             mclk_gray_s0 <= mclk_gray_q;
             mclk_gray_s1 <= mclk_gray_s0;
-            win_cnt      <= win_cnt + 10'd1;
-            if (win_cnt == 10'h3FF) begin
+            if (win_cnt == WIN_MAX) begin
+                win_cnt       <= 11'd0;
                 mclk_edge_cnt <= mclk_bin_now - mclk_prev_bin;
                 mclk_prev_bin <= mclk_bin_now;
+            end else begin
+                win_cnt <= win_cnt + 11'd1;
             end
         end
     end
@@ -145,9 +152,11 @@ module idt_i2c_ctrl (
     reg        dph_wr     = 1'b0;
     reg [5:2]  dph_addr   = 4'd0;
 
+    localparam [7:0] DEFAULT_I2C_DIV = (CLK_MHZ >= 50) ? 8'd124 : 8'd62;
+
     reg [23:0] idt_word   = 24'd0;
     reg        idt_start  = 1'b0;
-    reg [7:0]  i2c_div    = 8'd62; // ~99 kHz @ 25 MHz
+    reg [7:0]  i2c_div    = DEFAULT_I2C_DIV; // ~99 kHz @ 25/50 MHz
     reg [11:0] i2c_cmd_q  = 12'd0;
     reg        i2c_start  = 1'b0;
 
@@ -186,9 +195,10 @@ module idt_i2c_ctrl (
     assign hresp     = 1'b0;
 
     initial begin
-        idt_sclk   = 1'b0;
-        idt_data   = 1'b0;
-        idt_strobe = 1'b0;
+        idt_sclk      = 1'b0;
+        idt_data      = 1'b0;
+        idt_strobe    = 1'b0;
+        mclk_sel_44k1 = 1'b0;
     end
 
     always @(*) begin
@@ -215,11 +225,12 @@ module idt_i2c_ctrl (
             idt_bit    <= 5'd0;
             idt_clk_ph <= 1'b0;
             idt_shreg  <= 24'd0;
-            idt_sclk   <= 1'b0;
-            idt_data   <= 1'b0;
-            idt_strobe <= 1'b0;
+            idt_sclk      <= 1'b0;
+            idt_data      <= 1'b0;
+            idt_strobe    <= 1'b0;
+            mclk_sel_44k1 <= 1'b0;
 
-            i2c_div    <= 8'd62;
+            i2c_div    <= DEFAULT_I2C_DIV;
             i2c_cmd_q  <= 12'd0;
             i2c_start  <= 1'b0;
             i2c_st     <= I2C_IDLE;
@@ -245,8 +256,10 @@ module idt_i2c_ctrl (
             if (dph_act && dph_wr) begin
                 case (dph_addr)
                     4'h0: begin // 0x00 IDT_WORD
-                        idt_word  <= hwdata[23:0];
-                        idt_start <= 1'b1;
+                        idt_word      <= hwdata[23:0];
+                        mclk_sel_44k1 <= (hwdata[23:0] == 24'h3243CA);
+                        if (INTERNAL_MCLK_SEL == 0)
+                            idt_start <= 1'b1;
                     end
                     4'h4: begin // 0x10 I2C_CTRL
                         i2c_div <= hwdata[7:0];

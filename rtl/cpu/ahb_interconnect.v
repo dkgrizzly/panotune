@@ -3,7 +3,9 @@
 
 `timescale 1ns / 1ps
 
-module ahb_interconnect (
+module ahb_interconnect #(
+    parameter integer MEM_ADDR_W = 25
+) (
     input  wire        clk,
     input  wire        rst_n,
 
@@ -132,7 +134,7 @@ module ahb_interconnect (
     input  wire        ic_mem_req,
     input  wire        ic_mem_we,
     input  wire        ic_mem_burst,
-    input  wire [24:2] ic_mem_addr,
+    input  wire [MEM_ADDR_W-1:2] ic_mem_addr,
     input  wire [31:0] ic_mem_wdata,
     input  wire [3:0]  ic_mem_wstrb,
     output wire [31:0] ic_mem_rdata,
@@ -142,18 +144,18 @@ module ahb_interconnect (
     input  wire        dc_mem_req,
     input  wire        dc_mem_we,
     input  wire        dc_mem_burst,
-    input  wire [24:2] dc_mem_addr,
+    input  wire [MEM_ADDR_W-1:2] dc_mem_addr,
     input  wire [31:0] dc_mem_wdata,
     input  wire [3:0]  dc_mem_wstrb,
     output wire [31:0] dc_mem_rdata,
     output wire        dc_mem_rvalid,
     output wire        dc_mem_ready,
 
-    // Arbitrated Memory Bus (to LPDDR / sim_ram)
+    // Arbitrated Memory Bus (to LPDDR / DDR2 / sim_ram)
     output wire        mem_req,
     output wire        mem_we,
     output wire        mem_burst,
-    output wire [24:2] mem_addr,
+    output wire [MEM_ADDR_W-1:2] mem_addr,
     output wire [31:0] mem_wdata,
     output wire [3:0]  mem_wstrb,
     input  wire [31:0] mem_rdata,
@@ -171,7 +173,7 @@ module ahb_interconnect (
         ISEL_ERR  = 2'd3;
 
     wire i_addr_boot = (i_haddr[31:13] == 19'd0); // 8 KB @ 0x0000_0000
-    wire i_addr_ic   = (i_haddr[31:25] == 7'b0100_000); // 32 MB @ 0x4000_0000
+    wire i_addr_ic   = (i_haddr[31:29] == 3'b010) && (i_haddr[28:MEM_ADDR_W] == {(29-MEM_ADDR_W){1'b0}});
 
     assign ia_boot_hsel = i_htrans[1] && i_addr_boot;
     assign ic_hsel      = i_htrans[1] && i_addr_ic;
@@ -252,7 +254,7 @@ module ahb_interconnect (
     wire d_addr_usb      = (d_haddr[31:19] == 13'h0400);            // 0x2000_0000 (512 KB)
     wire d_addr_scratch  = (d_haddr[31:14] == 18'h0C000);           // 0x3000_0000 (16 KB)
     // 0x4000_0000 (cached) and 0x6000_0000 (uncached)
-    wire d_addr_dc   = (d_haddr[31:30] == 2'b01) && (d_haddr[28:25] == 4'd0);
+    wire d_addr_dc   = (d_haddr[31:30] == 2'b01) && (d_haddr[28:MEM_ADDR_W] == {(29-MEM_ADDR_W){1'b0}});
 
     assign db_boot_hsel  = d_htrans[1] && d_addr_boot;
     assign tim_hsel      = d_htrans[1] && d_addr_tim;
@@ -480,10 +482,14 @@ module ahb_interconnect (
         end
     end
 
+    localparam integer PAD_W = (MEM_ADDR_W > 25) ? (MEM_ADDR_W - 25) : 0;
+    wire [MEM_ADDR_W-1:2] aud_addr_ext = (MEM_ADDR_W > 25) ? {{(MEM_ADDR_W-25){1'b0}}, aud_mem_addr} : aud_mem_addr[MEM_ADDR_W-1:2];
+    wire [MEM_ADDR_W-1:2] vga_addr_ext = (MEM_ADDR_W > 25) ? {{(MEM_ADDR_W-25){1'b0}}, vga_mem_addr} : vga_mem_addr[MEM_ADDR_W-1:2];
+
     assign mem_req   = aud_grant ? aud_mem_req   : (vga_grant ? vga_mem_req   : (dc_grant ? dc_mem_req   : (ic_grant ? ic_mem_req   : 1'b0)));
     assign mem_we    = aud_grant ? aud_mem_we    : (vga_grant ? vga_mem_we    : (dc_grant ? dc_mem_we    : 1'b0));
     assign mem_burst = aud_grant ? aud_mem_burst : (vga_grant ? vga_mem_burst : (dc_grant ? dc_mem_burst : (ic_grant ? ic_mem_burst : 1'b0)));
-    assign mem_addr  = aud_grant ? aud_mem_addr  : (vga_grant ? vga_mem_addr  : (dc_grant ? dc_mem_addr  : ic_mem_addr));
+    assign mem_addr  = aud_grant ? aud_addr_ext  : (vga_grant ? vga_addr_ext  : (dc_grant ? dc_mem_addr  : ic_mem_addr));
     assign mem_wdata = aud_grant ? aud_mem_wdata : (vga_grant ? vga_mem_wdata : (dc_grant ? dc_mem_wdata : 32'd0));
     assign mem_wstrb = aud_grant ? aud_mem_wstrb : (vga_grant ? vga_mem_wstrb : (dc_grant ? dc_mem_wstrb : 4'b0000));
 

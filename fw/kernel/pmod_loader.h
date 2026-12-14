@@ -201,6 +201,13 @@ typedef struct {
     void     (*stream_sync_adjust)(int32_t delta_frames);
     uint32_t (*stream_get_pipeline_frames)(void);
     uint32_t (*audio_dma_fifo_level)(void);
+    void     (*stream_prepare_audio)(uint32_t sample_rate);
+    void     (*stream_tag_timestamp)(int64_t ts_us);
+    int      (*stream_get_sync_anchor)(int64_t *srv_ts_out, uint64_t *play_loc_us_out);
+    void     (*stream_report_sync_diag)(int32_t kalman_cnt, int64_t offset_us,
+                                        int32_t drift_ppm_x10, int32_t min_rtt_us,
+                                        int32_t phase_err_us, int32_t sync_state,
+                                        uint32_t resyncs, uint32_t buf_cap);
 } pmod_kernel_api_t;
 
 static inline const char *pmod_api_dev_name(const pmod_kernel_api_t *api)

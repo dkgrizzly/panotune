@@ -103,7 +103,7 @@ static uint8_t eq_db_to_code(int8_t db)
 
 int wm8750_init(uint32_t sample_rate_hz, int is_24bit)
 {
-    REG_I2C_CTRL = 62u; // ~100 kHz I2C @ 25 MHz
+    REG_I2C_CTRL = BOARD_IS_G2() ? 124u : 62u; // ~100 kHz I2C @ 50 MHz G2 / 25 MHz G1
     int rc = wm8750_write_reg(WM_R15_RESET, 0x000u);
     if (rc < 0)
         return rc;
