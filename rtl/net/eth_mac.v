@@ -209,7 +209,9 @@ module eth_mac #(
     end
 
     // Reset synchronizers into rx_clk & tx_clk domains (held >= 20 clk_25 = 800 ns)
-    (* ASYNC_REG = "TRUE" *) reg [1:0] rx_rst_sync = 2'b00;
+    // keep: pano_g2.ucf applies a TIG to rx_rst_sync[1] by name; newer Yosys
+    // (0.71+) drops internal register net names after flattening without it.
+    (* ASYNC_REG = "TRUE", keep = "true" *) reg [1:0] rx_rst_sync = 2'b00;
     (* ASYNC_REG = "TRUE" *) reg [1:0] tx_rst_sync = 2'b00;
     always @(posedge rx_clk or negedge mac_rst_n) begin
         if (!mac_rst_n) rx_rst_sync <= 2'b00;
