@@ -85,10 +85,40 @@ def fmt_mac(b: bytes) -> str:
     return ":".join(f"{x:02X}" for x in b[:6])
 
 
-def validate_gateware(data: bytes, max_bytes: int = GATEWARE_MAX_BYTES) -> None:
+def parse_bit_header(data: bytes):
+    """Parse a Xilinx .bit file header (from panog2_ldr tools/s6_multiboot_dump.py).
+
+    Return (info dict, offset of raw config data), or (None, 0) if data has no
+    valid .bit header. info holds design/part/date/time and data_length."""
+    if len(data) < 13 or data[0:2] != b"\x00\x09":
+        return None, 0
+    pos = 2 + 9          # 16-bit length 9, then 9 bytes of magic
+    pos += 2             # 16-bit 0x0001
+    info = {}
+    names = {b"a": "design", b"b": "part", b"c": "date", b"d": "time"}
+    while pos < len(data):
+        key = data[pos:pos + 1]
+        pos += 1
+        if key == b"e":
+            if pos + 4 > len(data):
+                return None, 0
+            (n,) = struct.unpack(">I", data[pos:pos + 4])
+            pos += 4
+            info["data_length"] = n
+            return info, pos
+        if key not in names or pos + 2 > len(data):
+            return None, 0
+        (n,) = struct.unpack(">H", data[pos:pos + 2])
+        pos += 2
+        info[names[key]] = data[pos:pos + n].rstrip(b"\x00").decode("latin-1")
+        pos += n
+    return None, 0
+
+
+def validate_gateware(data: bytes, max_bytes: int = GATEWARE_MAX_BYTES, hdr_len: int = 0) -> None:
     if len(data) < 64 or len(data) > max_bytes:
         raise ValueError(f"Gateware size {len(data)} out of range [64, {max_bytes}]")
-    if b"\xaa\x99\x55\x66" not in data[:256]:
+    if b"\xaa\x99\x55\x66" not in data[hdr_len:hdr_len + 256]:
         raise ValueError("Gateware image missing Xilinx sync word 0xAA995566 (pass build/gateware.bin, not .bit)")
 
 
@@ -1208,7 +1238,21 @@ def cmd_flash(args: argparse.Namespace) -> int:
     app_data = None
     if args.gateware:
         gw_data = pathlib.Path(args.gateware).read_bytes()
-        validate_gateware(gw_data, gw_max)
+        hdr_len = 0
+        if pathlib.Path(args.gateware).suffix.lower() == ".bit":
+            info, hdr_len = parse_bit_header(gw_data)
+            if info is None:
+                print(f"WARNING: {args.gateware}: .bit file header did not parse", file=sys.stderr)
+            else:
+                for k in ("design", "part", "date", "time"):
+                    if k in info:
+                        print(f"{k:>10}: {info[k]}")
+                print(f"header len: {hdr_len} Bytes")
+                if hdr_len + info["data_length"] != len(gw_data):
+                    print(f"WARNING: header length says {info['data_length']} B, file has "
+                          f"{len(gw_data) - hdr_len} B after header", file=sys.stderr)
+                gw_max += hdr_len
+        validate_gateware(gw_data, gw_max, hdr_len)
     if args.app:
         app_data = pathlib.Path(args.app).read_bytes()
         validate_ptfw(app_data, app_max)
