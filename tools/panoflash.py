@@ -619,7 +619,8 @@ def cmd_discover(args: argparse.Namespace) -> int:
                     if rop == EP0_OP_CFG_READ_RESP:
                         seen_factory.add(ip)
                         if rwords:
-                            print(f"{ip:15s}  proto=factory   (TNP :8321, board_id=0x{rwords[0]:08X})")
+                            print(f"{ip:15s}  proto=factory   (TNP :8321, board_id=0x{rwords[0]:08X}, "
+                                  f"{factory_board_name(rwords[0])})")
                         else:
                             print(f"{ip:15s}  proto=factory   (TNP :8321)")
                         break
@@ -702,6 +703,7 @@ def cmd_probe(args: argparse.Namespace) -> int:
             maj = (res_fac["fpga_rev"] >> 16) & 0xFFFF
             minr = res_fac["fpga_rev"] & 0xFFFF
             print("Protocol: Panologic Factory (TNP/EP0 :8321)")
+            print(f"  Board:    {factory_board_name(res_fac['board_id'])}")
             print(f"  Board ID: 0x{res_fac['board_id']:08X}  FPGA Rev: {maj}.{minr} (0x{res_fac['fpga_rev']:08X})")
             print(f"  MAC:      {res_fac['mac']}")
             print(f"  SPI[0..1]: 0x{res_fac['spi0']:08X} 0x{res_fac['spi1']:08X}")
@@ -859,14 +861,35 @@ def flash_via_factory(args: argparse.Namespace, gw_data: bytes | None, app_data:
         cli.close()
 
 
-def detect_proto(args: argparse.Namespace) -> str:
+FACTORY_SPI_MAX_BYTES = 0x1000000  # 24-bit SPI addressing limit
+
+# Factory board ID (TNP cfg reg 0, as reported by discovery) -> (name, SPI flash bytes).
+FACTORY_BOARDS = {
+    0x00050000: ("Pano G1",         0x0100000),  # 1 MB
+    0x10010001: ("Pano G1+",        0x0800000),  # 8 MB
+    0x08010000: ("Pano G2 Rev B",   0x1000000),  # 16 MB
+    0x08010002: ("Pano G2 Rev C",   0x0800000),  # 8 MB
+    0x08011000: ("Fujitsu DZ22-2",  0x1000000),  # 16 MB
+}
+
+
+def factory_board_name(board_id: int) -> str:
+    entry = FACTORY_BOARDS.get(board_id)
+    return entry[0] if entry else "unknown board"
+
+
+def detect_proto(args: argparse.Namespace) -> tuple[str, dict | None]:
+    """Return (mode, probe). probe is the /api/flash/info or factory probe result
+    from auto-detection, or None when --proto was given explicitly (not probed)."""
     mode = args.proto
     if mode != "auto":
-        return mode
-    if probe_panotune(args.host, args.http_port, timeout=1.5) is not None:
-        return "panotune"
-    if probe_factory(args.host, args.tnp_port, timeout=1.5) is not None:
-        return "factory"
+        return mode, None
+    info = probe_panotune(args.host, args.http_port, timeout=1.5)
+    if info is not None:
+        return "panotune", info
+    fac = probe_factory(args.host, args.tnp_port, timeout=1.5)
+    if fac is not None:
+        return "factory", fac
     raise RuntimeError(f"{args.host} unreachable via PanoTune HTTP or Factory TNP")
 
 
@@ -940,22 +963,64 @@ def backup_via_panotune(args: argparse.Namespace, out_path: pathlib.Path,
     return 0
 
 
+def target_flash_bytes(args: argparse.Namespace, mode: str, probe: dict | None = None) -> int | None:
+    """SPI flash size of the target, or None if it cannot be determined (unknown
+    factory board ID, or PanoTune firmware not recognising the flash part).
+    probe is the result from detect_proto, reused to avoid probing again."""
+    if mode == "panotune":
+        info = probe if probe is not None else probe_panotune(args.host, args.http_port, timeout=2.5)
+        if info is None:
+            raise RuntimeError(f"{args.host}:{args.http_port} did not answer /api/flash/info; "
+                               "cannot determine flash size")
+        fbytes = int(info.get("flash_bytes", 0) or 0)
+        if fbytes <= 0:
+            print(f"[{args.host}] PanoTune did not report a flash size (RDID=0x{info.get('rdid', '?')})",
+                  file=sys.stderr)
+            return None
+        return fbytes
+    # Factory TNP has no RDID query: derive the flash size from the board ID.
+    fac = probe
+    if fac is None:
+        try:
+            fac = _probe_factory_strict(args.host, args.tnp_port)
+        except Exception as e:
+            raise RuntimeError(f"Factory probe of {args.host} failed: {e}") from e
+    board_id = int(fac["board_id"])
+    entry = FACTORY_BOARDS.get(board_id)
+    if entry is None:
+        print(f"[{args.host}] Factory board ID 0x{board_id:08X} is not a known board", file=sys.stderr)
+        return None
+    name, fbytes = entry
+    print(f"[{args.host}] Factory board ID 0x{board_id:08X} ({name}): {fbytes // 0x100000} MB SPI flash")
+    return fbytes
+
+
 def cmd_backup(args: argparse.Namespace) -> int:
     offset = int(args.offset)
-    size = int(args.size)
-    if offset < 0 or size <= 0:
+    size = None if args.size is None else int(args.size)
+    if offset < 0 or (size is not None and size <= 0):
         print("ERROR: Backup offset must be >= 0 and size > 0", file=sys.stderr)
         return 1
     try:
-        mode = detect_proto(args)
+        mode, probe = detect_proto(args)
     except RuntimeError as e:
         print(f"ERROR: {e}", file=sys.stderr)
         return 1
-    max_bytes = 0x100000
-    if mode == "panotune":
-        info = probe_panotune(args.host, args.http_port, timeout=2.5)
-        if info is not None:
-            max_bytes = max(0x100000, int(info.get("flash_bytes", 0x100000)))
+    try:
+        max_bytes = target_flash_bytes(args, mode, probe)
+    except RuntimeError as e:
+        print(f"ERROR: {e}", file=sys.stderr)
+        return 1
+    if max_bytes is None:
+        if size is None:
+            print("ERROR: Flash size cannot be determined, specify --size", file=sys.stderr)
+            return 1
+        max_bytes = FACTORY_SPI_MAX_BYTES
+    if size is None:
+        size = max_bytes - offset
+        if size <= 0:
+            print(f"ERROR: Backup offset 0x{offset:X} is beyond flash size 0x{max_bytes:X}", file=sys.stderr)
+            return 1
     if (offset + size) > max_bytes:
         print(f"ERROR: Backup range [0x{offset:X}, 0x{offset + size:X}) exceeds flash size 0x{max_bytes:X}", file=sys.stderr)
         return 1
@@ -971,7 +1036,7 @@ def cmd_flash(args: argparse.Namespace) -> int:
         return 1
 
     try:
-        mode = detect_proto(args)
+        mode, probe = detect_proto(args)
     except RuntimeError as e:
         print(f"ERROR: {e}", file=sys.stderr)
         return 1
@@ -979,7 +1044,9 @@ def cmd_flash(args: argparse.Namespace) -> int:
     gw_max = GATEWARE_MAX_BYTES
     app_max = APP_MAX_BYTES
     if mode == "panotune":
-        info = probe_panotune(args.host, args.http_port, timeout=2.5)
+        if probe is None:
+            probe = probe_panotune(args.host, args.http_port, timeout=2.5)
+        info = probe
         if info is not None:
             slots = info.get("slots", {})
             gw_max = int(slots.get("gateware", {}).get("max", gw_max))
@@ -1000,12 +1067,28 @@ def cmd_flash(args: argparse.Namespace) -> int:
 
     if args.backup:
         bpath = pathlib.Path(args.backup)
-        if args.dry_run:
-            print(f"[{args.host}] Dry run OK: would back up 1 MB SPI flash to {bpath} ({mode}) before flashing")
+        try:
+            flash_bytes = target_flash_bytes(args, mode, probe)
+        except RuntimeError as e:
+            print(f"ERROR: {e}", file=sys.stderr)
+            return 1
+        if args.backup_size is not None:
+            bk_size = int(args.backup_size)
+            limit = flash_bytes if flash_bytes is not None else FACTORY_SPI_MAX_BYTES
+            if bk_size <= 0 or bk_size > limit:
+                print(f"ERROR: --backup-size 0x{bk_size:X} must be in 1..0x{limit:X} (flash size)", file=sys.stderr)
+                return 1
+        elif flash_bytes is None:
+            print("ERROR: Flash size cannot be determined, specify --backup-size", file=sys.stderr)
+            return 1
         else:
-            rc = (backup_via_panotune(args, bpath, 0, 0x100000)
+            bk_size = flash_bytes
+        if args.dry_run:
+            print(f"[{args.host}] Dry run OK: would back up {bk_size} B SPI flash to {bpath} ({mode}) before flashing")
+        else:
+            rc = (backup_via_panotune(args, bpath, 0, bk_size)
                   if mode == "panotune"
-                  else backup_via_factory(args, bpath, 0, 0x100000, args.batch))
+                  else backup_via_factory(args, bpath, 0, bk_size, args.batch))
             if rc != 0:
                 return rc
 
@@ -1066,7 +1149,8 @@ def main() -> int:
     p_bk.add_argument("output", help="Output .bin backup file path")
     p_bk.add_argument("--proto", choices=("auto", "factory", "panotune"), default="auto")
     p_bk.add_argument("--offset", type=lambda x: int(x, 0), default=0)
-    p_bk.add_argument("--size", type=lambda x: int(x, 0), default=0x100000)
+    p_bk.add_argument("--size", type=lambda x: int(x, 0), default=None,
+                      help="Bytes to read (default: whole flash from --offset; required for unknown factory board IDs)")
     p_bk.add_argument("--batch", type=int, default=32, help="Pipelined words per TNP packet in factory mode (1..64)")
 
     p_fl = sub.add_parser("flash", help="Flash gateware.bin and/or net_app.ptfw over Ethernet")
@@ -1074,7 +1158,9 @@ def main() -> int:
     p_fl.add_argument("--proto", choices=("auto", "factory", "panotune"), default="auto")
     p_fl.add_argument("--gateware", default=None, help="Path to raw gateware.bin (0x000000)")
     p_fl.add_argument("--app", default=None, help="Path to net_app.ptfw (0x0C0000)")
-    p_fl.add_argument("--backup", default=None, help="Save full 1 MB SPI backup to file before flashing")
+    p_fl.add_argument("--backup", default=None, help="Save a full SPI flash backup to file before flashing")
+    p_fl.add_argument("--backup-size", type=lambda x: int(x, 0), default=None,
+                      help="Bytes for --backup (default: detected flash size; required for unknown factory board IDs)")
     p_fl.add_argument("--batch", type=int, default=32, help="Pipelined words per TNP packet for --backup in factory mode")
     p_fl.add_argument("--mac", default=None, help="Explicit MAC override for --write-ptcf in factory mode")
     p_fl.add_argument("--write-ptcf", action="store_true", help="Write V1 PTCF sector (0x0F0000) in factory mode")
