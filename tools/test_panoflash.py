@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import builtins
 import http.server
 import json
 import pathlib
@@ -51,9 +52,11 @@ def make_synthetic_ptfw(body: bytes) -> bytes:
 class MockFactoryServer:
     """In-memory Panologic TNP/EP0 mock for testing factory discovery, probe & flash."""
 
-    def __init__(self, mac: bytes = b"\x00\x1c\x02\x12\x34\x56"):
+    def __init__(self, mac: bytes = b"\x00\x1c\x02\x12\x34\x56",
+                 board_id: int = 0x00050000, spi_bytes: int = 1024 * 1024):
         self.mac = mac
-        self.spi = bytearray(b"\xFF" * (1024 * 1024))
+        self.board_id = board_id
+        self.spi = bytearray(b"\xFF" * spi_bytes)
         self.write_enable = 0
         self.pending_spi_addr = 0
         self.disc_sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -94,7 +97,7 @@ class MockFactoryServer:
                                 self.disc_sock.sendto(ack_rsp, addr)
                                 rsp = pf.tnp_pack_hdr(pf.TNP_FLAG_DGRAM, 0, 0) + pf.tnp_pack_ep_msg(
                                     0,
-                                    struct.pack(">BBBBHI", (pf.EP0_OP_CFG_READ_RESP << 4), 0, 0, 0, tid, 0x00050000),
+                                    struct.pack(">BBBBHI", (pf.EP0_OP_CFG_READ_RESP << 4), 0, 0, 0, tid, self.board_id),
                                 )
                                 self.disc_sock.sendto(rsp, addr)
                 except ValueError:
@@ -159,7 +162,7 @@ class MockFactoryServer:
                 if op == pf.EP0_OP_CFG_READ:
                     val = 0
                     if maddr == 0:
-                        val = 0x00050000
+                        val = self.board_id
                     elif maddr == 1:
                         val = 0x0004000E
                     elif maddr == 0x10:
@@ -218,7 +221,7 @@ def make_mock_http_server():
             u = urllib.parse.urlparse(self.path)
             if u.path == "/api/flash/info":
                 self._send_json(200, {
-                    "ok": True, "proto": "panotune-flash-v1", "rdid": "202014", "rdsr": 0,
+                    "ok": True, "proto": "panotune-flash-v1", "rdid": "202014", "rdsr": 0, "flash_bytes": 0x100000,
                     "mac": "00:1C:02:12:34:56",
                     "gw_version": "0.8.0", "gw_git_rev": "1234abcd", "gw_dirty": 0,
                     "fw_version": "0.8.0", "fw_git_rev": "1234abcd", "fw_dirty": 0,
@@ -371,6 +374,86 @@ def main() -> int:
             assert fac.spi[pf.APP_BYTE_OFF:pf.APP_BYTE_OFF + len(ptfw_blob)] == ptfw_blob
             ptcf_got = fac.spi[pf.CONFIG_BYTE_OFF:pf.CONFIG_BYTE_OFF + 32]
             assert ptcf_got == pf.build_ptcf_v1(b"\x00\x1c\x02\x12\x34\x56")
+            assert not fac.protocol_errors, fac.protocol_errors
+        finally:
+            fac.close()
+
+        # 2b. Factory flash on a G2 Rev B: gateware goes to the MultiBoot slot at 0x480000,
+        # leaving the MultiBoot header (0x000000) and factory Golden (0x040000) untouched.
+        fac = MockFactoryServer(board_id=0x08010000, spi_bytes=16 * 1024 * 1024)
+        try:
+            out = subprocess.check_output(
+                [sys.executable, str(ROOT / "tools/panoflash.py"),
+                 "--tnp-port", str(fac.strm_sock.getsockname()[1]),
+                 "flash", "127.0.0.1", "--proto", "factory", "--gateware", str(gw_p)],
+                text=True,
+            )
+            assert "gateware max 4220212 B at 0x480000" in out, out
+            assert fac.spi[0x480000:0x480000 + len(gw_raw)] == gw_raw
+            assert fac.spi[0:0x480000] == b"\xFF" * 0x480000
+            assert not fac.protocol_errors, fac.protocol_errors
+        finally:
+            fac.close()
+
+        # 2c. Unaligned --gateware-offset on a G2 Rev C (8 MB, 64 KB sectors): needs --yes,
+        # head is padded with 0xFF so the image lands at the exact byte offset.
+        fac = MockFactoryServer(board_id=0x08010002, spi_bytes=8 * 1024 * 1024)
+        try:
+            base = [sys.executable, str(ROOT / "tools/panoflash.py"),
+                    "--tnp-port", str(fac.strm_sock.getsockname()[1]),
+                    "flash", "127.0.0.1", "--proto", "factory", "--gateware", str(gw_p),
+                    "--gateware-offset", "0x290002"]
+            rc = subprocess.run(base, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+            assert rc.returncode == 1 and "erase size" in rc.stderr, rc.stderr
+            assert fac.spi[0x290000:0x2A0000] == b"\xFF" * 0x10000
+            subprocess.check_call(base + ["--yes"])
+            assert fac.spi[0x290002:0x290002 + len(gw_raw)] == gw_raw
+            assert fac.spi[0x290000:0x290002] == b"\xFF\xFF"
+            assert not fac.protocol_errors, fac.protocol_errors
+
+            # Answering "no" to the head-sector erase keeps the bytes before the offset.
+            head = bytes(range(0x40, 0x50))
+            fac.spi[0x2A0000 - 0x10:0x2A0000] = b"\xFF" * 0x10
+            fac.spi[0x2A0000:0x2B0000] = b"\xFF" * 0x10000
+            fac.spi[0x2A0000 - 0x100:0x2A0000 - 0x100 + len(head)] = head
+            off = 0x2A0000 - 0x100 + len(head)
+            fac.spi[off:0x2A0000] = b"\xFF" * (0x2A0000 - off)
+            orig_argv, orig_input, orig_isatty = sys.argv, builtins.input, sys.stdin.isatty
+            asked: list[str] = []
+            try:
+                sys.argv = ["panoflash.py", "--tnp-port", str(fac.strm_sock.getsockname()[1]),
+                            "flash", "127.0.0.1", "--proto", "factory", "--gateware", str(gw_p),
+                            "--gateware-offset", hex(off)]
+                builtins.input = lambda q: (asked.append(q), "n")[1]
+                sys.stdin.isatty = lambda: True
+                assert pf.main() == 0
+            finally:
+                sys.argv, builtins.input, sys.stdin.isatty = orig_argv, orig_input, orig_isatty
+            assert asked and "Erase sector 0x290000 first?" in asked[0], asked
+            assert fac.spi[0x2A0000 - 0x100:off] == head
+            assert fac.spi[off:off + len(gw_raw)] == gw_raw
+            assert not fac.protocol_errors, fac.protocol_errors
+
+            # --no-erase over a head range that is not blank: abort before writing anything.
+            off2 = 0x2B0000 - 0x40
+            fac.spi[0x2B0000 - 0x80:0x2C0000] = b"\xFF" * (0x10000 + 0x80)
+            fac.spi[off2 + 0x20] = 0x5A
+            snap = bytes(fac.spi)
+            nb = [sys.executable, str(ROOT / "tools/panoflash.py"),
+                  "--tnp-port", str(fac.strm_sock.getsockname()[1]),
+                  "flash", "127.0.0.1", "--proto", "factory", "--gateware", str(gw_p),
+                  "--gateware-offset", hex(off2), "--no-erase"]
+            rc = subprocess.run(nb, stdin=subprocess.DEVNULL, capture_output=True, text=True)
+            assert rc.returncode == 1, (rc.stdout, rc.stderr)
+            assert f"SPI 0x{off2 + 0x20:06X} reads 0x5A, not erased" in rc.stderr, rc.stderr
+            assert bytes(fac.spi) == snap
+
+            # --no-erase over a blank head range: no prompt, programs without erasing that sector.
+            fac.spi[off2 + 0x20] = 0xFF
+            fac.spi[0x2B0000 - 0x80] = 0x11  # before the offset: must survive
+            subprocess.check_call(nb, stdin=subprocess.DEVNULL)
+            assert fac.spi[0x2B0000 - 0x80] == 0x11
+            assert fac.spi[off2:off2 + len(gw_raw)] == gw_raw
             assert not fac.protocol_errors, fac.protocol_errors
         finally:
             fac.close()
